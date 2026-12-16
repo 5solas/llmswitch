@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llmswitch"
+version = "0.1.0"
+description = "Local relay that lets every agent CLI use fixed model names while the real model is switched live"
+requires-python = ">=3.14"
+dependencies = ["httpx>=0.28", "starlette>=0.47", "uvicorn>=0.35"]
+
+[project.scripts]
+llm = "llmswitch.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["llmswitch*"]
+
+[tool.setuptools.package-data]
+llmswitch = ["assets/**/*", "web/*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W", "I", "UP", "B"]
+# %-formatting is the house style for messages; rewriting it brings no safety.
+ignore = ["UP031"]
+
+[tool.ty.environment]
+python-version = "3.14"
+
+[tool.uv]
+required-version = ">=0.9"

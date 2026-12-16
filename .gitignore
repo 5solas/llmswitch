@@ -1,0 +1,9 @@
+config.toml
+.venv/
+.worktrees/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.ruff_cache/
+.superpowers/
