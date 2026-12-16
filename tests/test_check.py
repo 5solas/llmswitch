@@ -13,7 +13,8 @@ from typing import Any
 from unittest.mock import patch
 
 from llmswitch import check
-from llmswitch.check import compare_models, format_findings, installed_routes, run_checks
+from llmswitch.bypass import installed_routes
+from llmswitch.check import compare_models, format_findings, run_checks
 from llmswitch.config import ROLES, TOOLS, Config, load_config
 from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
@@ -561,7 +562,7 @@ class TestRelayToolsAndEnvironment(CheckCase):
 
         with (
             patch.dict("os.environ", {"LLMSWITCH_HOME": str(self.path.parent)}),
-            patch("llmswitch.check.importlib.import_module", Module),
+            patch("llmswitch.bypass.importlib.import_module", Module),
         ):
             self.assert_fine(self.run_checks(routes=installed_routes))
         self.assertEqual(seen, [("llmswitch.tools.%s" % tool, self.path.parent) for tool in TOOLS])

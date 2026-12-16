@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from llmswitch import daemon, probe, winenv
+from llmswitch import bypass, daemon, probe, winenv
 from llmswitch.advice import (
     CHECK_AGAIN,
     FAIL,
     NEW_TERMINAL,
     OK,
     PLACEHOLDER,
+    START_AGAIN,
+    START_RELAY,
     UNKNOWN,
     WARN,
     Result,
@@ -35,10 +35,10 @@ from llmswitch.advice import (
     some,
     unknown_id,
 )
-from llmswitch.config import HOST, PORT, ROLES, TOOLS, Config, ModelSpec, Provider, advertised_context, home_dir
+from llmswitch.bypass import Routes
+from llmswitch.config import HOST, ROLES, Config, ModelSpec, Provider, advertised_context
 from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
-from llmswitch.errors import LlmSwitchError
 from llmswitch.modelnames import resembling, short_name
 from llmswitch.network import proxy_setting
 from llmswitch.probe import Facts, ModelList, TimeLimits
@@ -50,8 +50,6 @@ MANY_MODELS = 20  # a longer list is a public catalogue: only relatives of the c
 SHOWN_MODELS = 10
 NO_ANSWER = "서버가 바쁘거나 시간 안에 답하지 않아 확인하지 못했습니다. 잠시 뒤 llm check를 다시 실행하세요."
 
-Routes = list[tuple[str, bool]]
-
 
 def run_checks(
     cfg: Config,
@@ -59,11 +57,11 @@ def run_checks(
     env: Mapping[str, str] | None = None,
     stored: Callable[[str], str] | None = None,
     relay: Callable[[], RelayStatus] = daemon.status,
-    routes: Callable[[Config, str], Routes | None] | None = None,
+    routes: Callable[[Config, str], Routes | None] = bypass.installed_routes,
     limits: TimeLimits | None = None,
 ) -> list[Finding]:
     """The fourteen items in order. ``env`` and ``stored`` work as in ``ModelSpec.api_key``."""
-    checker = _Checker(cfg, _Machine(env, stored), relay(), _ask_tools(cfg, routes or installed_routes))
+    checker = _Checker(cfg, _Machine(env, stored), relay(), bypass.ask_tools(cfg, routes))
     checker.ask_servers(limits or TimeLimits())
     items = (
         ("설정 파일의 빈칸", checker.placeholders),
@@ -105,18 +103,6 @@ def format_findings(findings: Iterable[Finding]) -> str:
     return "\n".join([*lines, "", summary])
 
 
-def installed_routes(cfg: Config, tool: str) -> Routes | None:
-    """Every model and address in the installed settings of ``tool``, and whether it uses the relay."""
-    name = "llmswitch.tools.%s" % tool
-    try:
-        module = importlib.import_module(name)
-    except ModuleNotFoundError as exc:
-        if exc.name != name:
-            raise
-        return None
-    return module.routes(cfg, home_dir())
-
-
 def compare_models(
     cfg: Config, *, env: Mapping[str, str] | None = None, stored: Callable[[str], str] | None = None
 ) -> list[Finding]:
@@ -148,22 +134,8 @@ def compare_models(
     return findings
 
 
-class _Machine:
-    """Environment variables of this terminal and those saved in Windows. The values may be secret."""
-
-    def __init__(self, env: Mapping[str, str] | None, stored: Callable[[str], str] | None) -> None:
-        if env is None:
-            env = os.environ
-            stored = stored or winenv.stored_env
-        self._env = env
-        self._stored = stored or (lambda name: "")
-
-    def here(self, name: str) -> str:
-        """The value in this terminal; proxy variables are often written in lower case."""
-        return (self._env.get(name) or self._env.get(name.lower()) or "").strip()
-
-    def saved(self, name: str) -> str:
-        return self._stored(name).strip()
+class _Machine(winenv.Variables):
+    """Also knows the proxy exceptions and the providers' keys."""
 
     def no_proxy(self) -> list[str]:
         """The hosts that go around the proxy, in this terminal or as saved in Windows."""
@@ -419,10 +391,10 @@ class _Checker:
     def relay(self) -> list[Result]:
         status = self.relay_status
         if not status.running:
-            return [Result("", FAIL, status.message, "이 명령으로 중계기를 켜세요:\n  llm start")]
+            return [Result("", FAIL, status.message, START_RELAY)]
         if status.config_path and Path(status.config_path).resolve() != self.cfg.path.resolve():
             detail = "실행 중인 중계기가 다른 설정 파일을 쓰고 있습니다: %s" % status.config_path
-            return [Result("", WARN, detail, "이 명령을 차례로 실행해 다시 켜세요:\n  llm stop\n  llm start")]
+            return [Result("", WARN, detail, START_AGAIN)]
         return [Result("", OK, status.message)]
 
     def tools(self) -> list[Result]:
@@ -492,10 +464,8 @@ class _Checker:
                 results.append(Result(tool, FAIL, detail, fix))
             else:
                 results.append(Result(tool, OK, "설정에 있는 모델과 주소가 모두 중계기를 가리킵니다."))
-        for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"):
-            saved = self.machine.saved(name)
-            value = self.machine.here(name) or saved
-            if not value or _is_relay(value):
+        for name in bypass.VARIABLES:
+            if bypass.variable_is_fine(self.machine, name):
                 results.append(Result(name, OK, "이 환경 변수는 중계기를 피해 가지 않습니다."))
                 continue
             detail = "이 환경 변수에 다른 주소가 들어 있어, 도구가 중계기를 거치지 않을 수 있습니다."
@@ -503,7 +473,7 @@ class _Checker:
                 "지금 터미널에만 있는 값입니다. 터미널(명령 창)을 모두 닫고 새로 여세요. "
                 "그래도 남아 있으면 Windows에서 로그아웃했다가 다시 로그인하세요."
             )
-            results.append(Result(name, WARN, detail, forget(name) if saved else fix))
+            results.append(Result(name, WARN, detail, forget(name) if self.machine.saved(name) else fix))
         return results
 
 
@@ -518,19 +488,6 @@ def _passing(found: probe.Result) -> bool:
 
 def _error_number(status: int) -> str:
     return " (서버 오류 %d번)" % status if status else ""
-
-
-def _ask_tools(cfg: Config, routes: Callable[[Config, str], Routes | None]) -> dict[str, Routes | str | None]:
-    """Per tool its routes, a Korean sentence about what is wrong with its settings, or None when they stay unknown."""
-    answers: dict[str, Routes | str | None] = {}
-    for tool in TOOLS:
-        try:
-            answers[tool] = routes(cfg, tool)
-        except LlmSwitchError as exc:
-            answers[tool] = str(exc)
-        except Exception:  # the other items still count; the text may quote the user's file, so it is not shown
-            answers[tool] = None
-    return answers
 
 
 def _providers(cfg: Config) -> dict[str, Provider]:
@@ -599,11 +556,3 @@ def _entries(value: str) -> list[str]:
 
 def _spares_relay(no_proxy: list[str]) -> bool:
     return HOST in no_proxy or "*" in no_proxy
-
-
-def _is_relay(url: str) -> bool:
-    try:
-        parts = urlsplit(url)
-        return parts.hostname in (HOST, "localhost") and parts.port == PORT
-    except ValueError:
-        return False
