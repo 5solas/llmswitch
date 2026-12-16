@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from llmswitch.config import Config, data_dir
-from llmswitch.contracts import HermesSetting
+from llmswitch.contracts import HermesSetting, ProcResult
 from llmswitch.errors import InstallError
 from llmswitch.install import apply as installer
 from llmswitch.install import files
@@ -258,6 +258,52 @@ class TestHermesFiles(InstallCase):
         self.assertIn("delegation.model", str(caught.exception))
         self.assertNotIn("model.default", str(caught.exception))
         self.assertEqual(tree(self.home), before)
+
+    def test_a_failed_read_back_is_tried_once_more(self) -> None:
+        self.run_command.get_answers = {"delegation": [ProcResult([], None, "", "", 30.0, timed_out=True)]}
+        self.apply(self.hermes_change("model.default", "delegation.model"))
+        reads = [call[3] for call in self.run_command.calls if call[1:3] == ["config", "get"]]
+        self.assertEqual(reads, ["model", "delegation", "delegation"])
+        self.assertEqual(self.run_command.settings["delegation"]["model"], "lead")
+
+    def test_a_read_back_that_fails_is_not_called_a_wrong_value(self) -> None:
+        before = tree(self.home)
+        for answer, reason in (
+            (ProcResult([], None, "", "", 30.0, timed_out=True), "시간"),
+            (ProcResult([], 3, "", "line 3: api_key: %s" % SECRET, 0.1), "3"),
+            (ProcResult([], 0, "Loading %s...\n" % SECRET, "", 0.1), "알아볼 수 없는"),
+            (ProcResult([], 0, "", "", 0.1), "알아볼 수 없는"),
+            (ProcResult([], None, "", "", 0.0, error="access denied"), "실행"),
+        ):
+            with self.subTest(reason=reason):
+                self.run_command.get_answers = {"delegation": [answer, answer]}
+                with self.assertRaises(InstallError) as caught:
+                    self.apply(self.hermes_change("model.default", "delegation.model"))
+                message = str(caught.exception)
+                self.assertIn("다시 읽지 못", message)
+                self.assertIn(reason, message.partition("delegation")[2])
+                self.assertIn("\n  hermes config get delegation --json", message)
+                self.assertNotIn("반영되지 않은", message)
+                self.assertNotIn(SECRET, message)
+                self.assertEqual(tree(self.home), before)
+
+    def test_a_wrong_value_and_a_failed_read_back_are_both_named(self) -> None:
+        failed = ProcResult([], 1, "", "boom", 0.1)
+        self.run_command.get_answers = {"delegation": [failed, failed]}
+        self.run_command.ignore = {"model.default"}
+        with self.assertRaises(InstallError) as caught:
+            self.apply(self.hermes_change("model.default", "delegation.model"))
+        first, _, second = str(caught.exception).partition("다시 읽지 못")
+        self.assertIn("model.default", first)
+        self.assertNotIn("delegation.model", first)
+        self.assertIn("delegation", second)
+
+    def test_a_section_that_was_never_written_is_a_wrong_value(self) -> None:
+        self.run_command.ignore = {"delegation.model"}
+        with self.assertRaises(InstallError) as caught:
+            self.apply(self.hermes_change("delegation.model"))
+        self.assertIn("반영되지 않은", str(caught.exception))
+        self.assertEqual(sum(call[1:3] == ["config", "get"] for call in self.run_command.calls), 1)
 
     def test_failure_in_the_middle_undoes_this_run_only(self) -> None:
         other, untouched = self.home / ".omo" / "agent" / "models.json", self.home / "later.json"

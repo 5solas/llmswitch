@@ -110,12 +110,21 @@ def _llm_sh() -> list[str]:
 
 
 def _llm_cmd() -> list[str]:
-    # cmd.exe reads the file line by line, so the switch to UTF-8 covers the line after it.
-    utf8 = [] if sys.executable.isascii() else ["chcp 65001 >nul"]
     python = sys.executable.replace("%", "%%")
+    prepare: list[str] = []
+    if not python.isascii():
+        # cmd.exe reads the file line by line, so the switch to UTF-8 covers only the line with the path. The code page
+        # belongs to the user's window. Its name in the answer of chcp depends on the language, the number does not.
+        prepare = [
+            'for /f "tokens=2 delims=:." %%a in (\'chcp\') do set "LLM_CODE_PAGE=%%a"',
+            "chcp 65001 >nul",
+            'set "LLM_PYTHON=%s"' % python,
+            "chcp %LLM_CODE_PAGE% >nul",
+        ]
+        python = "%LLM_PYTHON%"
     return [
         *_cmd_head("The llm command. (goto) ends this file first, because llm restore deletes it while it runs."),
-        *utf8,
+        *prepare,
         '(goto) 2>nul & "%s" -X utf8 -P -c "%s" %%*' % (python, _LLM_CODE),
     ]
 

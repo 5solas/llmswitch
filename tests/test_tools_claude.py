@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -98,9 +99,8 @@ class TestFiles(LauncherCase):
             content = self.build()["llm.cmd"].content
         assert content is not None
         lines = content.decode("utf-8").splitlines()
-        self.assertIn("chcp 65001 >nul", lines)
-        self.assertIn(r'"C:\Users\홍길동\100%%\python.exe"', lines[-1])
-        self.assertLess(lines.index("chcp 65001 >nul"), len(lines) - 1)
+        self.assertIn(r'set "LLM_PYTHON=C:\Users\홍길동\100%%\python.exe"', lines)
+        self.assertEqual(lines.index("chcp 65001 >nul") + 1, [n for n, line in enumerate(lines) if "홍길동" in line][0])
 
 
 class TestRunning(LauncherCase):
@@ -194,6 +194,51 @@ class TestRunning(LauncherCase):
         result = proc.run([str(launcher), str(launcher)], env={"PYTHONPATH": str(package.parent)}, timeout=60)
         self.assertFalse(launcher.exists())
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    @unittest.skipUnless(os.name == "nt", "a batch file")
+    def test_the_console_keeps_its_code_page(self) -> None:
+        """Also with Python below a folder with a Korean name, which the batch file can only hold as UTF-8."""
+        import _winapi
+
+        korean = self.home / "홍길동 100%"
+        _winapi.CreateJunction(sys.prefix, str(korean))
+        self.addCleanup(os.unlink, korean)  # only the link, before the folder around it is removed
+        python = korean / Path(sys.executable).relative_to(sys.prefix)
+        with mock.patch.object(sys, "executable", str(python)):
+            for change in self.build().values():
+                assert change.content is not None
+                change.path.write_bytes(change.content)
+        package = self.home / "package" / "llmswitch"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        (package / "cli.py").write_text(
+            "import os, sys\ndef main():\n    print(ascii([sys.executable, sys.argv[1:], 'LLM_PYTHON' in os.environ]))\n"
+            "    return 3\n"
+        )
+        window = self.home / "window.cmd"
+        window.write_text(
+            '@chcp %CODE_PAGE% >nul\n@call "%STARTED%" use "a b" >&2\n@echo code=%errorlevel%\n@chcp\n', "utf-8"
+        )
+        for name, code, page in (("llm.cmd", 3, "437"), ("llm.cmd", 3, "949"), ("claude-local.cmd", 7, "949")):
+            with self.subTest(name=name, page=page):
+                env = os.environ | self.env(
+                    STARTED=str(self.bin / name), CODE_PAGE=page, PYTHONPATH=str(package.parent)
+                )
+                # A console of its own: the code page of the one the tests run in must not change.
+                flags = subprocess.CREATE_NO_WINDOW
+                result = subprocess.run(
+                    [str(window)],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    creationflags=flags,
+                )
+                self.assertRegex(result.stdout, r"\Acode=%d\s+\D*%s\D*\Z" % (code, page), result.stderr)
+                if name == "llm.cmd":
+                    self.assertIn(ascii([str(python), ["use", "a b"]])[:-2], result.stderr)
+                    self.assertTrue(result.stderr.strip().endswith("False]"), result.stderr)
 
     @unittest.skipUnless(SH, "needs sh")
     def test_llm_sh(self) -> None:
