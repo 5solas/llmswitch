@@ -176,8 +176,9 @@ class QuotedTextTests(unittest.TestCase):
                 self.assertEqual(miniyaml.loads('a: "%s"\nb: ["%s"]' % (written, written)), {"a": meant, "b": [meant]})
 
     def test_what_was_read_is_written_so_that_it_means_the_same(self) -> None:
-        data = {"a": "".join(map(chr, range(0x100))) + "\u2028\u2029\ufeff\U0001f600"}
+        data = {"a": "".join(map(chr, range(0x100))) + "\u2028\u2029\ufeff\U0001f600\ud83d"}
         text = miniyaml.dumps(data)
+        text.encode()  # half of a pair cannot be saved as UTF-8
         self.assertEqual(miniyaml.loads(text), data)
         # Control characters and line breaks other than \n must not stand in the file themselves.
         self.assertNotRegex(text, "[\\x00-\\x09\\x0b-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ufeff]")

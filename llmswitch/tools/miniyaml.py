@@ -22,7 +22,9 @@ _RESERVED = "&*!|>%@`"
 _BLOCK_RE = re.compile(r"[|>](?:[+-]?[1-9]?|[1-9][+-])")
 _ESCAPE_RE = re.compile(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))", re.DOTALL)
 _ESCAPES = dict(zip('0abt\tnvfre "/\\N_LP', '\0\a\b\t\t\n\v\f\r\x1b "/\\\x85\xa0\u2028\u2029', strict=True))
-_UNSAFE_RE = re.compile("[\x7f-\x9f\u2028\u2029\ufeff]")  # JSON leaves these alone; in YAML some are line breaks
+_UNSAFE_RE = re.compile(
+    "[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufeff]"
+)  # in YAML some are line breaks; JSON leaves them alone
 
 
 class YamlError(ValueError):
