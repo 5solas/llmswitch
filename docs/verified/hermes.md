@@ -60,14 +60,22 @@ background_review moa_reference moa_aggregator`.
 | Request | Shape |
 |---|---|
 | Chat, main and subagents | `stream: true`, `stream_options`, `tools`, `reasoning_effort: "medium"`, no `max_tokens` |
-| Auxiliary | **not streamed** |
+| Auxiliary, except the next row | not streamed |
+| `compression` | **`stream: true`**, `stream_options.include_usage`, no `max_tokens`, no `reasoning_effort` |
 | Image for the main model | described first by `auxiliary.vision`, then passed to `lead` as text |
 | Probes | `GET /hermes/api/v1/models`, `GET /hermes/v1/models`, `GET /hermes/v1/models/<id>`, `POST /hermes/api/show` |
+
+Compression was checked in a live session: all 17 summary calls went to `quick` as streams. Hermes streams an auxiliary
+call whenever a progress hook is active, and compression always installs one (`agent/conversation_compression.py`
+`_run_summary_dispatch`, `agent/auxiliary_client.py` `_create_with_progress_once`). `moa_reference` does the same
+**(source)**. If the relay refuses the stream, Hermes may repeat the call without streaming **(source)**.
 
 404 is fine for the probes. If `/hermes/v1/models` returns `context_length` for each model, Hermes uses and caches it
 (`context_length_cache.yaml`), so `model_overrides` is the more predictable choice.
 
-## Timeouts **(source)**
+## Timeouts
+
+Read in the source; the rows marked "checked" were also confirmed by running the installed code.
 
 | What | Limit | Setting |
 |---|---|---|
@@ -77,8 +85,20 @@ background_review moa_reference moa_aggregator`.
 | `memory_query_rewrite` | 8 s | `auxiliary.<task>.timeout` |
 | `group_router` | 20 s | same |
 | `approval`, `mcp`, `title_generation` | 30 s | same |
+| `vision` (checked) | 120 s | same; `download_timeout` (30 s) covers only fetching the image |
+| `compression`, before the first output | 120 s in the config, **at least 300 s in effect** (checked) | same; only values above 300 change anything |
+| `compression`, between two pieces of output | 60 s | `auxiliary.compression.no_progress_timeout` |
+| `compression`, whole summary | 600 s | `compression.context_total_ceiling_seconds` |
 
-`model.streaming: false` turns streaming off. The short limits matter when `quick` points to a slow model.
+`review` has no limit of its own because it runs as a subagent. `model.streaming: false` turns streaming off. The short
+limits matter when `quick` points to a slow model.
+
+**`vision` is shorter than the relay's `total_wait_s` (240 s).** After 120 s Hermes drops the image request while the relay
+is still trying, and sends the same image again to the main model (`lead`) with the same limit. If that fails too, the
+main model answers without a description of the image. Checked with a limit of 4 s: one call to `build`, one to `lead`,
+then the chat went on and ended with exit 0. Task 8 can avoid this with
+`hermes config set auxiliary.vision.timeout 260` (the same call with 4 was used for the check). It is not in the sample
+list. `compression` (300 s) is already longer than 240 s.
 
 ## Gateway and skills
 
@@ -107,4 +127,5 @@ background_review moa_reference moa_aggregator`.
 
 ## Not verified
 
-Automatic compression and title generation inside a live session (only their routing), and the exit code after 503.
+Title generation inside a live session (only its routing), compression that stalls halfway (60 s limit, source only), and
+the exit code after 503.
