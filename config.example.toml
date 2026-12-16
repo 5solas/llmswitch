@@ -1,0 +1,62 @@
+# ───────── 회사에서 고치는 곳 ─────────
+provider = "deepinfra"                      # ① 회사에서는 "company"
+
+[providers.company]
+base_url = "http://CHANGE-ME:8000/v1"       # ② /v1까지 그대로
+api_key_env = "LLMSWITCH_COMPANY_KEY"       #    키는 여기 적지 않고 이 이름의 환경 변수에 넣는다
+anthropic = "auto"                          #    Claude Code용. auto | native | convert
+
+[models.nemotron]
+model_id = "nvidia/NVIDIA-Nemotron-3.5-Super-VL"
+thinking = "high"                           # ③ off | low | medium | high | default
+context = 262144                            # ④ 최대 입력 길이
+translate = true                            #    한국어 질문을 영어로 바꿔 보낼 모델에만 적는다
+
+[models.gemma]
+model_id = "google/gemma-4-26B-A4B-it"
+thinking = "off"
+context = 262144
+
+[models.inkling]
+model_id = "thinkingmachines/Inkling-2-Small"
+thinking = "high"
+context = 262144
+
+# ───────── 보통은 그대로 두는 곳 ─────────
+[providers.deepinfra]
+base_url = "https://api.deepinfra.com/v1/openai"
+anthropic_url = "https://api.deepinfra.com/anthropic/v1"
+api_key_env = "DEEPINFRA_API_KEY"
+anthropic = "native"
+
+[presets.inkling]
+lead = "inkling"
+build = "nemotron"
+quick = "gemma"
+review = "inkling"
+
+[presets.nemotron]
+lead = "nemotron"
+build = "nemotron"
+quick = "gemma"
+review = "inkling"                          # 호출이 적어 느려도 영향이 작다. 무응답이면 nemotron
+
+[presets.no-inkling]                        # Inkling을 전혀 못 쓸 때
+lead = "nemotron"
+build = "nemotron"
+quick = "gemma"
+review = "nemotron"
+
+[routing]
+default_preset = "nemotron"
+fallback = ["nemotron", "inkling", "gemma"]
+first_output_timeout_s = 75                 # 이 시간 안에 첫 출력이 없으면 다음 모델로
+total_wait_s = 240                          # 대기와 모든 시도를 합친 한도
+
+[limits]
+parallel = 24                               # 모델마다 동시에 보내는 요청 수
+lead_extra = 2                              # 작업이 몰려도 lead가 쓸 추가 자리
+
+[translation]                               # translate = true인 모델에만 적용
+translator = "gemma"                        # 번역을 맡는 모델
+answer_korean = true

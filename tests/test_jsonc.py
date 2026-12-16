@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from llmswitch import jsonc
+from llmswitch.install import jsonc
 
 
 class TestJsoncLoads(unittest.TestCase):
