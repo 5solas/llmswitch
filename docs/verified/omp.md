@@ -67,15 +67,47 @@ Without precautions one `omp -p "hello"` sent the following, each group stopped 
 |---|---|
 | 7 GETs to guess the server type: `/omp/v1/models`, `/omp/`, `/omp/.well-known/serviceinfo`, `/omp/live`, `/omp/v1/cluster/auth`, `/omp/v1/system/info`, `/omp/version` | `type:` on the provider |
 | 7 chat requests "What is 17 times 23?" with different `reasoning_effort` | `reasoning: false` on every model |
-| 7 outside catalogue fetches (`catalog.stencil.so`, dashscope, charm, commandcode, kilo, venice, zenmux) | `enabledModels: ["llmswitch/*"]` plus `disabledProviders: [charm-hyper]` |
-| 1 npm registry lookup of a Codex version | `--offline`, or the environment variable `PI_AI_CODEX_CLIENT_VERSION` set to any version. `models.offline: true` does **not** stop it |
+| 7 outside catalogue fetches: `catalog.stencil.so`, `coding-intl.dashscope.aliyuncs.com`, `hyper.charm.land`, `api.commandcode.ai`, `api.kilo.ai`, `api.venice.ai`, `zenmux.ai` | the full `disabledProviders` list of the sample, see below |
+| 1 npm registry lookup of a Codex version (`registry.npmjs.org`), seen whenever `--model` is given | only the environment variable `PI_AI_CODEX_CLIENT_VERSION` set to any version |
 
 `reasoning: false` alone does not stop the GETs. `type` must be one of `dynamo koboldcpp litellm llama.cpp lm-studio
 lmdeploy localai mistral.rs mlx-lm ollama openrouter sglang tabbyapi tensorrt-llm vllm xinference`. The sample uses
 `litellm` because it means "gateway"; with it the body was the same as with `vllm`. It also adds an
 `x-litellm-session-id` header **(source)**.
 
-Blocking the outside requests, or letting them hang, caused no delay. With the sample, only the npm lookup remains.
+Blocking the outside requests, or letting them hang, caused no delay.
+
+### Outside catalogue fetches
+
+omp refreshes the model lists of its built-in providers in the background, even when only `llmswitch` is used.
+
+- Six of the hosts belong to one provider each: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`,
+  `zenmux`. Disabling a provider stops its own host.
+- `catalog.stencil.so` is shared by about 40 catalogue providers. There is no separate switch for it. It stops only when
+  **all** of them are in `disabledProviders`; with just `mistral` left out it came back. The sample has the complete
+  list, taken from `MODELS_DEV_CATALOG_PROVIDER_IDS` and the providers marked as usable without a key in the installed
+  package, plus the local servers `ollama`, `llama.cpp` and `lm-studio`.
+- A built-in provider whose key is in the environment is looked up as well **(source)**. The sample therefore also
+  disables `deepinfra` (`DEEPINFRA_API_KEY`). Other provider keys on a PC need their provider added.
+- The list belongs to 19.7.0. A newer omp can bring new providers, so measure again after an update.
+- **Does not stop any fetch:** `enabledModels`, `models.offline: true`, `--offline`. `--offline` only sets
+  `models.offline` **(source)**; with it the npm lookup was still sent, in a fresh home and in a used one.
+
+Measured through a recording deny-all proxy with the Task 9 command, two short runs after each other in every fresh home:
+
+| Settings | Fresh home, first run | Second run |
+|---|---|---|
+| only `enabledModels` and `disabledProviders: [charm-hyper]` | the other 6 hosts + npm | the same 6 hosts + npm |
+| the sample (3 homes) | npm | npm |
+| the sample and `PI_AI_CODEX_CLIENT_VERSION=0.0.0` (1 home) | nothing | not run |
+
+**Measure only in a home without `~/.omp/agent/models.db`.** omp caches the lists there and skips a fetch while a row is
+fresh. A short run ends before all rows are written (13 of 35 in one case), so the next run fetches again. A run of 15
+seconds fills all 35 rows, and the next short run looks clean with any settings. That lasts only a while: after failed
+fetches they were back within 6 minutes, after successful ones the limit is 2 hours **(source)**. With the sample the
+cache stays empty because nothing is fetched.
+
+So with the sample **the npm lookup remains**, unless the caller also sets `PI_AI_CODEX_CLIENT_VERSION`.
 
 ## Non-interactive use
 
@@ -123,8 +155,19 @@ bash:
     - { match: "git push*", approval: deny }
 ```
 
-Compound commands are checked part by part. `git -C . push`, `git reset HEAD --hard` and `rm -fr /x` need their own
-patterns; the sample has the first two. There is also a built-in `bash.gitGuard` (default off), not tested.
+`*` is the only wildcard and matches any text, including spaces. A pattern is tried on each part of a compound command
+**and on the whole line**. So keep `*` at the end; one in the middle also blocks harmless commands:
+
+| Pattern | Also blocked |
+|---|---|
+| `git -C * push*` | `git -C . commit --allow-empty -m 'fix push bug'`, `git -C . stash push` |
+| `git reset * --hard*` | `git reset -q HEAD && echo --hard`, `git reset -q HEAD; git commit --allow-empty -m 'no --hard here'` |
+
+The sample uses neither. It blocks `git push*`, `git reset --hard*`, `git reset HEAD --hard*`, `rm -rf /*` (every absolute
+path) and `sudo *`; all harmless commands above ran with it. **Not blocked:** `git -C <dir> push`,
+`git reset <other ref> --hard`, `rm -fr /x`. No pattern can catch `git -C <dir> push` without also refusing normal
+`git -C <dir> commit` in a worktree. A refused command does not change the exit code (0), so a blocked commit is easy to
+miss. There is also a built-in `bash.gitGuard` (default off), not tested.
 
 ## Proxy
 

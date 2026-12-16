@@ -70,10 +70,15 @@ all caught. `--auto` does not override a deny.
 | Rule | Blocks | Does not block |
 |---|---|---|
 | `git push *` | `git push`, `git push origin main`, `GIT PUSH` | `git -C . push`, `git  push` (two spaces), `git.exe push`, `& git push`, `bash -c "git push"` |
-| `git -C * push *` | `git -C . push` | |
 | `git reset --hard *` | `git reset --hard [ref]` | `git reset HEAD --hard` (add `git reset * --hard *`) |
 | `rm -rf /*` | any `rm -rf /...` | `rm -fr /x`, `rm -r -f /x`, `Remove-Item -Recurse -Force C:\` |
 | `sudo *` | `sudo ls` | |
+
+**Do not add `git -C * push *`.** `*` also matches spaces, so the rule refused `git -C . commit --allow-empty -m 'fix push
+bug'` and `git -C . stash push` as well, and the run still ended with exit 0. No pattern can separate these from
+`git -C <dir> push`, so the sample leaves that command unblocked. `git reset * --hard *` has no such effect here, because
+only the single parts of a compound command are compared: `git reset -q HEAD; git commit --allow-empty -m 'no --hard
+here'` ran.
 
 `rm -rf /` itself was not run. An exact rule without `*` was checked with a harmless command instead. These rules stop
 accidents, not a determined command.

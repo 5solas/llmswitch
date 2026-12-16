@@ -7,7 +7,6 @@
     { "action": "provider.use", "resource": "*", "effect": "deny" },
     { "action": "provider.use", "resource": "llmswitch", "effect": "allow" },
     { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" },
-    { "action": "tool.use", "resource": "shell:git -C * push *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:git reset --hard *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:git reset * --hard *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:rm -rf /", "effect": "deny" },

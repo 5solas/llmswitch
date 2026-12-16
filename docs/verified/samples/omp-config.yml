@@ -12,7 +12,16 @@ modelRoles:
   widget: llmswitch/quick
   advisor: llmswitch/review
 enabledModels: ["llmswitch/*"]
-disabledProviders: [charm-hyper]
+# Built-in providers that omp 19.7.0 looks up at start without any key. Keep the list whole: leaving out a single
+# catalogue provider brings catalog.stencil.so back. "deepinfra" is added because its key may be in the environment.
+disabledProviders: [
+  deepinfra, alibaba-coding-plan, amazon-bedrock, anthropic, azure, cerebras, charm-hyper, cline-pass,
+  cloudflare-ai-gateway, commandcode, coreweave, deepseek, factory-droid, github-copilot, google,
+  google-vertex, groq, huggingface, kilo, llama.cpp, lm-studio, minimax, minimax-cn, minimax-code,
+  minimax-code-cn, mistral, modular, moonshot, nanogpt, nvidia, ollama, ollama-cloud, openai, opencode-go,
+  opencode-zen, qwen-portal, synthetic, together, umans, venice, xai, xiaomi, xiaomi-token-plan-ams,
+  xiaomi-token-plan-cn, xiaomi-token-plan-sgp, zai, zenmux, zhipu-coding-plan,
+]
 models: { offline: true }
 task:
   # The bundled reviewer agent follows the slow role (lead) without this line.
@@ -22,8 +31,7 @@ marketplace: { autoUpdate: "off" }
 bash:
   patterns:
     - { match: "git push*", approval: deny }
-    - { match: "git -C * push*", approval: deny }
     - { match: "git reset --hard*", approval: deny }
-    - { match: "git reset * --hard*", approval: deny }
+    - { match: "git reset HEAD --hard*", approval: deny }
     - { match: "rm -rf /*", approval: deny }
     - { match: "sudo *", approval: deny }
