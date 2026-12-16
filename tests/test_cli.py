@@ -8,6 +8,7 @@ import importlib
 import io
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -499,7 +500,42 @@ class TestInstall(CliCase):
         self.assertIn("첫 설치 전으로 되돌렸습니다", out.splitlines()[-1])
         out = self.works("restore")
         self.assertIn("되돌릴 설정이 없습니다", out)
-        self.assertIn("바꾼 파일이 없습니다", out.splitlines()[-1])
+        self.assertNotIn("첫 설치 전과 같습니다", out)  # nothing was compared
+        self.assertNotIn("아직 중계기", out)
+        self.assertIn("설치 기록이 없어 아무 파일도 바꾸지 않았습니다", out.splitlines()[-1])
+
+    def test_restore_without_the_record_does_not_claim_the_settings_are_back(self) -> None:
+        self.works("install")
+        shutil.rmtree(data_dir())
+        before = {path: path.read_bytes() for path in self.files()}
+        out = self.works("restore")
+        self.assertEqual({path: path.read_bytes() for path in self.files()}, before)
+        self.assertNotIn("첫 설치 전", out)
+        self.assertIn("설치 기록이 없어 아무 파일도 바꾸지 않았습니다", out)
+        self.assertRegex(out, "아직 중계기를 쓰도록[^\n]*: omo, opencode2, omp, claude-local\n")
+        self.assertIn("지우지 마세요", out.splitlines()[-1])
+
+    def test_restore_names_tools_whose_stored_original_uses_the_relay(self) -> None:
+        self.works("install")
+        shutil.rmtree(data_dir())
+        self.works("install")  # stores the installed files as the originals
+        out = self.works("restore")
+        self.assertRegex(out, "아직 중계기를 쓰도록[^\n]*: omo, opencode2, omp, claude-local\n")
+        self.assertIn("지우지 마세요", out.splitlines()[-1])
+
+    def test_restore_without_a_record_says_what_it_could_not_look_at(self) -> None:
+        self.works("install")
+        shutil.rmtree(data_dir())
+        path = self.home / ".omp" / "agent" / "models.yml"
+        path.unlink()
+        path.mkdir()
+        out = self.works("restore")
+        self.assertRegex(out, "아직 중계기를 쓰도록[^\n]*: omo, opencode2, claude-local\n")
+        self.assertRegex(out, "확인하지 못했습니다: omp")
+        self.cfg_path.write_text("provider = ", encoding="utf-8")
+        out = self.works("restore")
+        self.assertRegex(out, "확인하지 못했습니다: Hermes, omo, opencode2, omp, claude-local")
+        self.assertNotIn("첫 설치 전", out)
 
     def test_restore_when_the_files_are_already_back(self) -> None:
         self.works("install")

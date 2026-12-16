@@ -8,11 +8,12 @@ from urllib.parse import urlsplit
 
 from llmswitch.config import HOST, PORT, TOOLS, Config, home_dir
 from llmswitch.errors import LlmSwitchError
+from llmswitch.tools import UNREADABLE_MARK
 from llmswitch.winenv import HERE, Variables
 
 VARIABLES = ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL")  # programs send their requests to the address in them
 ENVIRONMENT = "환경 변수"  # stands in the place of the tool for these
-UNREADABLE = "설정 파일 (읽을 수 없음)"
+UNREADABLE = "설정 파일 " + UNREADABLE_MARK
 
 Routes = list[tuple[str, bool]]
 
@@ -34,6 +35,20 @@ def list_routes(
         found += [(tool, item, relayed) for item, relayed in listed]
     variables = Variables(env, stored)
     return found + [(ENVIRONMENT, name, variable_is_fine(variables, name)) for name in VARIABLES]
+
+
+def relay_users(cfg: Config) -> tuple[list[str], list[str]]:
+    """The tools with a setting that leads to the relay, and those whose settings could not be read."""
+    using: list[str] = []
+    unknown: list[str] = []
+    for tool, answer in ask_tools(cfg, installed_routes).items():
+        if not isinstance(answer, list):
+            unknown.append(tool)
+        elif any(relayed for _, relayed in answer):
+            using.append(tool)
+        elif any(item.endswith(UNREADABLE_MARK) for item, _ in answer):
+            unknown.append(tool)
+    return using, unknown
 
 
 def installed_routes(cfg: Config, tool: str) -> Routes | None:

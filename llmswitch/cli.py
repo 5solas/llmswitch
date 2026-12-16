@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from llmswitch import daemon, remote
-from llmswitch.config import HOST, ROLES, Config, data_dir, default_config_path, load_config
+from llmswitch.config import HOST, ROLES, TOOLS, Config, data_dir, default_config_path, load_config
 from llmswitch.errors import ConfigError, LlmSwitchError
 from llmswitch.remote import Controls
 
@@ -374,11 +374,21 @@ def _open_tools() -> list[str]:
 def _restore(args: argparse.Namespace) -> int:
     from llmswitch.install import apply as installer
     from llmswitch.install import proc
+    from llmswitch.install.originals import Originals
 
+    recorded = bool(Originals.load().entries)  # restoring clears the record
     restored = installer.restore(run=proc.run)
-    if not restored:
+    if not recorded:
+        print("설치 기록이 없어 아무 파일도 바꾸지 않았습니다.")
+    elif restored:
+        _list_restored(restored)
+    else:
         print("바꾼 파일이 없습니다. 도구 설정은 이미 첫 설치 전과 같습니다.")
-        return 0
+    _warn_of_relay_users(recorded)
+    return 0
+
+
+def _list_restored(restored: Sequence[Path]) -> None:
     print("첫 설치 전으로 되돌린 파일:")
     print("\n".join("  - %s" % path for path in restored))
     if any(path.stem == "llm" and not path.exists() for path in restored):
@@ -386,7 +396,25 @@ def _restore(args: argparse.Namespace) -> int:
         print("llm 명령 파일도 지웠습니다. 다시 쓰려면 %s 폴더에서 앞에 uv run을 붙이세요:" % folder)
         print("  uv run llm install")
     print("도구 설정을 모두 첫 설치 전으로 되돌렸습니다.")
-    return 0
+
+
+def _warn_of_relay_users(recorded: bool) -> None:
+    """Name the tools that still need the relay: without a record, or when the stored originals already used it."""
+    from llmswitch import bypass
+    from llmswitch.install.apply import TOOL_TITLES
+
+    titles = TOOL_TITLES | {"claude": "claude-local"}  # Claude Code itself never uses the relay
+    try:
+        using, unknown = bypass.relay_users(_config())
+    except LlmSwitchError:  # restoring works without a valid config.toml; looking at the tools does not
+        using, unknown = [], list(TOOLS)
+    if unknown and not recorded:
+        names = ", ".join(titles[tool] for tool in unknown)
+        print("다음 도구가 아직 중계기를 쓰는지는 확인하지 못했습니다: %s" % names)
+    if using:
+        print("아직 중계기를 쓰도록 설정된 도구: %s" % ", ".join(titles[tool] for tool in using))
+        print("중계기를 쓰기 전의 설정이 보관되어 있지 않아 llm restore로는 되돌릴 수 없습니다.")
+        print("이 도구들의 설정을 직접 고치기 전에는 llmswitch를 지우지 마세요. 지우면 이 도구들이 동작하지 않습니다.")
 
 
 def _autostart(args: argparse.Namespace) -> int:
