@@ -1,0 +1,11 @@
+{
+  "defaultProvider": "deepinfra",
+  "defaultModel": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash",
+  "defaultThinkingLevel": "medium",
+  "warnings": { "offRecommendedModel": true },
+  "packages": [],
+  "theme": "dark",
+  "favoriteModels": ["deepinfra/zai-org/GLM-5.3:high"],
+  "retry": { "maxRetries": 5, "fallbackChains": { "deepinfra/zai-org/GLM-5.3": ["anthropic/claude-opus-5-5"] } },
+  "shellPath": "C:\\Tools\\bash.exe"
+}

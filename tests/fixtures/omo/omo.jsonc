@@ -1,0 +1,32 @@
+{
+  "$schema": "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
+  // 3-tier catalog
+  "models": {
+    "tier1-glm": { "model": "deepinfra/zai-org/GLM-5.3", "reasoning": "max" },
+    "tier3-nemotron": { "model": "deepinfra/nvidia/Nemotron-Lightning", "reasoning": "low" },
+  },
+  /* agents of every harness */
+  "agents": {
+    "explore": { "temperature": 0.3, "models": ["tier3-nemotron"] },
+    "plan-consultant": {
+      "models": ["tier1-glm", { "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash", "reasoning": "max" }]
+    }
+  },
+  "categories": {
+    "quick": { "models": [{ "model": "tier3-nemotron", "reasoning": "low" }] },
+    "writing": { "model": "tier3-nemotron", "reasoning": "low" },
+    "git": { "model": "tier3-nemotron", "description": "커밋 메시지", "prompt_append": "Write concise messages." }
+  },
+  "memory": { "recall": { "category": "quick" }, "facts": { "debounce_settles": 4, "model": "deepinfra/zai-org/GLM-5.3" } },
+  "task": {
+    "default_concurrency": 6,
+    "provider_concurrency": { "deepinfra": 14 },
+    "model_concurrency": { "deepinfra/zai-org/GLM-5.3": 2 }
+  },
+  "[native]": { "agents": { "librarian": { "model": "anthropic/claude-opus-5-5" } }, "telemetry": { "enabled": false } },
+  "[opencode]": {
+    "background_task": { "defaultConcurrency": 6, "providerConcurrency": { "deepinfra": 14 } },
+    "experimental": { "aggressive_truncation": true, "task_system": true }
+  },
+  "_migrations": ["2026-08-reasoning-unification", "2026-09-opencode-routing-notice"]
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // my look
+  "theme": "tokyonight",
+  "plugins": ["herdr-opencode", "./plugins/notify.js"],
+  "mcp": {
+    "docs": { "type": "remote", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "{env:DOCS_TOKEN}" } }
+  },
+  "instructions": ["AGENTS.md"],
+  "providers": { "openrouter": { "settings": { "baseURL": "https://openrouter.ai/api/v1" } } },
+  "policies": [
+    { "action": "provider.use", "resource": "openrouter", "effect": "allow" },
+    { "action": "tool.use", "resource": "shell:format *", "effect": "deny" }
+  ],
+  "agents": {
+    "build": { "model": "openrouter/a/b", "variant": "high", "system": "Be brief." },
+    "docs": { "model": "openrouter/a/b", "variant": "low", "mode": "subagent", "description": "Writes docs." }
+  }
+}
