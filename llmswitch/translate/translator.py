@@ -52,9 +52,11 @@ _KOREAN_POLARITY_RE = re.compile(
 _ENGLISH_POLARITY_RE = re.compile(
     r"\b(?:not|no|never|none|nothing|neither|nor|without|avoid(?:ing|ed|s)?|except(?:ing)?|"
     r"only|just|solely|exclusively|exclud(?:e|es|ed|ing)|forbid(?:den|s|ding)?|"
-    r"prohibit(?:s|ed|ing)?|refrain(?:s|ed|ing)?|untouched)\b"
+    r"prohibit(?:s|ed|ing)?|refrain(?:s|ed|ing)?|untouched|unchanged|intact)\b"
     r"|n['’]t\b"
-    r"|\bleave\b[^.!?\r\n]{0,60}\balone\b",
+    r"|\bleave\b[^.!?\r\n]{0,60}\balone\b"
+    r"|\bkeep(?:ing|s)?\b[^.!?\r\n]{0,60}\bthe same\b"
+    r"|\bas (?:is|it is|they are)(?=\s*(?:$|[.,;:!?)]|(?:and|but|while|then|or)\b))",
     re.IGNORECASE,
 )
 
