@@ -16,6 +16,7 @@ from llmswitch.config import data_dir, load_config
 from llmswitch.errors import ConfigError
 from llmswitch.health import Health
 from llmswitch.limiter import Limiter
+from llmswitch.network import shared_client
 from llmswitch.records import Pairs, Records
 from llmswitch.state import State
 from llmswitch.translation import Translation
@@ -28,7 +29,7 @@ KEEP_OPEN_S = 3.0  # servers often close idle connections after 5 s; reusing one
 
 def new_client() -> httpx.AsyncClient:
     """The client for all model servers. It follows HTTP_PROXY, HTTPS_PROXY and NO_PROXY, but not for this computer."""
-    client = httpx.AsyncClient(
+    client = shared_client(
         # Only the limiter decides how many requests run. A smaller pool would make them wait unseen.
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=None, keepalive_expiry=KEEP_OPEN_S),
         timeout=httpx.Timeout(None, connect=CONNECT_S, read=SILENCE_S),

@@ -28,16 +28,20 @@ def _family(model_id: str) -> str:
 
 
 def _likeness(left: str, right: str) -> float:
-    """1.0 for the same id in other letter case; names are also compared without their organization."""
-    left, right = left.casefold(), right.casefold()
-    pairs = ((left, right), (left.rpartition("/")[2], right.rpartition("/")[2]))
-    return max(SequenceMatcher(None, *pair).ratio() for pair in pairs)
+    """1.0 for the same name in other letter case. The organization does not count: one offers unlike models."""
+    left, right = ("-".join(_words(model_id)) or model_id.casefold() for model_id in (left, right))
+    return SequenceMatcher(None, left, right).ratio()
 
 
 def closest(wanted: str, offered: Iterable[str], count: int = 3) -> list[str]:
-    """The offered ids most likely meant by ``wanted``, best first; empty when none is similar."""
-    scored = sorted(((_likeness(wanted, model_id), model_id) for model_id in offered), reverse=True)
-    return [model_id for score, model_id in scored if score >= CLOSE_ENOUGH][:count]
+    """The offered ids with a name like ``wanted``, best first; empty when none is similar."""
+    organization = wanted.casefold().rpartition("/")[0]
+
+    def rank(model_id: str) -> tuple[float, bool]:  # of two equal names the one of the same organization is first
+        return _likeness(wanted, model_id), model_id.casefold().rpartition("/")[0] == organization
+
+    similar = [model_id for model_id in offered if _likeness(wanted, model_id) >= CLOSE_ENOUGH]
+    return sorted(similar, key=rank, reverse=True)[:count]
 
 
 def resembling(known: Collection[str], offered: Iterable[str]) -> list[str]:

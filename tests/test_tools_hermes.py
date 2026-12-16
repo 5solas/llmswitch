@@ -13,6 +13,7 @@ from llmswitch.errors import InstallError
 from llmswitch.install import apply as installer
 from llmswitch.install.apply import KIND_FILE, KIND_HERMES, Change
 from llmswitch.install.hermesset import format_value
+from llmswitch.install.originals import INDEX, originals_dir
 from llmswitch.tools import hermes
 from tests.fakes.fake_hermes import FakeCommands
 from tests.helpers import example_config, temporary_home
@@ -101,6 +102,13 @@ class TestRoutes(HermesCase):
 
     def test_nothing_installed_gives_no_routes(self) -> None:
         self.assertEqual(hermes.routes(self.cfg, self.home), [])
+
+    def test_without_a_readable_install_record_the_usual_place_is_read(self) -> None:
+        index = originals_dir() / INDEX
+        index.parent.mkdir(parents=True)
+        index.write_text("{broken", encoding="utf-8")
+        self.assertEqual(hermes.routes(self.cfg, self.home), [])
+        self.assertIn(False, self.routes("model:\n  provider: openrouter\n").values())
 
     def test_after_install_every_route_uses_the_relay(self) -> None:
         self.run_command.folder = self.home / "moved"  # found again through the record of the install

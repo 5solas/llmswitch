@@ -16,10 +16,14 @@ from llmswitch.config import HOST, PORT, TOOLS, Config, home_dir
 from llmswitch.errors import LlmSwitchError
 from llmswitch.install import files
 from llmswitch.install.apply import KIND_FILE, TOOL_TITLES
-from llmswitch.install.originals import Originals
+from llmswitch.install.originals import INDEX, Originals, originals_dir
 
 ADDRESS_VARIABLES = ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL")
 NOT_INSTALLED = "도구들이 아직 중계기를 쓰지 않습니다. 명령 창에서 llm install을 실행하세요."
+NO_RECORD = (
+    "설치 기록을 읽지 못해 도구 설정이 지금 config.toml과 같은지 확인할 수 없습니다. 이대로는 llm install과 llm restore도 "
+    "멈춥니다. 기록 파일을 열어 둔 프로그램이 있으면 닫으세요: %s"
+)
 
 
 @dataclass(frozen=True)
@@ -39,13 +43,14 @@ def look(cfg: Config) -> Drift:
     installed = _installed_tools()
     if installed is not None and not installed:
         warnings.append(NOT_INSTALLED)
-    elif installed:
+    else:
         text = "%s 설정에 중계기를 거치지 않는 항목이 있습니다: %s. 명령 창에서 llm install을 다시 실행하세요."
         warnings += [text % (TOOL_TITLES[tool], some(items, 3)) for tool, items in direct.items() if items]
-        old = [TOOL_TITLES[tool] for tool in TOOLS if tool in installed and not direct[tool] and _is_old(cfg, tool)]
-        if old:
-            text = "도구 설정이 지금 config.toml과 다릅니다: %s. 명령 창에서 llm install을 실행하세요."
-            warnings.append(text % ", ".join(old))
+    if installed is None:
+        warnings.append(NO_RECORD % (originals_dir() / INDEX))
+    else:
+        compared = [tool for tool in TOOLS if tool in installed and not direct[tool]]
+        warnings += _comparison_warnings({TOOL_TITLES[tool]: _is_old(cfg, tool) for tool in compared})
     for name in ADDRESS_VARIABLES:
         value = _for_new_programs(name).strip()
         if not value:
@@ -59,6 +64,20 @@ def look(cfg: Config) -> Drift:
             )
             warnings.append(text % name)
     return Drift(routes, warnings)
+
+
+def _comparison_warnings(old: dict[str, bool | None]) -> list[str]:
+    """``old`` tells for each title whether an install would change its files, or None when that is unknown."""
+    texts = (
+        (
+            None,
+            "도구 설정이 지금 config.toml과 같은지 확인하지 못했습니다: %s. "
+            "명령 창에서 llm install --dry-run을 실행하면 이유를 볼 수 있습니다.",
+        ),
+        (True, "도구 설정이 지금 config.toml과 다릅니다: %s. 명령 창에서 llm install을 실행하세요."),
+    )
+    found = ((text, [title for title, answer in old.items() if answer is wanted]) for wanted, text in texts)
+    return [text % ", ".join(titles) for text, titles in found if titles]
 
 
 def _for_new_programs(name: str) -> str:
@@ -85,8 +104,8 @@ def _installed_tools() -> set[str] | None:
         return None
 
 
-def _is_old(cfg: Config, tool: str) -> bool:
-    """Whether an install would change a file of ``tool``.
+def _is_old(cfg: Config, tool: str) -> bool | None:
+    """Whether an install would change a file of ``tool``, or None when that cannot be found out.
 
     Hermes is left out because its build starts a program. The context it is told is written for Claude Code too.
     The `llm` commands are left out because they name the Python they were installed with.
@@ -102,8 +121,8 @@ def _is_old(cfg: Config, tool: str) -> bool:
             and files.read(change.path) != change.content
             for change in changes
         )
-    except LlmSwitchError, OSError:
-        return False
+    except Exception:  # whatever is wrong with one tool, the others are still compared
+        return None
 
 
 def _is_relay(url: str) -> bool:

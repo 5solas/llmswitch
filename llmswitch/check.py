@@ -21,7 +21,8 @@ from llmswitch.advice import (
     WARN,
     Result,
     bare,
-    forget,
+    forget_machine,
+    forget_user,
     has_placeholder,
     joined,
     key_state,
@@ -36,7 +37,7 @@ from llmswitch.advice import (
     unknown_id,
 )
 from llmswitch.bypass import Routes
-from llmswitch.config import HOST, ROLES, Config, ModelSpec, Provider, advertised_context
+from llmswitch.config import HOST, PORT, ROLES, Config, ModelSpec, Provider, advertised_context
 from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
 from llmswitch.modelnames import resembling, short_name
@@ -44,10 +45,21 @@ from llmswitch.network import proxy_setting
 from llmswitch.probe import Facts, ModelList, TimeLimits
 from llmswitch.serveradvice import chat_trouble, server_trouble
 from llmswitch.translate import quality
+from llmswitch.winenv import HERE, MACHINE, USER
 
 SLOW_MS = 8000
 MANY_MODELS = 20  # a longer list is a public catalogue: only relatives of the configured models are shown
 SHOWN_MODELS = 10
+REOPEN = "터미널(명령 창)을 모두 닫고 새로 여세요."
+FREE_PORT = """\
+중계기는 이 포트가 비어 있어야 켤 수 있습니다. 먼저 누가 쓰는지 보세요:
+  netstat -ano | findstr LISTENING | findstr :%d
+나온 줄 맨 끝의 번호가 그 프로그램의 번호입니다. 그 번호를 아래 명령의 "번호" 자리에 넣으면 이름이 나옵니다:
+  tasklist /FI "PID eq 번호"
+꺼도 되는 프로그램인지 확인하세요. python.exe나 pythonw.exe이면 응답하지 않는 중계기일 수 있습니다. 꺼도 되면 끝내세요:
+  taskkill /PID 번호 /F
+그다음 다시 확인하세요:
+  llm check"""
 NO_ANSWER = "서버가 바쁘거나 시간 안에 답하지 않아 확인하지 못했습니다. 잠시 뒤 llm check를 다시 실행하세요."
 
 
@@ -56,12 +68,16 @@ def run_checks(
     *,
     env: Mapping[str, str] | None = None,
     stored: Callable[[str], str] | None = None,
+    saved: Callable[[str], tuple[str, str]] | None = None,
     relay: Callable[[], RelayStatus] = daemon.status,
     routes: Callable[[Config, str], Routes | None] = bypass.installed_routes,
     limits: TimeLimits | None = None,
 ) -> list[Finding]:
-    """The fourteen items in order. ``env`` and ``stored`` work as in ``ModelSpec.api_key``."""
-    checker = _Checker(cfg, _Machine(env, stored), relay(), bypass.ask_tools(cfg, routes))
+    """The fourteen items in order. ``env`` and ``stored`` work as in ``ModelSpec.api_key``.
+
+    ``saved`` gives the user's and the machine's value of a variable, like ``winenv.saved_env``.
+    """
+    checker = _Checker(cfg, _Machine(env, stored, saved), relay(), bypass.ask_tools(cfg, routes))
     checker.ask_servers(limits or TimeLimits())
     items = (
         ("설정 파일의 빈칸", checker.placeholders),
@@ -334,6 +350,8 @@ class _Checker:
         def check(spec: ModelSpec) -> Result:
             found = facts[spec.name]
             refused = self.facts.chats[spec.name].level_refused
+            if spec.thinking == "default":  # nothing is sent, so nothing can be ignored or refused
+                return Result(spec.name, OK, 'thinking = "default"라서 설정을 보내지 않고 모델의 기본값을 씁니다.')
             if found.style and found.style != spec.thinking_style:
                 detail = "서버가 지금 방식(%s)으로 보낸 thinking 설정을 따르지 않습니다." % spec.thinking_style
                 fix = line(self.cfg, "models", spec.name, 'thinking_style = "%s"' % found.style)
@@ -390,6 +408,9 @@ class _Checker:
 
     def relay(self) -> list[Result]:
         status = self.relay_status
+        if status.port_taken:
+            detail = "다른 프로그램이 포트 %d번을 쓰고 있거나 켜져 있는 중계기가 응답하지 않습니다." % PORT
+            return [Result("", FAIL, detail, FREE_PORT % PORT)]
         if not status.running:
             return [Result("", FAIL, status.message, START_RELAY)]
         if status.config_path and Path(status.config_path).resolve() != self.cfg.path.resolve():
@@ -413,16 +434,24 @@ class _Checker:
 
     def no_proxy(self) -> list[Result]:
         names = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
-        used = [name for name in names if self.machine.here(name) or self.machine.saved(name)]
+        here = [name for name in names if self.machine.here(name)]
+        saved = [name for name in names if self.machine.saved(name)]
+        used = [name for name in names if name in here or name in saved]
         if not used:
             return [Result("", OK, "프록시 환경 변수를 쓰지 않습니다.")]
-        if _spares_relay(_entries(self.machine.here("NO_PROXY"))):
+        saved_spares = _spares_relay(_entries(self.machine.saved("NO_PROXY")))
+        wrong = []
+        if here and not _spares_relay(_entries(self.machine.here("NO_PROXY"))):
+            wrong.append(HERE + "의 NO_PROXY")
+        if saved and not saved_spares:  # what every program gets that is not started from this terminal
+            place = next((place for place, _ in self.machine.places("NO_PROXY")), "")
+            wrong.append(place + " NO_PROXY" if place else "Windows에 저장된 NO_PROXY(아직 없음)")
+        if not wrong:
             return [Result("", OK, "프록시를 쓰지만 중계기 주소는 예외로 되어 있습니다.")]
-        detail = "%s 설정 때문에, 도구가 이 PC 안의 중계기(%s)로 보낼 요청까지 프록시로 보낼 수 있습니다."
-        detail %= (", ".join(used), HOST)
-        if _spares_relay(_entries(self.machine.saved("NO_PROXY"))):
-            fix = "예외는 이미 저장되어 있습니다. 터미널(명령 창)을 모두 닫고 새로 여세요."
-            return [Result("", WARN, detail, fix)]
+        detail = "%s 설정 때문에, 도구가 이 PC 안의 중계기(%s)로 보낼 요청까지 프록시로 보낼 수 있습니다. 고칠 곳: %s"
+        detail %= (", ".join(used), HOST, ", ".join(wrong))
+        if saved_spares:
+            return [Result("", WARN, detail, "예외는 이미 저장되어 있습니다. " + REOPEN)]
         fix = paragraphs(set_no_proxy(self.machine.no_proxy()), NEW_TERMINAL)
         if any("setx NO_PROXY" in result.fix for result in self.connections()):  # one would overwrite the other
             fix = "3번(서버 연결)에 나온 NO_PROXY 명령을 실행하면 이 문제도 해결됩니다. 그 명령을 쓰지 않을 때만 " + fix
@@ -465,15 +494,19 @@ class _Checker:
             else:
                 results.append(Result(tool, OK, "설정에 있는 모델과 주소가 모두 중계기를 가리킵니다."))
         for name in bypass.VARIABLES:
-            if bypass.variable_is_fine(self.machine, name):
+            wrong = bypass.wrong_places(self.machine, name)
+            if not wrong:
                 results.append(Result(name, OK, "이 환경 변수는 중계기를 피해 가지 않습니다."))
                 continue
-            detail = "이 환경 변수에 다른 주소가 들어 있어, 도구가 중계기를 거치지 않을 수 있습니다."
+            detail = "이 환경 변수에 다른 주소가 들어 있어, 도구가 중계기를 거치지 않을 수 있습니다. 잘못된 곳: %s"
             fix = (
-                "지금 터미널에만 있는 값입니다. 터미널(명령 창)을 모두 닫고 새로 여세요. "
-                "그래도 남아 있으면 Windows에서 로그아웃했다가 다시 로그인하세요."
+                "지금 터미널에만 있는 값입니다. %s 그래도 남아 있으면 Windows에서 로그아웃했다가 다시 로그인하세요."
+                % REOPEN
             )
-            results.append(Result(name, WARN, detail, forget(name) if self.machine.saved(name) else fix))
+            if wrong != [HERE]:
+                steps = ((USER, forget_user), (MACHINE, forget_machine))
+                fix = paragraphs(*(forget(name) for place, forget in steps if place in wrong))
+            results.append(Result(name, WARN, detail % ", ".join(wrong), fix))
         return results
 
 

@@ -28,7 +28,8 @@ Use the commands in this skill, not those in the `claude-code`, `codex` or `open
 ## 2. Split the work
 
 - Run two workers at the same time only if they change different files. Otherwise run one after the other.
-- Give every worker its own git worktree and its own run folder. Do this once per worker:
+- Give every worker its own git worktree and its own run folder. `<id>` holds only letters, digits and `-`. Keep the
+  quotes around paths, which may hold spaces. Do this once per worker:
 
 ```sh
 cd "<project folder>"
@@ -54,6 +55,11 @@ Done when this command succeeds: <check command>
 ```
 
 Keep such actions for the user: omo, opencode and omp edit files and run commands without asking.
+
+If the check command holds quotes, `$`, parentheses or `*`, save it as `../run-<id>/check.sh`, with `set -e` as the
+first line. From then on the check command is `sh ../run-<id>/check.sh`, written exactly like this in the task file, in
+step 4 and in step 5. It starts from the worktree, so it holds no spaces even when the path of the project does.
+Permission rules match such characters badly, and the script is the only thing to allow.
 
 ## 4. Start the worker
 
@@ -86,7 +92,8 @@ omp:
 omp -p --mode json --auto-approve --model llmswitch/build < "$RUN/task.md" > "$RUN/worker.out" 2> "$RUN/worker.err"
 ```
 
-Claude Code. It may run only the check command you allow here, written exactly as in the task file:
+Claude Code. It may run only the check command you allow here, written exactly as in the task file. If that is a
+script, allow `sh ../run-<id>/check.sh`, not the commands inside it:
 
 ```sh
 claude-local -p --model build --output-format json --permission-mode acceptEdits --allowedTools "Bash(<check command>)" < "$RUN/task.md" > "$RUN/worker.out" 2> "$RUN/worker.err"
@@ -97,7 +104,8 @@ claude-local -p --model build --output-format json --permission-mode acceptEdits
 Wait for the notification. Do not trust the worker's words. All three must be true:
 
 1. `exit.txt` holds exit code `0`. For any other exit code read the end of `worker.err` and `worker.out`.
-   For `claude-local` also check in `worker.out` that `is_error` is `false` and `permission_denials` is empty.
+   For `claude-local` also check in `worker.out` that `is_error` is `false`. Commands listed in `permission_denials`
+   are not a failure by themselves: workers often try an extra command. Points 2 and 3 decide.
    Exit code 0 alone proves nothing: a worker also ends with 0 when a command was refused.
 2. The diff shows the change that was asked for, only in the allowed files, and is not empty:
 

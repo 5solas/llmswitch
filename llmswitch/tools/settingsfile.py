@@ -13,7 +13,7 @@ from llmswitch.errors import InstallError
 from llmswitch.install import jsonc
 from llmswitch.install.apply import KIND_FILE, Change
 from llmswitch.install.jsonmerge import json_equal
-from llmswitch.tools import miniyaml
+from llmswitch.tools import UNREADABLE_MARK, miniyaml
 
 _JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 
@@ -76,7 +76,7 @@ def installed_data(
     try:
         return read(path).data
     except InstallError:
-        found.append(("%s (읽을 수 없음)" % label, False))
+        found.append(("%s %s" % (label, UNREADABLE_MARK), False))
         return {}
 
 

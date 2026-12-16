@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import io
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -23,8 +25,10 @@ from llmswitch import cli, control, daemon, remote, winenv
 from llmswitch.config import data_dir
 from llmswitch.contracts import Finding, ProcResult
 from llmswitch.install.drift import Drift
+from llmswitch.install.originals import Originals
 from llmswitch.records import Record
 from llmswitch.state import State
+from llmswitch.translate import cache as cache_module
 from llmswitch.translate import quality
 from llmswitch.translate.cache import TranslationCache, cache_key
 from tests.fakes.fake_hermes import FakeCommands
@@ -64,6 +68,7 @@ class CliCase(unittest.TestCase):
         self.cfg_path = self.home / "config.toml"
         self.enterContext(mock.patch.dict(os.environ, {"LLMSWITCH_CONFIG": str(self.cfg_path)}))
         self.enterContext(mock.patch.object(winenv, "stored_env", lambda name: ""))
+        self.enterContext(mock.patch.object(winenv, "saved_env", lambda name: ("", "")))
         self.enterContext(mock.patch.object(remote, "PORT", self.enterContext(unused_port())))
         write_config(self.cfg_path)
 
@@ -333,6 +338,20 @@ class TestTranslate(CliCase):
         self.assertEqual(models, ["org/gemma", "org/nemotron"])
         self.assertFalse(data_dir().exists())
 
+    def test_words_that_look_like_options(self) -> None:
+        self.serve()
+        for words in (
+            ("`main.py`에", "-v", "옵션을", "넣어", "줘"),
+            ("--check", "옵션만", "`main.py`에서", "빼", "줘"),
+            ("-h", "옵션과", "--", "`main.py`만", "설명해", "줘"),
+            ("--verbose 옵션만 `main.py`에 넣어 줘",),
+        ):
+            with self.subTest(words=words), mock.patch.object(quality, "both_ways", wraps=quality.both_ways) as asked:
+                self.assertIn("영어: Fix only `main.py`.", self.works("translate", *words))
+                self.assertEqual(asked.call_args.args[1], " ".join(words))
+        self.assertIn("llm translate 문장", self.works("translate", "--help"))
+        self.assertIn("llm translate 문장", self.fails("translate", "--chek"))
+
     def test_text_without_korean_needs_no_call(self) -> None:
         provider = self.serve()
         self.assertIn("한국어가 없", self.works("translate", "Fix main.py"))
@@ -370,11 +389,41 @@ class TestCache(CliCase):
         self.assertFalse(data_dir().exists())
 
     def test_locked_file(self) -> None:
-        with mock.patch.object(TranslationCache, "clear", side_effect=sqlite3.OperationalError("database is locked")):
-            path = data_dir() / "cache.sqlite3"
-            path.parent.mkdir()
-            path.touch()
-            self.fails("cache", "clear")
+        path = data_dir() / "cache.sqlite3"
+        with TranslationCache(path), contextlib.closing(sqlite3.connect(path)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            with mock.patch.object(cache_module, "LOCK_WAIT_S", 0.1):
+                out = self.fails("cache", "clear")
+        self.assertIn("\n  llm stop\n  llm cache clear", out)
+        self.assertNotIn("locked", out)
+
+    def test_damaged_file(self) -> None:
+        path = data_dir() / "cache.sqlite3"
+        with TranslationCache(path) as cache:
+            asyncio.run(cache.put(cache_key("ko-en", "m", "가"), "ko-en", "가", "a" * 20000))
+        healthy = path.read_bytes()
+        for name, content in (
+            ("not a database", "망가진 파일".encode() * 500),
+            ("pages overwritten", healthy[:4096] + b"\xff" * (len(healthy) - 4096)),
+        ):
+            with self.subTest(name=name):
+                path.write_bytes(content)
+                # A process of its own: a log line without a handler goes to the real stderr.
+                done = subprocess.run(
+                    [sys.executable, "-X", "utf8", "-m", "llmswitch.cli", "cache", "clear"],
+                    capture_output=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertIn("손상", done.stderr)
+                self.assertIn('\n  llm stop\n  del "%s*"\n  llm start' % path, done.stderr)
+                self.assertNotRegex(done.stderr.replace(str(path), ""), r"database|malformed|Traceback|\(")
+
+    def test_file_without_a_table(self) -> None:
+        path = data_dir() / "cache.sqlite3"
+        path.parent.mkdir()
+        path.touch()
+        self.assertIn("0개", self.works("cache", "clear"))
 
 
 class TestChecks(CliCase):
@@ -389,10 +438,14 @@ class TestChecks(CliCase):
 
     def test_live_tests_come_from_livetest(self) -> None:
         calls: list[Any] = []
+        printed: list[str] = []  # before the tools are started
+        minutes = importlib.import_module("llmswitch.livetest").TOTAL_S / 60
         livetest = types.ModuleType("llmswitch.livetest")
 
         def run_tools(cfg: Any) -> list[Finding]:
             calls.append("tools")
+            assert isinstance(sys.stdout, io.StringIO)
+            printed.append(sys.stdout.getvalue())
             return [Finding("정상", "도구")]
 
         def run_parallel(cfg: Any, n: int) -> list[Finding]:
@@ -404,6 +457,7 @@ class TestChecks(CliCase):
             self.assertIn("[정상] 도구", self.works("test"))
             self.assertIn("[실패] 동시 요청", self.fails("test", "--parallel", "24", code=1))
         self.assertEqual(calls, ["tools", 24])
+        self.assertIn("%d분" % minutes, printed[0])
 
 
 class TestInstall(CliCase):
@@ -443,7 +497,52 @@ class TestInstall(CliCase):
         self.assertIn("settings.json", out)
         self.assertIn("uv run llm", out)
         self.assertFalse((self.home / ".local" / "bin" / "llm.cmd").exists())
-        self.assertIn("되돌릴 설정이 없습니다", self.works("restore"))
+        self.assertIn("첫 설치 전으로 되돌렸습니다", out.splitlines()[-1])
+        out = self.works("restore")
+        self.assertIn("되돌릴 설정이 없습니다", out)
+        self.assertNotIn("첫 설치 전과 같습니다", out)  # nothing was compared
+        self.assertNotIn("아직 중계기", out)
+        self.assertIn("설치 기록이 없어 아무 파일도 바꾸지 않았습니다", out.splitlines()[-1])
+
+    def test_restore_without_the_record_does_not_claim_the_settings_are_back(self) -> None:
+        self.works("install")
+        shutil.rmtree(data_dir())
+        before = {path: path.read_bytes() for path in self.files()}
+        out = self.works("restore")
+        self.assertEqual({path: path.read_bytes() for path in self.files()}, before)
+        self.assertNotIn("첫 설치 전", out)
+        self.assertIn("설치 기록이 없어 아무 파일도 바꾸지 않았습니다", out)
+        self.assertRegex(out, "아직 중계기를 쓰도록[^\n]*: omo, opencode2, omp, claude-local\n")
+        self.assertIn("지우지 마세요", out.splitlines()[-1])
+
+    def test_restore_names_tools_whose_stored_original_uses_the_relay(self) -> None:
+        self.works("install")
+        shutil.rmtree(data_dir())
+        self.works("install")  # stores the installed files as the originals
+        out = self.works("restore")
+        self.assertRegex(out, "아직 중계기를 쓰도록[^\n]*: omo, opencode2, omp, claude-local\n")
+        self.assertIn("지우지 마세요", out.splitlines()[-1])
+
+    def test_restore_without_a_record_says_what_it_could_not_look_at(self) -> None:
+        self.works("install")
+        shutil.rmtree(data_dir())
+        path = self.home / ".omp" / "agent" / "models.yml"
+        path.unlink()
+        path.mkdir()
+        out = self.works("restore")
+        self.assertRegex(out, "아직 중계기를 쓰도록[^\n]*: omo, opencode2, claude-local\n")
+        self.assertRegex(out, "확인하지 못했습니다: omp")
+        self.cfg_path.write_text("provider = ", encoding="utf-8")
+        out = self.works("restore")
+        self.assertRegex(out, "확인하지 못했습니다: Hermes, omo, opencode2, omp, claude-local")
+        self.assertNotIn("첫 설치 전", out)
+
+    def test_restore_when_the_files_are_already_back(self) -> None:
+        self.works("install")
+        for entry in Originals.load().entries.values():
+            self.assertEqual(entry.stored, "")  # none of them existed
+            Path(entry.path).unlink(missing_ok=True)
+        self.assertIn("바꾼 파일이 없습니다", self.works("restore").splitlines()[-1])
 
     def test_stopped_opencode_service_stays_stopped(self) -> None:
         self.commands.opencode_status = "stopped\n"

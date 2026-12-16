@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import re
+import socket
 import tempfile
 import time
 import tomllib
 import unittest
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from llmswitch import check
+from llmswitch import check, daemon
 from llmswitch.bypass import installed_routes
 from llmswitch.check import compare_models, format_findings, run_checks
 from llmswitch.config import ROLES, TOOLS, Config, load_config
@@ -30,6 +31,7 @@ GEMMA = "google/gemma-4-26B-A4B-it"
 INKLING = "thinkingmachines/Inkling-2-Small"
 IDS = {"nemotron": NEMOTRON, "gemma": GEMMA, "inkling": INKLING}
 OK, WARN, FAIL, UNKNOWN = "정상", "주의", "실패", "확인 못 함"
+HERE, USER, MACHINE = "이 터미널", "사용자 환경 변수", "시스템 환경 변수"  # where a variable can be wrong
 
 CONFIG = """\
 provider = "company"
@@ -99,6 +101,11 @@ def follow(text: str, fix: str) -> str:
 
 def number(finding: Finding) -> int:
     return int(finding.title.partition(".")[0])
+
+
+def saved_as(**variables: tuple[str, str]) -> Callable[[str], tuple[str, str]]:
+    """Variables saved in Windows as (the user's value, the machine's value)."""
+    return lambda name: variables.get(name, ("", ""))
 
 
 def all_relayed(cfg: Config, tool: str) -> list[tuple[str, bool]]:
@@ -319,8 +326,18 @@ class TestModels(CheckCase):
         self.assertIn("gemma", finding.title)
         self.assertIn("[models.gemma]", finding.fix)
         self.assertIn('\n  model_id = "%s"' % GEMMA, finding.fix)
+        warning = finding.fix.partition("\n  model_id")[0]
+        self.assertIn("다른 모델", warning)
+        self.assertIn("공지", warning)
         self.follow(finding)
         self.assert_fine(self.run_checks())
+
+    def test_the_same_name_in_other_letter_case_is_not_called_another_model(self) -> None:
+        self.serve(healthy())
+        self.edit(GEMMA, GEMMA.lower())
+        finding = self.only(self.run_checks(), 4, FAIL, unknown=(5, 6, 7, 8, 9, 13))
+        self.assertIn('\n  model_id = "%s"' % GEMMA, finding.fix)
+        self.assertNotIn("다른 모델입니다", finding.fix)
 
     def test_model_unlike_anything_on_the_server_lists_what_there_is(self) -> None:
         self.serve(healthy())
@@ -405,6 +422,22 @@ class TestFeatures(CheckCase):
                 self.assertIn("\n  " + line, finding.fix)
                 self.follow(finding)
                 self.assertNotIn(FAIL, {f.status for f in self.run_checks()})
+
+    def test_thinking_left_to_the_model_cannot_fail(self) -> None:
+        both = ("reasoning_effort", "chat_template_kwargs")
+        for model in (
+            FakeModel(off_switch="template"),
+            FakeModel(off_switch=""),
+            FakeModel(off_switch="template", rejects=("reasoning_effort",)),
+            FakeModel(off_switch="", rejects=both),
+        ):
+            with self.subTest(model=model):
+                self.serve(healthy(inkling=model))
+                self.edit('Inkling-2-Small"\nthinking = "high"', 'Inkling-2-Small"\nthinking = "default"')
+                findings = self.run_checks()
+                self.assert_fine(findings)
+                (inkling,) = (f for f in findings if number(f) == 7 and "inkling" in f.title)
+                self.assertIn('"default"', inkling.detail)
 
     def test_busy_server_is_not_called_unable(self) -> None:
         self.serve(healthy(inkling=FakeModel(tools_status=429, messages_status=429)))
@@ -499,6 +532,18 @@ class TestRelayToolsAndEnvironment(CheckCase):
         finding = self.only(self.run_checks(relay=lambda: RelayStatus(False, "꺼져 있습니다.")), 10, FAIL)
         self.assertIn("\n  llm start", finding.fix)
 
+    def test_port_held_by_another_program(self) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            port = listener.getsockname()[1]
+            with patch.object(daemon, "ANSWER_TIMEOUT_S", 0.2):  # it listens and never answers
+                status = daemon.status(port=port)
+        finding = self.only(self.run_checks(relay=lambda: status), 10, FAIL)
+        self.assertIn("8791", finding.detail)
+        self.assertIn("\n  netstat -ano | findstr LISTENING | findstr :8791", finding.fix)
+        self.assertIn('\n  tasklist /FI "PID eq ', finding.fix)
+        self.assertIn("\n  taskkill /PID ", finding.fix)
+        self.assertNotIn("llm start", finding.fix)
+
     def test_relay_with_another_config(self) -> None:
         other = str(self.path.with_name("old.toml"))
         finding = self.only(self.run_checks(relay=lambda: RelayStatus(True, "", 1, "", other)), 10, WARN)
@@ -588,6 +633,29 @@ class TestRelayToolsAndEnvironment(CheckCase):
         self.assertNotIn("setx", finding.fix)
         self.assertIn("새로", finding.fix)
 
+    def test_no_proxy_names_the_variable_that_is_wrong(self) -> None:
+        """Programs started from this terminal see its values; all others get the user's value before the machine's."""
+        proxy, good, bad = "http://proxy:3128", "127.0.0.1,localhost", "corp.example"
+        for name, here, saved, wrong, command in (
+            ("only here", (proxy, bad), saved_as(NO_PROXY=("", good)), [HERE], False),
+            ("the user's", (proxy, good), saved_as(HTTP_PROXY=(proxy, ""), NO_PROXY=(bad, "")), [USER], True),
+            ("hides the machine's", ("", ""), saved_as(HTTP_PROXY=("", proxy), NO_PROXY=(bad, good)), [USER], True),
+            ("the machine's", (proxy, good), saved_as(HTTP_PROXY=("", proxy), NO_PROXY=("", bad)), [MACHINE], True),
+            ("both", (proxy, ""), saved_as(HTTP_PROXY=(proxy, ""), NO_PROXY=("", bad)), [HERE, MACHINE], True),
+        ):
+            with self.subTest(name=name):
+                env = {KEY_ENV: KEY, "HTTP_PROXY": here[0], "NO_PROXY": here[1]}
+                finding = self.only(self.run_checks(env=env, saved=saved), 12, WARN)
+                self.assertEqual([place for place in (HERE, USER, MACHINE) if place in finding.detail], wrong)
+                self.assertEqual("setx NO_PROXY" in finding.fix, command)
+                if command:
+                    (value,) = re.findall(r'\n  setx NO_PROXY "(.+)"', finding.fix)
+                    self.assertEqual(set(value.split(",")), {bad, "127.0.0.1", "localhost"})
+
+    def test_saved_proxy_with_a_saved_exception_is_fine(self) -> None:
+        saved = saved_as(HTTP_PROXY=("http://proxy:3128", ""), NO_PROXY=("127.0.0.1", ""))
+        self.assert_fine(self.run_checks(saved=saved))
+
     def test_no_proxy_too_long_for_setx(self) -> None:
         # setx cuts a value at 1024 characters and saves the rest, which would destroy the user's list.
         entries = ",".join("host%d.corp.example" % n for n in range(80))
@@ -604,7 +672,7 @@ class TestRelayToolsAndEnvironment(CheckCase):
         self.assertIn("새로 여세요", finding.fix)
         self.assertIn("로그아웃", finding.fix)
 
-        findings = self.run_checks(stored=lambda name: address if name == "OPENAI_BASE_URL" else "")
+        findings = self.run_checks(saved=saved_as(OPENAI_BASE_URL=(address, address)))
         finding = self.only(findings, 14, WARN)
         self.assertIn("OPENAI_BASE_URL", finding.title)
         # reg.exe does not tell Windows about the change, so new terminals would keep the old value.
@@ -615,6 +683,22 @@ class TestRelayToolsAndEnvironment(CheckCase):
         self.assertNotIn("url-password", format_findings(findings))
 
         self.assert_fine(self.run_checks(env={KEY_ENV: KEY, "ANTHROPIC_BASE_URL": "http://127.0.0.1:8791/claude"}))
+
+    def test_address_variable_names_the_place_that_is_wrong(self) -> None:
+        relay, other = "http://127.0.0.1:8791/claude", "https://api.example/v1"
+        for name, here, saved, wrong, commands in (
+            ("only this terminal", other, ("", ""), [HERE], []),
+            ("saved, but this terminal is fine", relay, (other, ""), [USER], ["User"]),
+            ("the machine's", "", ("", other), [MACHINE], ["Machine"]),
+            ("the user's hides another wrong one", other, (other, other), [HERE, USER, MACHINE], ["User", "Machine"]),
+        ):
+            with self.subTest(name=name):
+                env = {KEY_ENV: KEY, "ANTHROPIC_BASE_URL": here}
+                finding = self.only(self.run_checks(env=env, saved=saved_as(ANTHROPIC_BASE_URL=saved)), 14, WARN)
+                self.assertEqual([place for place in (HERE, USER, MACHINE) if place in finding.detail], wrong)
+                self.assertEqual([place for place in ("User", "Machine") if "'%s')" % place in finding.fix], commands)
+                self.assertEqual("관리자" in finding.fix, "Machine" in commands)
+        self.assert_fine(self.run_checks(saved=saved_as(ANTHROPIC_BASE_URL=(relay, other))))  # the user's value wins
 
 
 class TestCompareModels(CheckCase):
@@ -731,6 +815,16 @@ class TestModelNames(unittest.TestCase):
         self.assertEqual(closest("gemma-4-26b-a4b-it", offered)[0], GEMMA)
         self.assertEqual(closest("thinkingmachines/Inkling-2-Smal", offered), [INKLING])
         self.assertEqual(closest("zzz/qqq", offered), [])
+
+    def test_the_organization_does_not_make_names_similar(self) -> None:
+        organization = "a-very-long-organization-name/"
+        self.assertEqual(closest(organization + "rocket-2", [organization + "tulip"]), [])
+        self.assertEqual(closest("nvidia/NVIDIA-Nemotron-3", ["nvidia/NVIDIA-Parakeet", "nvidia/NVIDIA-Riva"]), [])
+        # The same model at another organization comes before a different one at the same organization.
+        moved = ["google/gemma-5-26B-it", "mirror/gemma-4-26B-A4B-it"]
+        self.assertEqual(closest(GEMMA, moved)[0], moved[1])
+        self.assertEqual(closest(GEMMA.upper(), [moved[1], GEMMA])[0], GEMMA)
+        self.assertEqual(closest("모델", ["회사/다른것"]), [])
 
     def test_resembling(self) -> None:
         offered = ["google/gemma-5-27b-it", "vendor/other", "nvidia/Llama-Nemotron-9", "Qwen/Qwen4-Coder"]

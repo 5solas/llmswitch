@@ -266,6 +266,35 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(polarity_ok("잘못하면 데이터가 날아가니 백업해 줘", "If done wrong, data is lost, so back up"))
         self.assertTrue(polarity_ok("그만 해", "Stop it"))
         self.assertFalse(polarity_ok("버그만 고쳐", "Fix the bug"))
+        for kept in (
+            "Leave X unchanged",
+            "Leave X as is.",
+            "Leave X as-is",
+            "Leave X as-is and fix Y",
+            "Keep X as-is, please.",
+            "Leave X as it is and fix Y",
+            "Leave the X lines as they are",
+            "Leave X untouched",
+            "Keep X intact",
+            "Keep X the same",
+            "Keep the value of X exactly the same",
+        ):
+            with self.subTest(kept=kept):
+                self.assertTrue(polarity_ok("X는 고치지 마", kept))
+        for limited in ("Restrict the search to X", "The search is restricted to X.", "Fix everything but X"):
+            with self.subTest(limited=limited):
+                self.assertTrue(polarity_ok("X 안에서만 검색해", limited))
+        for other in ("Search the restricted folder X", "Search everything, but start with X", "Raise the limit to X"):
+            with self.subTest(other=other):
+                self.assertFalse(polarity_ok("X 안에서만 검색해", other))
+        for other in (
+            "Fix X, as is common",
+            "Fix the as-is copy of X",
+            "Keep X. Use the same name for Y",
+            "Fix X the same way",
+        ):
+            with self.subTest(other=other):
+                self.assertFalse(polarity_ok("X는 고치지 마", other))
 
         async with httpx.AsyncClient(trust_env=False) as client:
             for source, reply, check_enabled, expect_ok, expect_reason in cases:

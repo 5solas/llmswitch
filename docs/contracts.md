@@ -68,7 +68,8 @@ running relay through this API and edits `state.json` directly (through `State`)
 ```
 `recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
 `"" korean corrected failed not-checked`. `warnings` covers config problems, translation failures, Korean left over,
-a changed config that needs `llm install`, and routes that bypass the relay; not slowness (the page shows that itself).
+a changed config that needs `llm install`, routes that bypass the relay, and tool settings that could not be checked; not
+slowness (the page shows that itself). `seen` and `median_first_ms`: last use since the start, and the last hour only.
 `GET /api/translations` -> `{"pairs": [...]}`. POST bodies: `/api/roles {"role","model"}`, `/api/preset {"name"}`,
 `/api/limit {"model","parallel"}`, `/api/translation {"model","on"}`, `/api/measure {}`. Success returns the new status
 JSON; a mistake returns 400 `{"error": "Korean text"}`. Writes need header `X-LLMSwitch: 1`.

@@ -1,8 +1,9 @@
 """Reads and writes the part of YAML that settings files use, because no YAML library may be a dependency.
 
-Supported: block and flow mappings and lists, comments, quoted strings and one-line plain values. Everything else
-(anchors, tags, block text with | or >, values continued on the next line, several documents) raises ``YamlError``,
-so a file is never half understood. ``dumps(loads(text))`` keeps every value; comments and layout are lost.
+Supported: block and flow mappings and lists, comments, quoted strings, one-line plain values and block text with
+| or >. Everything else (anchors, tags, other values continued on the next line, several documents) raises
+``YamlError``, so a file is never half understood. ``dumps(loads(text))`` keeps every value, and block text line by
+line as it was; comments and layout are lost.
 """
 
 from __future__ import annotations
@@ -18,6 +19,12 @@ _SAFE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_./-]*")
 _WORDS = {"true": True, "false": False, "null": None, "~": None}
 _AMBIGUOUS = {"true", "false", "null", "yes", "no", "on", "off", "y", "n"}
 _RESERVED = "&*!|>%@`"
+_BLOCK_RE = re.compile(r"[|>](?:[+-]?[1-9]?|[1-9][+-])")
+_ESCAPE_RE = re.compile(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))", re.DOTALL)
+_ESCAPES = dict(zip('0abt\tnvfre "/\\N_LP', '\0\a\b\t\t\n\v\f\r\x1b "/\\\x85\xa0\u2028\u2029', strict=True))
+_UNSAFE_RE = re.compile(
+    "[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufeff]"
+)  # in YAML some are line breaks; JSON leaves them alone
 
 
 class YamlError(ValueError):
@@ -30,6 +37,13 @@ class YamlError(ValueError):
 
 class Plain(str):
     """An unquoted value kept as written: YAML versions disagree about the type of words such as ``off``."""
+
+
+class Block(str):
+    """Text written below its name with | or >. It is written back from ``header`` and ``lines``, not from its value."""
+
+    header: str
+    lines: list[str]  # without the indentation
 
 
 class _Line(NamedTuple):
@@ -49,7 +63,8 @@ def dumps(value: dict[Any, Any]) -> str:
 
 
 def has_comments(text: str) -> bool:
-    return any(_without_comment(line, 0) != line for line in _NEWLINE_RE.split(text))
+    """For a text that ``loads`` accepts."""
+    return _Reader(text).comments
 
 
 def _fail(reason: str, number: int) -> YamlError:
@@ -81,10 +96,18 @@ def _without_comment(line: str, number: int) -> str:
 class _Reader:
     def __init__(self, text: str) -> None:
         self.lines: list[_Line] = []
+        self.blocks: dict[int, Block] = {}  # by the number of the line with the | or >
+        self.comments = False
         self.at = 0
         started = False
-        for number, raw in enumerate(_NEWLINE_RE.split(text.removeprefix("\ufeff")), 1):
-            content = _without_comment(raw, number).rstrip()
+        source = _NEWLINE_RE.split(text.removeprefix("\ufeff"))
+        number = 0
+        while number < len(source):
+            raw = source[number]
+            number += 1
+            content = _without_comment(raw, number)
+            self.comments |= content != raw
+            content = content.rstrip()
             if not content:
                 continue
             if content == "---" and not started:
@@ -98,6 +121,9 @@ class _Reader:
             if indent == 0 and (body.startswith(("%", "--- ", "... ")) or body in ("---", "...")):
                 raise _fail("unsupported document marker", number)
             self.lines.append(_Line(number, indent, body))
+            if found := _block_header(body, number):
+                column, header = found
+                self.blocks[number], number = _read_block(source, number, header, indent + column)
 
     def document(self) -> Any:
         if not self.lines:
@@ -154,7 +180,9 @@ class _Reader:
         return None
 
     def _inline(self, text: str, number: int, indent: int = -1) -> Any:
-        """A value that starts on the line of its key. Only a flow collection may go on over further lines."""
+        """A value that starts on the line of its key. Only flow collections and block text go on over further lines."""
+        if text[0] in "|>" and number in self.blocks:
+            return self.blocks[number]
         if text[0] in "[{":
             flow = _Flow(text, number, self._next_text)
             value = flow.value()
@@ -266,6 +294,71 @@ class _Flow:
         return result
 
 
+def _block_header(body: str, number: int) -> tuple[int, str] | None:
+    """For a line that ends with | or >: the column of the name or "-" the text belongs to, and the header."""
+    column, rest = -1, body
+    while _is_item(rest):
+        column = len(body) - len(rest)
+        rest = rest[1:].lstrip(" ")
+    if rest and rest[0] not in "|>":
+        try:
+            pair = _split_key(rest, number)
+        except YamlError:  # reported when the line is read, if it is no part of something else
+            return None
+        if pair is None:
+            return None
+        column, rest = len(body) - len(rest), pair[1]
+    return (column, rest) if column >= 0 and _BLOCK_RE.fullmatch(rest) else None
+
+
+def _read_block(source: list[str], start: int, header: str, parent: int) -> tuple[Block, int]:
+    """The text that begins at ``source[start]``, and the index of the first line after it."""
+    digit = next((int(char) for char in header if char.isdigit()), 0)
+    indent = parent + digit if digit else 0  # 0: the first line with text decides
+    end = start
+    while end < len(source):
+        depth = len(source[end]) - len(source[end].lstrip(" "))
+        if depth < len(source[end]):
+            if not indent and depth > parent:
+                indent = depth
+                if any(len(line) > indent for line in source[start:end]):
+                    raise _fail("an empty line before the text is indented deeper than the text", start + 1)
+            if not indent or depth < indent:
+                break
+        end += 1
+    lines = [line[indent:] if indent else "" for line in source[start:end]]
+    chomp = header.strip("|>123456789")
+    if end == len(source) and lines:
+        if lines[-1]:
+            chomp = "-"  # the file ends without a line break, and so does the text
+        else:
+            lines.pop()  # only what follows the last line break of the file
+    block = Block(_block_text(lines, header[0] == ">", chomp))
+    block.header = header[0] + ("2" if digit else "") + chomp
+    block.lines = lines
+    return block, end
+
+
+def _block_text(lines: list[str], folded: bool, chomp: str) -> str:
+    """What the lines mean: > joins lines with a space, except around empty and further indented ones."""
+    text, empty, previous = "", 0, ""
+    for line in lines:
+        if not line:
+            empty += 1
+            continue
+        if not previous:
+            text = "\n" * empty
+        elif folded and previous[0] not in " \t" and line[0] not in " \t":
+            text += "\n" * empty or " "
+        else:
+            text += "\n" * (empty + 1)
+        text += line
+        empty, previous = 0, line
+    if previous and chomp != "-":
+        text += "\n"
+    return text + "\n" * empty if chomp == "+" else text
+
+
 def _is_item(text: str) -> bool:
     return text == "-" or text.startswith("- ")
 
@@ -301,10 +394,17 @@ def _scalar(text: str, number: int) -> Any:
 def _unquote(text: str, number: int) -> str:
     if text[0] == "'":
         return text[1:-1].replace("''", "'")
+
+    def meaning(found: re.Match[str]) -> str:
+        code = found[1] or found[2] or found[3]
+        return chr(int(code, 16)) if code else _ESCAPES[found[4]]
+
     try:
-        return json.loads(text, strict=False)
-    except ValueError:
+        value = _ESCAPE_RE.sub(meaning, text[1:-1])
+    except KeyError, ValueError:
         raise _fail("unsupported escape in quotes", number) from None
+    # JSON writes a character such as an emoji as a pair.
+    return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
 
 
 def _emit(value: Any) -> list[str]:
@@ -313,17 +413,26 @@ def _emit(value: Any) -> list[str]:
     if isinstance(value, dict):
         for key, item in value.items():
             name = _text(key)
-            if isinstance(item, dict | list) and item:
+            if isinstance(item, Block):
+                lines += ["%s: %s" % (name, item.header), *_indented(item.lines)]
+            elif isinstance(item, dict | list) and item:
                 lines.append("%s:" % name)
-                lines += ["  " + line for line in _emit(item)]
+                lines += _indented(_emit(item))
             else:
                 lines.append("%s: %s" % (name, _text(item)))
         return lines
     for item in value:
-        nested = _emit(item) if isinstance(item, dict | list) and item else [_text(item)]
+        if isinstance(item, Block):
+            nested = [item.header, *item.lines]
+        else:
+            nested = _emit(item) if isinstance(item, dict | list) and item else [_text(item)]
         lines.append("- " + nested[0])
-        lines += ["  " + line for line in nested[1:]]
+        lines += _indented(nested[1:])
     return lines
+
+
+def _indented(lines: list[str]) -> list[str]:
+    return ["  " + line if line else "" for line in lines]
 
 
 def _text(value: Any) -> str:
@@ -335,4 +444,4 @@ def _text(value: Any) -> str:
         return "{}" if isinstance(value, dict) else "[]"
     if isinstance(value, Plain) or (_SAFE_RE.fullmatch(value) and value.lower() not in _AMBIGUOUS):
         return value
-    return json.dumps(value, ensure_ascii=False)
+    return _UNSAFE_RE.sub(lambda found: "\\u%04x" % ord(found[0]), json.dumps(value, ensure_ascii=False))

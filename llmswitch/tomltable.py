@@ -21,7 +21,8 @@ from llmswitch.errors import ConfigError
 
 # Names of company servers are looser than the DNS rules: "llm_gateway", "회사.한국", and one dot may end the name.
 _HOST_RE = re.compile(r"[A-Za-z0-9_\-\u0080-\U0010ffff]+(\.[A-Za-z0-9_\-\u0080-\U0010ffff]+)*\.?")
-_SINGULAR_PROVIDER_RE = re.compile(r"^[ \t]*\[[ \t]*provider[ \t]*[.\]]", re.MULTILINE)
+_SINGULAR_PROVIDER_RE = re.compile(r"[ \t]*\[[ \t]*provider[ \t]*[.\]]")
+SINGULAR_PROVIDER = "[provider.이름]이 아니라 [providers.이름]으로 적어야 합니다. providers 끝의 s를 붙이세요."
 _REPEATED = ("Cannot overwrite", "Cannot declare", "Cannot mutate", "Duplicate")  # how tomllib words it
 
 
@@ -43,18 +44,28 @@ def read_toml(path: Path) -> dict[str, Any]:
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        if _SINGULAR_PROVIDER_RE.search(text):
-            advice = "[provider.이름]이 아니라 [providers.이름]으로 적어야 합니다. providers 끝의 s를 붙이세요."
-        elif exc.msg.startswith(_REPEATED):
-            advice = "같은 항목이나 [묶음]이 두 번 적혀 있습니다. 하나만 남기세요."
-        else:
+        if not exc.msg.startswith(_REPEATED):
             advice = "적는 법이 틀렸습니다. 따옴표, 대괄호, = 기호가 빠지지 않았는지 이 줄과 바로 윗줄을 확인하세요."
+        elif _SINGULAR_PROVIDER_RE.match(text.split("\n")[exc.lineno - 1]):  # it collides with provider = "..."
+            advice = SINGULAR_PROVIDER
+        else:
+            advice = "같은 항목이나 [묶음]이 두 번 적혀 있습니다. 하나만 남기세요."
         raise ConfigError("%s %d번째 줄: %s" % (path.name, exc.lineno, advice)) from None
     except ValueError, RecursionError:  # a number with thousands of digits, or brackets nested without end
-        raise ConfigError(
-            "%s: 읽을 수 없는 값이 있습니다. 숫자가 너무 길거나 대괄호가 너무 깊게 겹쳐 있지 않은지 확인하세요."
-            % path.name
-        ) from None
+        raise unreadable_value(path) from None
+
+
+def unreadable_value(path: Path) -> ConfigError:
+    return ConfigError(
+        "%s: 읽을 수 없는 값이 있습니다. 숫자가 너무 길거나 대괄호가 너무 깊게 겹쳐 있지 않은지 확인하세요." % path.name
+    )
+
+
+def _is_usable(number: float) -> bool:
+    try:
+        return math.isfinite(number)
+    except OverflowError:  # an integer with hundreds of digits
+        return False
 
 
 def _is_address(url: str) -> bool:
@@ -154,17 +165,16 @@ class Table:
             return []
         return value
 
-    def integer(self, key: str, default: int, low: int, high: int | None = None) -> int:
+    def integer(self, key: str, default: int, low: int, high: int) -> int:
         value = self.data.get(key, default)
-        if type(value) is not int or value < low or (high is not None and value > high):
-            limits = "%d 이상의" % low if high is None else "%d부터 %d 사이의" % (low, high)
-            self.problem(key, "%s 정수를 따옴표 없이 적으세요. 예: %d" % (limits, default))
+        if type(value) is not int or not low <= value <= high:
+            self.problem(key, "%d부터 %d 사이의 정수를 따옴표 없이 적으세요. 예: %d" % (low, high, default))
             return default
         return value
 
     def seconds(self, key: str, default: float) -> float:
         value = self.data.get(key, default)
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        if type(value) not in (int, float) or not _is_usable(value) or value <= 0:
             self.problem(key, "0보다 큰 초 단위 숫자를 따옴표 없이 적으세요. 예: %g" % default)
             return default
         return value

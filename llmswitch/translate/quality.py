@@ -7,16 +7,15 @@ user to judge, so every finding also shows the English and its way back to Korea
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 
 from llmswitch.config import Config, ModelSpec
 from llmswitch.contracts import Finding
 from llmswitch.network import open_client
 from llmswitch.translate.common import Direction, TranslateResult
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
+from llmswitch.translate.sentences import SENTENCES, Sentence
 from llmswitch.translate.translator import Translator
 
 SECONDS = 120.0  # for all sentences together, once in each direction
@@ -33,93 +32,6 @@ _REASONS = {
     "polarity": '"하지 마세요"나 "만" 같은 부정·범위 표현이 번역에서 빠졌습니다',
 }
 _UNREACHABLE = ("timeout", "connect", "circuit-open")
-
-
-@dataclass(frozen=True)
-class Rule:
-    """``pattern`` must occur in the translation; ``meaning`` says in Korean what is lost otherwise."""
-
-    meaning: str
-    pattern: str
-
-
-@dataclass(frozen=True)
-class Sentence:
-    text: str
-    rules: tuple[Rule, ...]
-
-
-def _exact(*parts: str) -> tuple[Rule, ...]:
-    """Rules for text that has to survive letter by letter."""
-    return tuple(Rule("%s 그대로" % part, r"(?-i:(?<!\w)%s(?!\w))" % re.escape(part)) for part in parts)
-
-
-def _from_to(old: str, new: str) -> Rule:
-    old, new = re.escape(old), re.escape(new)
-    return Rule(
-        "바꾸는 방향(무엇에서 무엇으로)",
-        r"%s.*\b(?:to|into|with|as)\b[^.]*?%s|\bto\b.{0,12}%s.*\bfrom\b.*%s" % (old, new, new, old),
-    )
-
-
-_NOT = r"\b(?:not|never|without|avoid|refrain from|instead of|rather than)\b|n['’]t\b"
-NEGATION = Rule(
-    "부정(하지 마세요)",
-    _NOT + r"|\bleave\b.*\b(?:alone|as|unchanged|untouched|intact)\b|\b(?:unchanged|untouched|intact)\b|\bno\b",
-)
-SCOPE = Rule("범위(만)", r"\b(?:only|just|solely|exclusively|nothing but)\b")
-
-
-def _must_not(verbs: str) -> Rule:
-    """The negation has to belong to this action, not to another part of the sentence."""
-    return Rule("부정(하지 마세요)", r"(?:%s)\s+(?:\w+\s+){0,3}?(?:%s)" % (_NOT, verbs))
-
-
-SENTENCES = (
-    Sentence("로그인 코드는 절대 고치지 마세요.", (NEGATION,)),
-    Sentence("이 함수의 이름은 바꾸지 말고 그대로 두세요.", (NEGATION,)),
-    Sentence(
-        "테스트가 통과하지 않으면 커밋하지 마세요.",
-        (Rule("부정(커밋하지 마세요)", _must_not("commit").pattern + r"|\bonly commit\b|\bcommit only\b"),),
-    ),
-    Sentence("설정 파일은 지우지 말고 백업만 하세요.", (_must_not("delet|remov|eras"),)),
-    Sentence("이 파일만 수정하세요.", (SCOPE,)),
-    Sentence("src 폴더 안에서만 검색하세요.", (SCOPE, *_exact("src"))),
-    Sentence("다른 파일은 건드리지 말고 이 파일만 수정하세요.", (NEGATION, SCOPE)),
-    Sentence(
-        "테스트 파일을 제외하고 모두 정리하세요.",
-        (Rule("제외", r"\b(?:except|exclud\w+|other than|apart from|aside from|all but|not|without)\b"),),
-    ),
-    Sentence("오류가 있는 줄만 보여 주고 설명은 하지 마세요.", (SCOPE, NEGATION)),
-    Sentence(
-        "재시도는 최대 3번, 대기 시간은 15초로 바꾸세요.",
-        (
-            Rule("숫자 3", r"\b(?:3|three)\b"),
-            Rule("숫자 15", r"\b(?:15|fifteen)(?:\b|s\b)"),
-            Rule("최대", r"\b(?:max\w*|at most|up to|no more than|limit\w*)\b"),
-        ),
-    ),
-    Sentence(
-        "1,024개 중에서 37개만 남기고 나머지는 삭제하세요.",
-        (Rule("숫자 1,024", r"\b1,?024\b"), Rule("숫자 37", r"\b37\b"), Rule("삭제", r"\b(?:delet|remov|discard)")),
-    ),
-    Sentence("버전을 2.4.1에서 2.5.0으로 올리세요.", (_from_to("2.4.1", "2.5.0"),)),
-    Sentence(
-        "src/app/main.py의 42번째 줄을 고치세요.", (*_exact("src/app/main.py"), Rule("숫자 42", r"\b42(?:nd)?\b"))
-    ),
-    Sentence(
-        r"C:\work\demo\config.toml 파일을 읽고 내용은 바꾸지 마세요.", (*_exact(r"C:\work\demo\config.toml"), NEGATION)
-    ),
-    Sentence("docs/guide.md에 있는 표를 README.md로 옮기세요.", (_from_to("docs/guide.md", "README.md"),)),
-    Sentence("`get_user_name` 함수를 `load_user`로 바꿔 주세요.", (_from_to("`get_user_name`", "`load_user`"),)),
-    Sentence("MAX_RETRY 값은 그대로 두고 timeout_ms만 늘리세요.", _exact("MAX_RETRY", "timeout_ms")),
-    Sentence("userId를 user_id로 통일하되 API 응답은 바꾸지 마세요.", (*_exact("userId", "user_id"), NEGATION)),
-    Sentence('버튼 글자를 "저장"에서 "Save"로 바꾸세요.', (_from_to('"저장"', '"Save"'),)),
-    Sentence(
-        "오류 문구 '파일을 찾을 수 없습니다'가 나오면 실행을 멈추세요.",
-        (*_exact("파일을 찾을 수 없습니다"), Rule("멈추기", r"\b(?:stop|halt|abort|terminat|end|cancel|quit)")),
-    ),
-)
 
 
 def run(
@@ -168,6 +80,11 @@ def _reader(cfg: Config) -> ModelSpec:
     """Who turns the English back into Korean: a model that gets English questions, so that its view counts."""
     translator = cfg.models[cfg.translation.translator]
     return next((spec for spec in cfg.models.values() if spec.translate), translator)
+
+
+def lost(sentence: Sentence, english: str) -> list[str]:
+    """In Korean what the translation lost or turned around."""
+    return [rule.meaning for rule in sentence.rules if not rule.holds(english)]
 
 
 def reason_text(reason: str) -> str:
@@ -223,7 +140,7 @@ def _finding(
     back = korean[english.text]
     again = back.text if back.ok else "한국어로 되돌리지 못했습니다 (%s)" % reason_text(back.reason)
     detail = "영어: %s\n다시 한국어(%s): %s" % (english.text, reader, again)
-    lost = [rule.meaning for rule in sentence.rules if not re.search(rule.pattern, english.text, re.IGNORECASE)]
-    if not lost:
+    missing = lost(sentence, english.text)
+    if not missing:
         return Finding("정상", title, detail)
-    return Finding("실패", title, "번역에서 빠지거나 바뀐 것: %s\n%s" % (", ".join(lost), detail), advice(cfg))
+    return Finding("실패", title, "번역에서 빠지거나 바뀐 것: %s\n%s" % (", ".join(missing), detail), advice(cfg))

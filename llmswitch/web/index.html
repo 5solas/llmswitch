@@ -544,7 +544,10 @@ function roleCard(role) {
   };
   select.addEventListener("pointerdown", opening);
   select.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") return apply();
+    if (event.key === "Enter") {
+      if (draft) event.preventDefault();  // it confirms the choice; Edge would also open the list
+      return apply();
+    }
     if (event.key === " " || event.key === "F4" || (event.altKey && /^Arrow(Up|Down)$/.test(event.key))) return opening();
     const moves = NAVIGATION_KEYS.has(event.key) || event.key.length === 1;
     if (moves && !event.altKey && !event.ctrlKey && !event.metaKey) typing = true;

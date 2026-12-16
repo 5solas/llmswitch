@@ -59,6 +59,7 @@ class Records:
         self._folder = folder
         self._recent: deque[Record] = deque(maxlen=KEEP_RECENT)
         self._uses: deque[tuple[float, str]] = deque(maxlen=KEEP_USES)
+        self._last_used: dict[tuple[str, str], float] = {}
         self._writer = ThreadPoolExecutor(1, "records")  # one thread keeps the order
         self._cleaned = ""
         self._warned = False
@@ -68,11 +69,17 @@ class Records:
         self._recent.appendleft(rec)
         if rec.role is not None:
             self._uses.append((rec.ts, rec.role))
+            path = (rec.tool, rec.role)
+            self._last_used[path] = max(rec.ts, self._last_used.get(path, rec.ts))
         self._writer.submit(self._write, rec.ts, json.dumps(asdict(rec), ensure_ascii=False))
 
     def recent(self, n: int) -> list[dict[str, Any]]:
         """Newest first."""
         return [asdict(rec) for rec in islice(self._recent, n)]
+
+    def last_used(self) -> dict[tuple[str, str], float]:
+        """When each tool last used each role since the start, also when the record itself is gone."""
+        return dict(self._last_used)
 
     def by_role(self, since_s: float) -> dict[str, int]:
         """Requests per role in the last ``since_s`` seconds; a role nobody used counts 0."""

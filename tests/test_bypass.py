@@ -39,6 +39,8 @@ class TestListRoutes(unittest.TestCase):
         saved = variables(env={}, stored=lambda name: away if name == "ANTHROPIC_BASE_URL" else "")
         self.assertEqual(saved, {"OPENAI_BASE_URL": True, "ANTHROPIC_BASE_URL": False})
         self.assertTrue(all(variables(env={"ANTHROPIC_BASE_URL": relay_url("claude")}).values()))
+        relayed = {"ANTHROPIC_BASE_URL": relay_url("claude")}
+        self.assertFalse(variables(env=relayed, stored=lambda name: away)["ANTHROPIC_BASE_URL"])
         self.assertNotIn("url-password", str(list_routes(self.cfg, env={"OPENAI_BASE_URL": away}, routes=all_relayed)))
 
     def test_settings_that_cannot_be_read_are_not_called_relayed(self) -> None:

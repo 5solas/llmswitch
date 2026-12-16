@@ -133,6 +133,8 @@ class LiveCase(unittest.TestCase):
         self.tools = FakeTools(self.relay)
         self.cfg = make_config()
         self.enterContext(patch.object(livetest, "LATE_S", 0.3))
+        self.temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(tempfile, "tempdir", str(self.temporary)))
         self.installed = {"claude"}  # what the PATH lookup finds
 
     def assert_plain(self, findings: list[Finding]) -> None:
@@ -195,6 +197,20 @@ class TestRunTools(LiveCase):
         for folder, commands in self.tools.folders.items():
             self.assertEqual(commands[0], "git")
             self.assertFalse(folder.exists())
+
+    def test_folders_left_by_an_earlier_run_are_removed(self) -> None:
+        def folder(name: str, hours: float) -> Path:
+            path = self.temporary / name
+            (path / ".git").mkdir(parents=True)
+            (path / ".git" / "object").write_text("x")
+            (path / ".git" / "object").chmod(0o444)  # as git leaves them
+            os.utime(path, (now := time.time() - hours * 3600, now))
+            return path
+
+        old, today = folder("llmswitch-test-old", 25), folder("llmswitch-test-today", 23)
+        other = folder("someone-elses", 99)
+        self.assert_fine(self.run_tools())
+        self.assertEqual([path.exists() for path in (old, today, other)], [False, True, True])
 
     def test_relay_not_running(self) -> None:
         findings = self.run_tools(relay=relay_off)
@@ -516,6 +532,26 @@ class TestRunTools(LiveCase):
         self.assertTrue(skipped)
         self.assertIn("시간", skipped[0].detail)
 
+    def test_question_cut_short_by_the_whole_test_is_not_a_failure(self) -> None:
+        now = [0.0]
+
+        def slow(call: Call) -> ProcResult:
+            now[0] = livetest.TOTAL_S - 40
+            return self.tools.usual(call)
+
+        def cut(call: Call) -> ProcResult:
+            now[0] += call.timeout or 0
+            left = {"status": 499, "error": "답이 나오기 전에 도구가 연결을 끊었습니다."}
+            self.relay.record("omo", "build", call.text, **left)
+            return call.result(returncode=None, timed_out=True)
+
+        self.tools.special = {("omo", "lead"): slow, ("omo", "build"): cut}
+        with patch.object(livetest, "TOOLS", ("omo",)):
+            findings = self.run_tools(clock=lambda: now[0])
+        self.assertEqual([finding.status for finding in findings], [OK, UNKNOWN, UNKNOWN])
+        self.assertIn("40초", findings[1].detail)
+        self.assertIn("\n  llm test", findings[1].fix)
+
     def test_last_run_gets_only_what_is_left(self) -> None:
         now = [0.0]
 
@@ -594,6 +630,17 @@ class TestRunParallel(LiveCase):
         finding = self.only(self.run_parallel(8), WARN, "대체 모델")
         self.assertIn("2개", finding.detail)
         self.assertIn("inkling", finding.detail)
+
+    def test_a_replacement_without_an_answer_is_no_fallback(self) -> None:
+        self.relay.fallback = {"inkling": "nemotron", "gemma": "inkling"}
+        for trouble in ("503", "cut", "silent"):
+            with self.subTest(trouble=trouble):
+                self.relay.broken = {"inkling": trouble}
+                findings = {finding.title: finding for finding in self.run_parallel(8)}
+                self.assertEqual(findings["대체 모델"].status, WARN)
+                self.assertIn("2개", findings["대체 모델"].detail)
+                self.assertIn("inkling → nemotron", findings["대체 모델"].detail)
+                self.assertNotIn("gemma", findings["대체 모델"].detail)
 
     def test_failures_are_counted_with_the_relays_reason(self) -> None:
         for trouble, reason in (("503", "오류 503번"), ("cut", "도중"), ("silent", "답이 없습니다")):

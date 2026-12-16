@@ -22,6 +22,7 @@ RESTART_RELAY = (
 )
 START_RELAY = "이 명령으로 중계기를 켜세요:\n  llm start"
 START_AGAIN = "이 명령을 차례로 실행해 다시 켜세요:\n  llm stop\n  llm start"
+_DELETE = "  powershell -Command \"[Environment]::SetEnvironmentVariable('%s', [NullString]::Value, '%s')\""
 CHECK_AGAIN = "잠시 뒤 다시 확인하세요:\n  llm check"
 
 
@@ -78,19 +79,35 @@ def replace_key(name: str) -> str:
 
 
 def forget(name: str) -> str:
-    """How to delete an environment variable so that new terminals no longer have it.
+    """How to delete an environment variable that may be saved for the user or for the whole computer."""
+    return paragraphs(
+        forget_user(name),
+        "새 터미널에서도 llm check에 같은 문제가 나오면 PC 전체에 저장된 값입니다. " + _forget_machine_steps(name),
+    )
+
+
+def forget_user(name: str) -> str:
+    """How to delete a variable of the user so that new terminals no longer have it.
 
     Not with reg.exe: it does not tell Windows, which then hands the old value to new terminals until the next
     sign-in. And not with $null, which newer PowerShell versions turn into an empty text.
     """
-    command = "  powershell -Command \"[Environment]::SetEnvironmentVariable('%s', [NullString]::Value, '%s')\""
     return paragraphs(
-        "다른 프로그램에서 쓰지 않는 값이면 이 명령으로 지우세요:",
-        command % (name, "User"),
-        NEW_TERMINAL,
-        "새 터미널에서도 llm check에 같은 문제가 나오면 PC 전체에 저장된 값입니다. 시작 단추를 오른쪽 클릭해 "
-        "관리자용 터미널을 열고 이 명령을 실행한 뒤, 터미널을 모두 닫고 새로 여세요:",
-        command % (name, "Machine"),
+        "다른 프로그램에서 쓰지 않는 값이면 이 명령으로 지우세요:", _DELETE % (name, "User"), NEW_TERMINAL
+    )
+
+
+def forget_machine(name: str) -> str:
+    return (
+        "PC 전체에 저장된 값은 관리자만 지울 수 있습니다. 다른 프로그램에서 쓰지 않는 값이면 "
+        + _forget_machine_steps(name)
+    )
+
+
+def _forget_machine_steps(name: str) -> str:
+    return paragraphs(
+        "시작 단추를 오른쪽 클릭해 관리자용 터미널을 열고 이 명령을 실행한 뒤, 터미널을 모두 닫고 새로 여세요:",
+        _DELETE % (name, "Machine"),
     )
 
 
@@ -162,8 +179,14 @@ def unknown_id(cfg: Config, spec: ModelSpec, offered: Collection[str]) -> Result
     similar = closest(spec.model_id, offered)
     if similar:
         fix = line(cfg, "models", spec.name, "model_id = %s" % quoted(similar[0]))
+        if similar[0].casefold() != spec.model_id.casefold():
+            warning = (
+                "%s은(는) 이름만 비슷한 다른 모델입니다. 모델 변경 공지를 보거나 서버 담당자에게 물어, 이 모델로 바꾸는 "
+                "것이 맞는지 먼저 확인하세요. 맞으면 "
+            )
+            fix = warning % similar[0] + fix
         if len(similar) > 1:
-            fix = paragraphs(fix, "비슷한 다른 이름: %s" % ", ".join(similar[1:]))
+            fix = paragraphs(fix, "이름이 비슷한 또 다른 모델: %s" % ", ".join(similar[1:]))
     elif offered:
         fix = paragraphs(
             "비슷한 이름이 없습니다. 서버에 있는 모델 중에서 고르세요: %s" % some(sorted(offered), LISTED_IDS),

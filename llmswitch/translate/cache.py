@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import sqlite3
@@ -24,6 +25,7 @@ class CacheStats(TypedDict):
     journal_mode: str
 
 
+LOCK_WAIT_S = 5.0  # for another program that is using the file
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _QUERY_BATCH_SIZE = 500
 _CREATE_TABLE_SQL = """
@@ -230,6 +232,22 @@ class TranslationCache:
             except OSError:
                 pass
         return {"rows": rows, "bytes": byte_size, "journal_mode": journal_mode}
+
+    @staticmethod
+    def clear_file(path: Path) -> int:
+        """Delete every translation from the file, also what SQLite would leave in unused space. Returns how many.
+
+        Raises ``sqlite3.Error`` and logs nothing: whoever asked for it is told.
+        """
+        with contextlib.closing(sqlite3.connect(path, timeout=LOCK_WAIT_S)) as connection:
+            table = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'translations'")
+            if table.fetchone() is None:
+                return 0
+            count = connection.execute("DELETE FROM translations").rowcount
+            connection.commit()
+            connection.execute("VACUUM")
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            return count
 
     def _match_clause(self, text_or_sha: str) -> tuple[str, tuple[str, ...]]:
         if _is_sha_prefix(text_or_sha):

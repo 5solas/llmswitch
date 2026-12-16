@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from llmswitch import daemon, remote
-from llmswitch.config import HOST, ROLES, Config, data_dir, default_config_path, load_config
+from llmswitch.config import HOST, ROLES, TOOLS, Config, data_dir, default_config_path, load_config
 from llmswitch.errors import ConfigError, LlmSwitchError
 from llmswitch.remote import Controls
 
@@ -36,6 +36,7 @@ class Command:
     run: Callable[[argparse.Namespace], int]
     example: str = ""
     arguments: Mapping[str, dict[str, Any]] = field(default_factory=dict)  # for ArgumentParser.add_argument
+    sentence: bool = False  # several words are one sentence, whatever they look like
 
     def help(self) -> str:
         example = "\n  예: llm %s" % self.example if self.example else ""
@@ -87,7 +88,9 @@ def _run(args: list[str]) -> int:
             % (name, "\n  비슷한 명령: llm %s" % near if near else "")
         )
     command = commands[name]
-    if asks_help.intersection(rest):
+    if command.sentence and len(rest) > 1:
+        rest = ["--", *rest]  # none of them is an option
+    elif asks_help.intersection(rest):
         print(command.help())
         return 0
     values = _Parser(command).parse_args(rest)
@@ -371,17 +374,47 @@ def _open_tools() -> list[str]:
 def _restore(args: argparse.Namespace) -> int:
     from llmswitch.install import apply as installer
     from llmswitch.install import proc
+    from llmswitch.install.originals import Originals
 
+    recorded = bool(Originals.load().entries)  # restoring clears the record
     restored = installer.restore(run=proc.run)
-    if not restored:
-        return 0
+    if not recorded:
+        print("설치 기록이 없어 아무 파일도 바꾸지 않았습니다.")
+    elif restored:
+        _list_restored(restored)
+    else:
+        print("바꾼 파일이 없습니다. 도구 설정은 이미 첫 설치 전과 같습니다.")
+    _warn_of_relay_users(recorded)
+    return 0
+
+
+def _list_restored(restored: Sequence[Path]) -> None:
     print("첫 설치 전으로 되돌린 파일:")
     print("\n".join("  - %s" % path for path in restored))
     if any(path.stem == "llm" and not path.exists() for path in restored):
         folder = Path(__file__).resolve().parent.parent
         print("llm 명령 파일도 지웠습니다. 다시 쓰려면 %s 폴더에서 앞에 uv run을 붙이세요:" % folder)
         print("  uv run llm install")
-    return 0
+    print("도구 설정을 모두 첫 설치 전으로 되돌렸습니다.")
+
+
+def _warn_of_relay_users(recorded: bool) -> None:
+    """Name the tools that still need the relay: without a record, or when the stored originals already used it."""
+    from llmswitch import bypass
+    from llmswitch.install.apply import TOOL_TITLES
+
+    titles = TOOL_TITLES | {"claude": "claude-local"}  # Claude Code itself never uses the relay
+    try:
+        using, unknown = bypass.relay_users(_config())
+    except LlmSwitchError:  # restoring works without a valid config.toml; looking at the tools does not
+        using, unknown = [], list(TOOLS)
+    if unknown and not recorded:
+        names = ", ".join(titles[tool] for tool in unknown)
+        print("다음 도구가 아직 중계기를 쓰는지는 확인하지 못했습니다: %s" % names)
+    if using:
+        print("아직 중계기를 쓰도록 설정된 도구: %s" % ", ".join(titles[tool] for tool in using))
+        print("중계기를 쓰기 전의 설정이 보관되어 있지 않아 llm restore로는 되돌릴 수 없습니다.")
+        print("이 도구들의 설정을 직접 고치기 전에는 llmswitch를 지우지 마세요. 지우면 이 도구들이 동작하지 않습니다.")
 
 
 def _autostart(args: argparse.Namespace) -> int:
@@ -409,7 +442,7 @@ def _test(args: argparse.Namespace) -> int:
     livetest = importlib.import_module("llmswitch.livetest")
     cfg = _config()
     if args.parallel is None:
-        print("도구를 하나씩 실제로 실행합니다. 몇 분 걸릴 수 있습니다.\n", flush=True)
+        print("도구를 실제로 실행해 봅니다. 길면 10분쯤 걸립니다. 그동안 이 창을 닫지 마세요.\n", flush=True)
         return _report(livetest.run_tools(cfg))
     print("요청 %d개를 동시에 보냅니다.\n" % args.parallel, flush=True)
     return _report(livetest.run_parallel(cfg, args.parallel))
@@ -450,17 +483,18 @@ def _cache(args: argparse.Namespace) -> int:
         print("저장된 번역이 없습니다.")
         return 0
     try:
-        with TranslationCache(path) as cache:
-            if cache.memory_fallback:
-                raise LlmSwitchError("저장된 번역을 열지 못했습니다: %s" % path)
-            count = cache.clear()
-        with contextlib.closing(sqlite3.connect(path, timeout=5)) as connection:
-            # A deleted sentence stays in the file until the space is used again.
-            connection.execute("VACUUM")
-            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        count = TranslationCache.clear_file(path)
     except sqlite3.Error as exc:
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            text = (
+                "번역을 저장한 파일이 손상되어 내용을 지울 수 없습니다. 이 파일에는 저장된 번역만 있으니 파일째 지우면 됩니다. "
+                'cmd나 PowerShell 창에서 이 명령을 차례로 실행하세요:\n  llm stop\n  del "%s*"\n  llm start'
+            )
+            raise LlmSwitchError(text % path) from exc
         raise LlmSwitchError(
-            "저장된 번역을 지우지 못했습니다(%s). llm stop으로 중계기를 끄고 다시 실행하세요." % exc
+            "저장된 번역을 지우지 못했습니다. 다른 프로그램이 파일을 쓰고 있을 수 있습니다: %s\n"
+            "중계기를 끄고 다시 지우세요. 이 명령을 차례로 실행하세요:\n  llm stop\n  llm cache clear\n  llm start"
+            % path
         ) from exc
     print("저장된 번역 %d개를 지웠습니다." % count)
     return 0
@@ -567,6 +601,7 @@ COMMANDS = (
         _translate,
         "translate 이 파일만 고쳐 줘",
         {"sentence": {"nargs": "*"}, "--check": {"action": "store_true"}},
+        sentence=True,
     ),
     Command(
         "cache",

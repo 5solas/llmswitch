@@ -11,8 +11,10 @@ from unittest import mock
 
 from llmswitch import winenv
 from llmswitch.config import Config
+from llmswitch.errors import InstallError
 from llmswitch.install import apply as installer
 from llmswitch.install import drift
+from llmswitch.install.originals import INDEX, originals_dir
 from tests.fakes.fake_hermes import FakeCommands
 from tests.helpers import example_config, temporary_home
 
@@ -79,11 +81,46 @@ class TestDrift(unittest.TestCase):
         with mock.patch("sys.executable", str(Path("C:/other/pythonw.exe"))):  # what the hidden relay runs with
             self.assertEqual(self.look().warnings, [])
 
-    def test_bypass_is_named(self) -> None:
+    def test_a_failing_build_does_not_hide_the_others(self) -> None:
         self.install()
+        for error in (ValueError("sk-very-secret-value"), InstallError("secret text"), OSError("secret text")):
+            with self.subTest(error=error), mock.patch("llmswitch.tools.omp.build", side_effect=error):
+                found = self.look(self.changed())
+                unchecked, old = found.warnings
+                self.assertIn("확인하지 못", unchecked)
+                self.assertIn("omp", unchecked)
+                self.assertIn("llm install --dry-run", unchecked)
+                self.assertNotIn("secret", str(found))
+                self.assertIn("omo", old)
+                self.assertIn("Claude Code", old)
+                self.assertNotIn("omp", old)
+                self.assertTrue([route for route in found.routes if route["tool"] == "omp"])
+
+    def test_bypass_is_named_without_the_install_record(self) -> None:
+        self.install()
+        self.change_omo_address()
+        (originals_dir() / INDEX).write_text("{broken", encoding="utf-8")
+        found = self.look()
+        bypass, record = found.warnings
+        self.assertIn("omo", bypass)
+        self.assertIn("중계기를 거치지 않", bypass)
+        self.assertIn(str(originals_dir() / INDEX), record)
+        self.assertIn(False, [route["ok"] for route in found.routes])
+
+    def test_unreadable_install_record_alone_is_one_warning(self) -> None:
+        self.install()
+        (originals_dir() / INDEX).write_text("{broken", encoding="utf-8")
+        (warning,) = self.look(self.changed()).warnings
+        self.assertIn("설치 기록", warning)
+
+    def change_omo_address(self) -> None:
         path = self.home / ".omo" / "agent" / "models.json"
         text = path.read_text(encoding="utf-8").replace("http://127.0.0.1:8791/omo/v1", "https://api.example.com/v1")
         path.write_text(text, encoding="utf-8")
+
+    def test_bypass_is_named(self) -> None:
+        self.install()
+        self.change_omo_address()
         found = self.look()
         (warning,) = found.warnings
         self.assertIn("omo", warning)

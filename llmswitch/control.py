@@ -32,6 +32,7 @@ SHOWN_RECENT = 100
 SHOWN_PAIRS = 50
 HOUR_S = 3600.0
 LOOK_S = 10.0  # how long what was found in the settings of the tools is used again
+NOT_LOOKED = "도구 설정을 살펴보지 못해 중계기를 거치는지 알 수 없습니다. 명령 창에서 llm check를 실행해 확인하세요."
 # Claude Code has no name that stands for the review role.
 PATHS = [(tool, role) for tool in TOOLS for role in ROLES if (tool, role) != ("claude", "review")]
 
@@ -78,7 +79,6 @@ class _Control:
     def __init__(self, relay: Relay) -> None:
         self._relay = relay
         self._started = time.time()
-        self._seen: dict[tuple[str, str], float] = {}  # when a tool last used a role
         self._looking = asyncio.Lock()
         self._found = Drift([], [])
         self._found_for: Config | None = None
@@ -92,13 +92,11 @@ class _Control:
         found = await self._drift(relay.cfg)
         cfg, state, now = relay.cfg, relay.state, time.monotonic()  # not before the wait: another request may reload
         recent = relay.records.recent(KEEP_RECENT)
-        for record in reversed(recent):
-            if record["role"]:
-                self._seen[record["tool"], record["role"]] = record["ts"]
+        seen = relay.records.last_used()
         running = relay.limiter.snapshot()
         models = []
         for name, spec in cfg.models.items():
-            first_ms = relay.health.median_first_ms(name)
+            first_ms = relay.health.median_first_ms(name, now)
             models.append(
                 {
                     "name": name,
@@ -136,8 +134,8 @@ class _Control:
                 "warnings": [*relay.config_problems, *_translation_warnings(recent), *found.warnings],
                 "routes": found.routes,
                 "seen": [
-                    {"tool": tool, "role": role, "last_ts": self._seen.get((tool, role))}
-                    for tool, role in dict.fromkeys([*PATHS, *self._seen])
+                    {"tool": tool, "role": role, "last_ts": seen.get((tool, role))}
+                    for tool, role in dict.fromkeys([*PATHS, *seen])
                 ],
                 "recent": recent[:SHOWN_RECENT],
             }
@@ -154,7 +152,7 @@ class _Control:
                     self._found = await asyncio.to_thread(drift.look, cfg)
                 except Exception as exc:  # its text may quote a settings file
                     logger.warning("도구 설정을 살펴보지 못했습니다: %s", type(exc).__name__)
-                    self._found = Drift([], [])
+                    self._found = Drift([], [NOT_LOOKED])
                 self._found_for, self._found_at = cfg, time.monotonic()
             return self._found
 
