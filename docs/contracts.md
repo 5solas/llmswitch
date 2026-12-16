@@ -47,6 +47,9 @@ Signatures as in the plan, plus:
 Pure functions on dicts, no I/O, inputs never mutated. Module names and signatures as in the plan.
 
 ## Control API (Task 7)
+`control.routes(relay) -> list[BaseRoute]` is mounted by `create_app`; `cli.main(argv=None) -> int`. The CLI talks to a
+running relay through this API and edits `state.json` directly (through `State`) only when the relay is not running.
+
 `GET /api/status`:
 ```json
 {"version": "0.1.0", "pid": 1, "started_ts": 0.0, "config_path": "", "config_problems": [],
@@ -61,7 +64,7 @@ Pure functions on dicts, no I/O, inputs never mutated. Module names and signatur
  "seen": [{"tool": "omo", "role": "build", "last_ts": null}],
  "recent": [{"ts": 0.0, "id": "", "tool": "", "requested": "", "role": null, "model": "", "upstream_model": "",
              "fallback_from": null, "status": 200, "error": "", "wait_ms": 0, "first_ms": 0, "total_ms": 0,
-             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0}]}
+             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0, "canary": ""}]}
 ```
 `recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
 `"" korean corrected failed not-checked`. `warnings` covers config problems, translation failures, Korean left over,
