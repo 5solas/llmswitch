@@ -9,8 +9,10 @@ Only names of environment variables leave this module. A proxy address may hold 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import ipaddress
 import os
+import sys
 import urllib.request
 from collections.abc import Coroutine
 from typing import Any
@@ -20,6 +22,11 @@ from urllib.request import getproxies_environment
 import httpx
 
 from llmswitch.config import Provider
+
+# httpcore tries to import this optional module many times for every request. Python does not remember a failed search,
+# and each one reads the disk while all other requests wait: 0.3 s for 48 requests at once. None means "not there".
+if "sniffio" not in sys.modules and importlib.util.find_spec("sniffio") is None:
+    sys.modules["sniffio"] = None  # ty: ignore[invalid-assignment]
 
 
 class UnusableSetting(httpx.TransportError):

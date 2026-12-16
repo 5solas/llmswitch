@@ -20,6 +20,7 @@ llmswitch = ["assets/**/*", "web/*"]
 
 [tool.ruff]
 line-length = 120
+extend-exclude = ["docs/research/review-comparison/orders.py"]  # has bugs on purpose; its line numbers count
 target-version = "py314"
 
 [tool.ruff.lint]

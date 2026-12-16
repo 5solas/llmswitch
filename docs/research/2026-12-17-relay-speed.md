@@ -18,3 +18,20 @@ At 48 x 400 (19,200 tokens/s in total) the Python relay uses one full core: that
 Decision: stay with Python. Real models need 550-830 ms to the first token and a translated question needs a whole model
 call, so a rewrite would hide 0.1 s at best, and about 2,400 lines of translation code would have to be ported.
 Reconsider when the server really delivers more than about 19,000 tokens/s in total, or beyond 72 busy streams.
+
+## Measured again with translation and all later features
+
+Same computer, another test program: the model server sends 100 tokens/s per stream; all streams start together.
+
+| streams | no relay | relay, before the fix | relay, after the fix |
+|---|---|---|---|
+| 24 | 52 ms | 100-180 ms | 87 ms |
+| 48 | 67 ms | 400-550 ms | 118-179 ms |
+| 72 | 111 ms | 770 ms | 278 ms |
+
+The fix: httpcore looked for the optional module `sniffio` on the disk several times per request; `network.py` now says
+once that it is not there.
+
+With `translate = true` the first text comes later, also when the question is already translated: 0.3 s at
+400 tokens/s, 0.8 s at 100 tokens/s. The relay holds up to 200 characters (at most 2 s) to see whether the answer is
+Korean. `answer_korean = false` in `[translation]` turns this off. No events were lost in any run.

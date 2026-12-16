@@ -15,9 +15,15 @@ import httpx
 CODE = Path(__file__).with_name("orders.py").read_text(encoding="utf-8")
 # line range of each seeded bug -> name
 SEEDED = {
-    "mutable default cache": (10, 12), "SQL injection": (16, 18), "lock never released": (20, 30),
-    "page off by one": (31, 34), "division by zero": (36, 38), "percent not divided": (41, 45),
-    "removing while iterating": (48, 52), "recent test reversed": (55, 58), "error swallowed": (61, 66),
+    "mutable default cache": (10, 12),
+    "SQL injection": (16, 18),
+    "lock never released": (20, 30),
+    "page off by one": (31, 34),
+    "division by zero": (36, 38),
+    "percent not divided": (41, 45),
+    "removing while iterating": (48, 52),
+    "recent test reversed": (55, 58),
+    "error swallowed": (61, 66),
     "last error never raised": (69, 76),
 }
 PROMPT = """Review this Python file. Report every real bug. Do not report style, naming, missing type hints or docs.
@@ -49,7 +55,9 @@ async def main():
                     continue
                 seconds, reports = run
                 hit = {n for n, (a, b) in SEEDED.items() for r in reports if a <= int(r["line"]) <= b}
-                print("%s run %d: %.0f s, %d of 10 places, %d reports" % (model, number, seconds, len(hit), len(reports)))
+                print(
+                    "%s run %d: %.0f s, %d of 10 places, %d reports" % (model, number, seconds, len(hit), len(reports))
+                )
                 print("   missed:", ", ".join(sorted(set(SEEDED) - hit)) or "-")
                 for r in reports:
                     print("   %3s %s" % (r["line"], str(r["bug"])[:170]))
