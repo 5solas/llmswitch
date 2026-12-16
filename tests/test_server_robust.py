@@ -33,7 +33,7 @@ class TestHangingUp(RelayCase):
             pass
 
         self.sent += 1
-        running = asyncio.create_task(Exchange(self.relay, OPENAI, "omo", {}, receive, send).run())
+        running = asyncio.create_task(Exchange(self.relay, OPENAI, "omo", {"headers": []}, receive, send).run())
         for _ in range(steps):
             await asyncio.sleep(0)
         gone.set()

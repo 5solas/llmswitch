@@ -242,6 +242,17 @@ class TranslationTests(unittest.TestCase):
         plan = _translate(_body({"role": "user", "content": [command, _text("Fix the issue described above.")]}))[1]
         self.assertTrue(plan.korean_turn)
 
+    def test_a_korean_name_in_english_command_words_does_not_count(self):
+        # Below the share that makes a text Korean nothing would be translated, so the command is a record like others.
+        mostly_english = "rename the class LoginHandler to 로그인 everywhere in the source folder and run all tests"
+        record = {"role": "user", "content": [_text(COMMAND % ("fix", "fix", mostly_english))]}
+        answer = {"role": "assistant", "content": [_text("파일을")]}
+        plan = self.assert_only_changed(_body(_question(), answer, record), {(0, 1): FIRST_EN})
+        self.assertTrue(plan.korean_turn)
+        with_korean_part = COMMAND % ("fix", "fix", mostly_english + "\n\n" + SECOND_KO)
+        plan = _translate(_body({"role": "user", "content": [_text(with_korean_part)]}))[1]
+        self.assertTrue(plan.korean_turn)
+
     def test_user_words_around_text_of_claude_code_are_kept(self):
         for text in ("%s\n\n%s\n\n%s" % (STDOUT, FIRST_KO, STDOUT), "%s\n\n%s" % (INTERRUPTED, FIRST_KO)):
             with self.subTest(text=text):
@@ -263,6 +274,16 @@ class TranslationTests(unittest.TestCase):
         text = "%s\n\n%s\n\n%s"
         body = _body({"role": "user", "content": [_text(text % (HOOK_REMINDER, FIRST_KO, HOOK_REMINDER))]})
         self.assert_only_changed(body, {(0, 0): text % (HOOK_REMINDER, FIRST_EN, HOOK_REMINDER)})
+
+    def test_question_behind_a_reminder_beside_other_blocks(self):
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0="}}
+        for between in ("", "\n", "\n\n"):
+            for others in ([_text(REMINDER)], [_text("Also check this.")], [image], [_text(MODEL_COMMAND), image]):
+                with self.subTest(between=between, others=others):
+                    question = HOOK_REMINDER + between + "%s"
+                    body = _body({"role": "user", "content": [*others, _text(question % FIRST_KO)]})
+                    plan = self.assert_only_changed(body, {(0, len(others)): question % FIRST_EN})
+                    self.assertTrue(plan.korean_turn)
 
     def test_untranslated_question_is_sent_as_is(self):
         body = _body(_question("번역 사전에 없는 질문입니다."))

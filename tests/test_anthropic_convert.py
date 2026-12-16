@@ -159,6 +159,19 @@ class RequestToolTests(unittest.TestCase):
             with self.subTest(choice=choice):
                 self.assertEqual(convert(user("hi"), tools=[READ_TOOL], tool_choice=choice)["tool_choice"], expected)
 
+    def test_one_tool_at_a_time(self):
+        for choice, parallel in (
+            ({"type": "auto", "disable_parallel_tool_use": True}, False),
+            ({"type": "any", "disable_parallel_tool_use": True}, False),
+            ({"type": "auto", "disable_parallel_tool_use": False}, None),
+            ({"type": "auto"}, None),
+        ):
+            with self.subTest(choice=choice):
+                body = convert(user("hi"), tools=[READ_TOOL], tool_choice=choice)
+                self.assertIs(body.get("parallel_tool_calls"), parallel)
+        body = convert(user("hi"), tool_choice={"type": "auto", "disable_parallel_tool_use": True})
+        self.assertNotIn("parallel_tool_calls", body)  # servers reject it without tools
+
     def test_tool_choice_of_a_dropped_tool_is_left_out(self):
         choice = {"type": "tool", "name": "web_search"}
         body = convert(user("hi"), tools=[SEARCH_TOOL, READ_TOOL], tool_choice=choice)
@@ -340,11 +353,48 @@ class ResponseTests(unittest.TestCase):
         self.assertTrue(all(ids))
         self.assertEqual(len(set(ids)), 2)
 
-    def test_arguments_that_are_not_an_object_become_empty_input(self):
-        for arguments in ('{"path": "x', "[1]"):
+    def test_arguments_that_cannot_be_used_are_an_error(self):
+        for arguments in ('{"path": "x', "[1]", '"x"'):
             with self.subTest(arguments=arguments):
                 data = completion({"tool_calls": [call("a", "Read", arguments)]}, "tool_calls")
-                self.assertEqual(response_to_anthropic(data, "lead")["content"], [tool_use("a")])
+                result = response_to_anthropic(data, "lead")
+                self.assertEqual((result["type"], result["error"]["type"]), ("error", "api_error"))
+                self.assertIn("Read", result["error"]["message"])
+
+    def test_call_cut_off_by_the_token_limit_is_left_out(self):
+        calls = [call("a", "Read", '{"path": "x"}'), call("b", "Write", '{"path": "y", "con')]
+        result = response_to_anthropic(completion({"content": "ok", "tool_calls": calls}, "length"), "lead")
+        self.assertEqual(result["content"], [text("ok"), tool_use("a", "Read", {"path": "x"})])
+        self.assertEqual(result["stop_reason"], "max_tokens")
+
+    def test_arguments_of_a_tool_that_needs_none(self):
+        for arguments in ("", None, "{}", "null"):
+            with self.subTest(arguments=arguments):
+                data = completion({"tool_calls": [{"id": "a", "function": {"name": "L", "arguments": arguments}}]})
+                self.assertEqual(response_to_anthropic(data, "lead")["content"], [tool_use("a", "L")])
+
+    def test_error_in_a_successful_reply(self):
+        cases: list[tuple[Any, dict[str, Any]]] = [
+            ({"message": "engine died", "code": 503}, error_to_anthropic(503, "engine died")),
+            ({"message": "slow down", "code": "429"}, error_to_anthropic(429, "slow down")),
+            ({"message": "engine died", "code": "boom"}, error_to_anthropic(500, "engine died")),
+            ("engine died", error_to_anthropic(500, "engine died")),
+        ]
+        for error, expected in cases:
+            with self.subTest(error=error):
+                self.assertEqual(response_to_anthropic({"error": error}, "lead"), expected)
+
+    def test_reply_without_an_answer_is_an_error(self):
+        for data in ({"choices": []}, {"id": "c1"}, {"object": "error", "message": "engine died", "code": 500}):
+            with self.subTest(data=data):
+                self.assertEqual(response_to_anthropic(data, "lead")["type"], "error")
+
+    def test_given_up_answers_are_errors(self):
+        for reason in ("abort", "error", "something_new"):
+            with self.subTest(reason=reason):
+                result = response_to_anthropic(completion({"content": "half an ans"}, reason), "lead")
+                self.assertEqual(result["type"], "error")
+                self.assertIn(reason, result["error"]["message"])
 
     def test_stop_reasons(self):
         with_tool = {"tool_calls": [call("a", "Read", "{}")]}
@@ -354,10 +404,10 @@ class ResponseTests(unittest.TestCase):
             (plain, "length", "max_tokens"),
             (plain, "content_filter", "refusal"),
             (plain, None, "end_turn"),
-            (plain, "something_new", "end_turn"),
             (plain, "tool_calls", "end_turn"),  # no call to answer: the client must not wait for one
             (with_tool, "tool_calls", "tool_use"),
             (with_tool, "stop", "tool_use"),
+            (with_tool, "function_call", "tool_use"),
             (with_tool, None, "tool_use"),
             (with_tool, "length", "max_tokens"),
         ]
@@ -379,7 +429,7 @@ class ResponseTests(unittest.TestCase):
         )
 
     def test_missing_parts_do_not_crash(self):
-        result = response_to_anthropic({"choices": []}, "lead")
+        result = response_to_anthropic({"choices": [{}]}, "lead")
         self.assertTrue(result["id"])
         self.assertEqual((result["content"], result["stop_reason"]), ([], "end_turn"))
         self.assertEqual(result["usage"]["output_tokens"], 0)
@@ -570,6 +620,24 @@ class StreamTests(unittest.TestCase):
         read = run(calls(part(0, "{}", "Read", "a"), part(0, '{"q"', "Grep", "b")), calls(part(0, ": 1}")), DONE)
         self.assertEqual(read.calls(), [("a", "Read", "{}"), ("b", "Grep", '{"q": 1}')])
 
+    def test_whole_calls_under_one_index_without_ids(self):
+        for first, second in (
+            (part(0, '{"p": 1}', "Read"), part(0, '{"p": 2}', "Read")),
+            (part(0, "{}", "Read"), part(0, "{}", "Read")),
+            (part(0, "", "List"), part(0, '{"p": 2}', "Read")),
+            (part(0, '{"p": 1}', "Read", "a"), part(0, '{"p": 2}', "Read")),
+        ):
+            expected = [(p["function"]["name"], p["function"]["arguments"]) for p in (first, second)]
+            for events in ((calls(first, second),), (calls(first), calls(second))):
+                with self.subTest(first=first, second=second, events=len(events)):
+                    read = run(*events, chunk(finish="tool_calls"), DONE)
+                    self.assertEqual([c[1:] for c in read.calls()], expected)
+                    self.assertEqual(len({c[0] for c in read.calls()}), 2)
+
+    def test_name_repeated_without_an_id_does_not_start_a_new_call(self):
+        read = run(calls(part(0, '{"a"', "Read")), calls(part(0, ": 1}", "Read")), calls(part(0, "", "Read")), DONE)
+        self.assertEqual([c[1:] for c in read.calls()], [("Read", '{"a": 1}')])
+
     def test_repeated_id_and_name_do_not_start_a_new_call(self):
         read = run(calls(part(0, '{"a"', "Read", "a")), calls(part(0, ": 1}", "Read", "a")), DONE)
         self.assertEqual(read.calls(), [("a", "Read", '{"a": 1}')])
@@ -595,18 +663,30 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(run(chunk({"content": "x"}), DONE).stop_reason, "end_turn")
         self.assertEqual(run(calls(part(0, "{}", "Read", "a")), DONE).stop_reason, "tool_use")
 
-    def test_stream_that_ends_early_is_reported_as_cut_off(self):
-        read = run(chunk({"content": "half an ans"}))
-        self.assertEqual((read.blocks, read.stop_reason), ([text("half an ans")], "max_tokens"))
-        read = run(calls(part(0, '{"command": "rm -r', "Bash", "a")))
-        self.assertEqual((read.calls(), read.stop_reason), ([("a", "Bash", '{"command": "rm -r')], "max_tokens"))
+    def test_stream_that_ends_early_gets_no_ending(self):
+        for events in ((chunk({"content": "half an ans"}),), (calls(part(0, '{"command": "rm -r', "Bash", "a")),), ()):
+            with self.subTest(events=events):
+                converter = StreamConverter("lead")
+                for event in events:
+                    converter.feed(event)
+                self.assertEqual(converter.finish(), [])
 
-    def test_stream_without_any_chunk(self):
-        self.assertEqual(run().types, ["message_start", "message_delta", "message_stop"])
+    def test_given_up_answers_end_in_an_error(self):
+        for reason in ("abort", "error", "something_new"):
+            with self.subTest(reason=reason):
+                converter = StreamConverter("lead")
+                converter.feed(chunk({"content": "half an ans"}))
+                converter.feed(chunk(finish=reason))
+                converter.feed(DONE)
+                [frame] = converter.finish()
+                event = parse_frame(frame)
+                self.assertEqual((event["type"], event["error"]["type"]), ("error", "api_error"))
+                self.assertIn(reason, event["error"]["message"])
+                self.assertEqual(converter.finish(), [])
 
     def test_finish_twice_ends_once(self):
         converter = StreamConverter("lead")
-        converter.feed(chunk({"content": "x"}))
+        converter.feed(chunk({"content": "x"}, "stop"))
         self.assertTrue(converter.finish())
         self.assertEqual(converter.finish(), [])
         self.assertEqual(converter.feed(chunk({"content": "late"})), [])
@@ -627,6 +707,14 @@ class StreamTests(unittest.TestCase):
         converter.feed(chunk({"content": "x"}))
         frames = converter.feed(sse_event({"error": {"message": "engine died", "code": 503}}))
         self.assertEqual([parse_frame(frame) for frame in frames], [error_to_anthropic(503, "engine died")])
+        self.assertEqual(converter.feed(chunk({"content": "y"}, "stop")) + converter.feed(DONE), [])
+        self.assertEqual(converter.finish(), [], "nothing may follow an error")
+
+    def test_error_codes(self):
+        for code, status in ((429, 429), ("429", 429), ("529", 529), ("x", 500), (None, 500), (7, 500), (True, 500)):
+            with self.subTest(code=code):
+                [frame] = StreamConverter("lead").feed(sse_event({"error": {"message": "no", "code": code}}))
+                self.assertEqual(parse_frame(frame), error_to_anthropic(status, "no"))
 
 
 class ErrorTests(unittest.TestCase):

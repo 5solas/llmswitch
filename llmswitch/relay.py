@@ -12,6 +12,7 @@ from urllib.request import getproxies_environment
 
 import httpx
 
+from llmswitch.anthropic.support import MessagesSupport
 from llmswitch.config import data_dir, load_config
 from llmswitch.errors import ConfigError
 from llmswitch.health import Health
@@ -59,6 +60,7 @@ class Relay:
         self.client = client or new_client()
         self._own_client = client is None
         self.translation = Translation(self.client)
+        self.messages_support = MessagesSupport(self.client)
         self._running = 0
         self._loaded: tuple[int, int] | None = None  # which version of the file is in use
         self.reload_if_changed()
@@ -78,6 +80,7 @@ class Relay:
         self._loaded = version
         self.cfg = cfg
         self.state.reconcile(cfg)
+        self.messages_support.keep(spec.provider for spec in cfg.models.values())
         self.limiter.lead_extra = cfg.lead_extra
         for model, limit in self.state.parallel.items():
             self.limiter.set_limit(model, limit)
@@ -103,6 +106,7 @@ class Relay:
         end = time.monotonic() + CLEANUP_S
         while self._running and time.monotonic() < end:
             await asyncio.sleep(0.01)
+        self.messages_support.stop()
         if self._own_client:
             await self.client.aclose()
         self.translation.close()

@@ -199,17 +199,24 @@ class Question:
         check = rec.role != "quick" and self._dialect.answer_can_be_checked(body)
         return self._dialect.inject_system(body, _ANSWER["instruction"]), check
 
-    def inspect(self, content: bytes, rec: Record) -> None:
-        """Look for Korean where English should be, in the bytes that are really sent."""
+    def inspect(self, content: bytes, rec: Record, *, moved: bool) -> None:
+        """Look for Korean where English should be, in the bytes that are really sent.
+
+        ``moved`` says that the texts are in other messages there than in the tool's request.
+        """
         english = self._english
         if not self._sent_english or english is None:
             return
         asked = [s for s in _asked(english.plan) if s.latest or s.text in english.found]
         if not asked:
             return
-        sent = self._dialect.to_view(json.loads(content))["messages"]
-        message = sent[asked[0].msg_index + len(sent) - len(self._view["messages"])]
-        rec.hangul_left = _korean_in_message(message, asked, english.found)
+        sent = json.loads(content)["messages"]
+        if moved:
+            rec.hangul_left = _korean_anywhere(sent, asked, english.found)
+        else:
+            # The instruction may have become a message of its own in front of the others.
+            message = sent[asked[0].msg_index + len(sent) - len(self._body["messages"])]
+            rec.hangul_left = _korean_in_message(message, asked, english.found)
         if rec.hangul_left and rec.input in ("translated", "cached"):
             rec.input = "hangul-left"
 
@@ -280,6 +287,20 @@ def _korean_in_message(message: dict[str, Any], asked: list[Segment], found: dic
         if _korean_left(segment.text, text[start : start + length]):
             return True
         shift += length - len(segment.text)
+    return False
+
+
+def _korean_anywhere(sent: list[dict[str, Any]], asked: list[Segment], found: dict[str, str]) -> bool:
+    """Whether one of the ``asked`` pieces is not English, or not at all in the user messages of ``sent``."""
+    texts: list[str] = []
+    for message in sent:
+        if message["role"] == "user":
+            content = message["content"]
+            texts += [content] if isinstance(content, str) else [part.get("text", "") for part in content]
+    for segment in asked:
+        english = found.get(segment.text, segment.text)
+        if _korean_left(segment.text, english) or not any(english in text for text in texts):
+            return True
     return False
 
 
