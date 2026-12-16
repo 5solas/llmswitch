@@ -50,7 +50,7 @@ class TestHealth(unittest.TestCase):
     def test_median_follows_recent_speed(self) -> None:
         for _ in range(200):
             self.health.record("inkling", True, 60000, 0.0)
-        for _ in range(20):
+        for _ in range(10):
             self.health.record("inkling", True, 500, 0.0)
         self.assertEqual(self.health.median_first_ms("inkling"), 500)
 

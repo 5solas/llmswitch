@@ -23,7 +23,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from llmswitch import __version__
+from llmswitch import __version__, control
 from llmswitch.config import HOST, PORT, TOOLS, advertised_context, data_dir, default_config_path, load_config
 from llmswitch.dialect import OPENAI
 from llmswitch.errors import ConfigError
@@ -45,7 +45,7 @@ def create_app(cfg_path: Path, state: State, *, client: httpx.AsyncClient | None
         yield
         await relay.aclose()
 
-    routes = [Route("/health", _health)]
+    routes = [*control.routes(relay), Route("/health", _health)]
     for tool in OPENAI_TOOLS:
         routes.append(Route("/%s/v1/models" % tool, _models))
         routes.append(Route("/%s/v1/chat/completions" % tool, _Chat(relay, tool), methods=["POST"]))

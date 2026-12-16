@@ -8,7 +8,7 @@ from statistics import median
 
 FAILURES_BEFORE_COOLING = 3
 COOLING_S = 60.0
-FIRST_OUTPUT_SAMPLES = 20  # few enough that the median follows today's speed
+FIRST_OUTPUT_SAMPLES = 10  # few enough that the median follows today's speed
 
 
 @dataclass

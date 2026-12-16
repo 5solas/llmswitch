@@ -135,6 +135,13 @@ async def list_models(provider: Provider, key: str, seconds: float = TimeLimits.
         return await server.models(seconds)
 
 
+async def ask(spec: ModelSpec, key: str, seconds: float) -> Chat:
+    """One short chat with one model, to see how fast it starts to answer."""
+    server = _Server(spec.provider, key)
+    async with server.client:
+        return await server.chat(spec, seconds)
+
+
 async def _by_name[T](names: Iterable[str], call: Callable[[str], Awaitable[T]]) -> dict[str, T]:
     """``{name: await call(name)}``, all at the same time."""
     names = list(names)

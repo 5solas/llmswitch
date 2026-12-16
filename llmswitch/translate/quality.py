@@ -131,7 +131,7 @@ def run(
 ) -> list[Finding]:
     """One finding per sentence, or a single one when the translator cannot be used at all."""
     translator = cfg.models[cfg.translation.translator]
-    reader = next((spec for spec in cfg.models.values() if spec.translate), translator)
+    reader = _reader(cfg)
     texts = [sentence.text for sentence in SENTENCES]
     english = asyncio.run(_translate(translator, texts, "ko-en", seconds, translator.api_key(env, stored)))
     reasons = {result.reason for result in english.values()}
@@ -145,6 +145,29 @@ def run(
         _finding(number, sentence, english[sentence.text], korean, reader.name, cfg)
         for number, sentence in enumerate(SENTENCES, 1)
     ]
+
+
+def both_ways(
+    cfg: Config,
+    text: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    stored: Callable[[str], str] | None = None,
+    seconds: float = SECONDS,
+) -> tuple[TranslateResult, TranslateResult, str]:
+    """One text in English, that in Korean again, and the name of the model that wrote the Korean."""
+    translator, reader = cfg.models[cfg.translation.translator], _reader(cfg)
+    english = asyncio.run(_translate(translator, [text], "ko-en", seconds, translator.api_key(env, stored)))[text]
+    if not english.ok:
+        return english, english, reader.name
+    korean = asyncio.run(_translate(reader, [english.text], "en-ko", seconds, reader.api_key(env, stored)))
+    return english, korean[english.text], reader.name
+
+
+def _reader(cfg: Config) -> ModelSpec:
+    """Who turns the English back into Korean: a model that gets English questions, so that its view counts."""
+    translator = cfg.models[cfg.translation.translator]
+    return next((spec for spec in cfg.models.values() if spec.translate), translator)
 
 
 def reason_text(reason: str) -> str:
