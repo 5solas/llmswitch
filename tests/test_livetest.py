@@ -30,6 +30,7 @@ from tests.fakes.fake_relay import CANARY_RE, FakeRelay
 from tests.routing_helpers import make_config
 
 OK, WARN, FAIL, UNKNOWN = "정상", "주의", "실패", "확인 못 함"
+SKIPPED = "설치 안 됨 (건너뜀)"
 SECRET = "sk-very-secret-value"
 PROGRAMS = {"hermes": "hermes", "omo": "omo", "opencode": "opencode", "omp": "omp", "claude-local": "claude"}
 WITH_TITLE = ("hermes", "opencode")  # these also ask quick for a title of the conversation, with the same canary
@@ -234,18 +235,29 @@ class TestRunTools(LiveCase):
 
     def test_missing_tool_is_asked_once(self) -> None:
         self.tools.special["omp", "*"] = lambda call: call.result(returncode=None, error="command not found: omp")
-        finding = self.only(self.run_tools(), FAIL, "omp: lead, build, quick, review")
+        finding = self.only(self.run_tools(), SKIPPED, "omp")
         self.assertIn("찾을 수 없습니다", finding.detail)
-        self.assertIn("\n  llm install", finding.fix)
         self.assertEqual(self.tools.roles("omp"), ["lead"])
+
+    def test_no_tool_at_all_is_a_failure(self) -> None:
+        self.installed.clear()
+        for tool in TOOLS:
+            self.tools.special[tool, "*"] = lambda call: call.result(returncode=None, error="command not found: it")
+        findings = self.run_tools()
+        self.assertEqual([(finding.status, finding.title) for finding in findings], [(FAIL, "도구")])
+        self.assertIn("하나도", findings[0].detail)
+
+    def test_missing_launcher_of_an_installed_claude_is_a_failure(self) -> None:
+        self.tools.special["claude", "*"] = lambda call: call.result(returncode=None, error="command not found: it")
+        finding = self.only(self.run_tools(), FAIL, "claude: lead, build, quick")
+        self.assertIn("claude-local", finding.detail)
+        self.assertIn("\n  llm install", finding.fix)
 
     def test_claude_missing_behind_its_launcher(self) -> None:
         self.installed.clear()
         self.tools.special["claude", "*"] = self.real_launcher()
-        finding = self.only(self.run_tools(), FAIL, "claude: lead, build, quick")
-        self.assertIn("Claude Code", finding.detail)
-        self.assertIn("찾을 수 없습니다", finding.detail)
-        self.assertIn("\n  llm install", finding.fix)
+        finding = self.only(self.run_tools(), SKIPPED, "claude")
+        self.assertIn("claude 명령을 찾을 수 없습니다", finding.detail)
         self.assertEqual(self.tools.roles("claude"), ["lead"])
 
     def real_launcher(self) -> Behave:

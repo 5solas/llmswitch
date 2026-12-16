@@ -21,6 +21,11 @@ class ToolCommand:
     side_requests: int = 0  # how many requests with the question in them the tool may send to "quick" by itself
     starts: str = ""  # the program behind a launcher, which can be missing although the launcher is there
 
+    @property
+    def program(self) -> str:
+        """What has to be on the PC for the tool to be installed; a launcher comes from `llm install`."""
+        return self.starts or self.argv("lead")[0]
+
 
 def _hermes(role: str) -> list[str]:
     # "lead" is the configured main model. With another model Hermes would guess a provider from its name.

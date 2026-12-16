@@ -54,7 +54,7 @@ class HermesSetting:
 class Finding:
     """One line of `llm check` / `llm test`. ``fix`` is a command to run or a line to edit."""
 
-    status: str  # "정상" | "주의" | "실패" | "확인 못 함"
+    status: str  # "정상" | "주의" | "실패" | "확인 못 함" | "설치 안 됨 (건너뜀)"
     title: str
     detail: str = ""
     fix: str = ""
