@@ -1,0 +1,29 @@
+# Minimal verified settings file for omp 19.7.0. Target: ~/.omp/agent/config.yml
+modelRoles:
+  default: llmswitch/build
+  task: llmswitch/build
+  vision: llmswitch/build
+  slow: llmswitch/lead
+  plan: llmswitch/lead
+  smol: llmswitch/quick
+  commit: llmswitch/quick
+  tiny: llmswitch/quick
+  memory: llmswitch/quick
+  widget: llmswitch/quick
+  advisor: llmswitch/review
+enabledModels: ["llmswitch/*"]
+disabledProviders: [charm-hyper]
+models: { offline: true }
+task:
+  # The bundled reviewer agent follows the slow role (lead) without this line.
+  agentModelOverrides: { reviewer: llmswitch/review }
+startup: { checkUpdate: false, setupWizard: false }
+marketplace: { autoUpdate: "off" }
+bash:
+  patterns:
+    - { match: "git push*", approval: deny }
+    - { match: "git -C * push*", approval: deny }
+    - { match: "git reset --hard*", approval: deny }
+    - { match: "git reset * --hard*", approval: deny }
+    - { match: "rm -rf /*", approval: deny }
+    - { match: "sudo *", approval: deny }
