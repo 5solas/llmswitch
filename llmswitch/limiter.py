@@ -14,6 +14,9 @@ class LimitTimeout(LlmSwitchError):
     """No slot became free before the deadline."""
 
 
+MAX_PASSED = 8  # leads that may go before the oldest waiting worker
+
+
 @dataclass
 class _Pool:
     """Slots of one model. Waiters are futures that get their result once a slot is theirs."""
@@ -23,16 +26,39 @@ class _Pool:
     workers: int = 0  # running
     lead_queue: deque[asyncio.Future[None]] = field(default_factory=deque)
     worker_queue: deque[asyncio.Future[None]] = field(default_factory=deque)
+    passed: int = 0  # leads admitted while the oldest worker waited
 
     def admit(self, lead_extra: int) -> None:
-        """Hand free slots to waiters: leads first, then workers, each in order of arrival."""
+        """Hand free slots to waiters: leads first, then workers, each in order of arrival.
+
+        A worker that has been passed over by ``MAX_PASSED`` leads takes the next free worker slot before any lead,
+        so steady lead traffic cannot keep it waiting for ever. Free slots a worker may not use still go to leads.
+        """
         total = self.limit + lead_extra
-        while self.lead_queue and self.leads + self.workers < total:
-            self.lead_queue.popleft().set_result(None)
-            self.leads += 1
-        while self.worker_queue and self.workers < self.limit and self.leads + self.workers < total:
-            self.worker_queue.popleft().set_result(None)
-            self.workers += 1
+        while self.leads + self.workers < total:
+            worker_fits = bool(self.worker_queue) and self.workers < self.limit
+            if worker_fits and self.passed >= MAX_PASSED:
+                self._admit_worker()
+            elif self.lead_queue:
+                self.lead_queue.popleft().set_result(None)
+                self.leads += 1
+                if self.worker_queue:
+                    self.passed += 1
+            elif worker_fits:
+                self._admit_worker()
+            else:
+                break
+
+    def forget(self, queue: deque[asyncio.Future[None]], waiter: asyncio.Future[None]) -> None:
+        """Drop a waiter that gave up. Nobody is passed over any more once no worker waits."""
+        queue.remove(waiter)
+        if not self.worker_queue:
+            self.passed = 0
+
+    def _admit_worker(self) -> None:
+        self.worker_queue.popleft().set_result(None)
+        self.workers += 1
+        self.passed = 0
 
 
 class Ticket:
@@ -76,10 +102,10 @@ class Limiter:
             if waiter.done():  # the slot arrived together with the cancellation
                 self._free(model, lead)
             else:
-                queue.remove(waiter)
+                pool.forget(queue, waiter)
             raise
         if not waiter.done():
-            queue.remove(waiter)
+            pool.forget(queue, waiter)
             raise LimitTimeout("%s 모델에 보낸 요청이 많아 제한 시간 안에 차례가 오지 않았습니다." % model)
         return Ticket(self, model, lead)
 

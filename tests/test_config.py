@@ -169,6 +169,14 @@ class AddressTest(ConfigCase):
             "http://my host/v1",
             "http://user:hunter2@host/v1",
             "http://host/v1?key=hunter2&x=/v1",
+            "http://http://host/v1",
+            "http://host:/v1",
+            "http://:8000/v1",
+            "http://host:0/v1",
+            "http://host:99999/v1",
+            "http://host//v1",
+            "http://ho_st$/v1",
+            "http://host..com/v1",
         ):
             with self.subTest(address=address):
                 problem = self.problem(self.company(address))
@@ -369,6 +377,31 @@ class FileTest(ConfigCase):
                 problem = self.problem(text)
                 self.assertIn("2번째 줄", problem)
                 self.assertIn("두 번", problem)
+
+    def test_singular_provider_table_names_the_right_table(self) -> None:
+        for text in (
+            MINIMAL.replace("[providers.corp]", "[provider.corp]"),
+            MINIMAL.replace('provider = "corp"\n', "").replace("[providers.corp]", "[provider.corp]"),
+        ):
+            with self.subTest(text=text[:30]):
+                found = "\n".join(self.problems(text))
+                self.assertIn("[providers.", found)
+                self.assertIn("providers", found)
+                self.assertNotIn("두 번", found)
+
+    def test_sampling_must_be_json(self) -> None:
+        for value in ("1979-05-27", "nan", "inf", "-inf", "[1, nan]", "{ a = 1979-05-27T07:32:00Z }"):
+            with self.subTest(value=value):
+                text = MINIMAL.replace(
+                    'model_id = "org/small"', 'model_id = "org/small"\nsampling = { x = %s }' % value
+                )
+                problem = self.problem(text)
+                self.assertTrue(problem.startswith("models.small.sampling: "), problem)
+
+    def test_any_parse_failure_is_a_config_error(self) -> None:
+        for text in ("x = " + "9" * 10000 + "\n", "x = " + "[" * 100000 + "\n", "x = " + "{a=" * 20000 + "\n"):
+            with self.subTest(text=text[:12]):
+                self.assertTrue(self.problems(text))
 
     def test_other_encodings(self) -> None:
         for encoding in ("cp949", "utf-16"):

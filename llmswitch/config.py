@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -134,7 +135,13 @@ def load_config(path: Path) -> Config:
     lead_extra = limits.integer("lead_extra", 2, 0, MAX_PARALLEL)
 
     providers = {name: _provider(name, table) for name, table in root.named_tables("providers", _PROVIDER_KEYS).items()}
-    default_provider = root.choice("provider", providers)
+    if isinstance(root.data.get("provider"), dict):
+        root.problem(
+            "provider", "[provider.이름]이 아니라 [providers.이름]으로 적어야 합니다. providers 끝의 s를 붙이세요."
+        )
+        default_provider = ""
+    else:
+        default_provider = root.choice("provider", providers)
     models = {
         name: _model(name, table, providers, default_provider, parallel)
         for name, table in root.named_tables("models", _MODEL_KEYS).items()
@@ -224,6 +231,11 @@ def _model(
     sampling = table.data.get("sampling", {})
     if not isinstance(sampling, dict):
         table.problem("sampling", "{ temperature = 0.6, top_p = 0.95 } 모양으로 적으세요.")
+        sampling = {}
+    try:
+        json.dumps(sampling, allow_nan=False)
+    except TypeError, ValueError:  # a date, nan or inf: the relay could not send it to the model
+        table.problem("sampling", "숫자, 글자, true/false만 쓸 수 있습니다. 날짜나 nan, inf는 쓸 수 없습니다.")
         sampling = {}
     return ModelSpec(
         name=name,
