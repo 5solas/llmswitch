@@ -8,7 +8,7 @@ unusual but correct one can fail, so the user always sees the English next to th
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -86,6 +86,8 @@ def _kept(what: str, pronoun: bool = True, stops: str = _NO_ONLY) -> Rule:
         % (target, _words(3), _CHANGE),
         r"%s\s+%s(?:stays?|remains?|(?:is|are|be) (?:kept|left))\s+%s"
         % (target, _words(3, r"not|never|\w+n['’]t"), _AS_BEFORE),
+        r"\bunder no circumstances\s+(?:must|should|may|shall|can|is|are)\s+%s%s\s+(?:to\s+)?be\s+%s"
+        % (_words(3, stops), target, _CHANGE),
     )
     return Rule("부정(바꾸지 마세요)", "|".join(ways))
 
@@ -103,16 +105,20 @@ def _only_on(action: str, what: str, reverse: str) -> Rule:
 
 
 _THIS_FILE = r"this\s+(?:(?!other)\w+\s+)?(?:file|one)\b"
+_NO_FILE_BUT_THIS = (
+    _NOT + _CHANGE + r"\s+(?:any\s+)?files?\s+(?:other than|except(?:\s+for)?|besides|apart from)\s+" + _THIS_FILE
+)
 _ONLY_THIS_FILE = _only_on(
     _CHANGE, _THIS_FILE, _NOT + r"(?:\w+\s+)?" + _CHANGE + r"\s+(?:only\s+|just\s+)?" + _THIS_FILE
 )
+_ONLY_THIS_FILE = replace(_ONLY_THIS_FILE, pattern="%s|%s" % (_ONLY_THIS_FILE.pattern, _NO_FILE_BUT_THIS))
 
 _TESTS_FAIL = (
     r"(?:tests?\s+(?:\w+\s+){0,2}?(?:\w*n['’]t|not|never|cannot)\s+(?:\w+\s+)?(?:pass|succeed)\w*"
-    r"|tests?\s+(?:\w+\s+){0,2}?fail\w*|failing tests?)"
+    r"|tests?\s+(?:(?!not\b|never\b|cannot\b)\w+\s+){0,2}?fail\w*|failing tests?)"
 )
 _TESTS_PASS = r"\s+(?:\w+\s+){0,3}?tests?\s+(?:(?!not\b|fail)\w+\s+){0,3}?(?:pass|succeed)\w*"
-_IF_TESTS_FAIL = r"\b(?:if|when|whenever|while|with|as long as)\s+(?:\w+\s+){0,3}?" + _TESTS_FAIL
+_IF_TESTS_FAIL = r"\b(?:if|when|whenever|while|with|as long as)\s+(?:(?!no\b|none\b)\w+\s+){0,3}?" + _TESTS_FAIL
 _UNLESS_TESTS_PASS = r"\b(?:unless|until)" + _TESTS_PASS
 _NO_COMMIT = _NOT + r"(?:mak(?:e|ing) (?:a |any )?)?commit\w*"
 _COMMIT_ONLY_AFTER_TESTS = "|".join(
@@ -221,7 +227,7 @@ SENTENCES = (
                 "범위(만)",
                 r"(?:%s|\b(?:limit|restrict)\w*)\s+%s%s|%s(?:\s+\w+)?\s+(?:only|alone|exclusively)\b"
                 % (_ONLY, _words(6, "others?|not"), _SRC, _SRC),
-                r"\bnot\s+(?:only|just)\b",
+                r"\bnot\s+(?:only|just)\b|%s(?:limit|restrict)" % _NOT,
             ),
             *_exact("src"),
         ),
@@ -232,7 +238,8 @@ SENTENCES = (
             Rule(
                 "부정(건드리지 마세요)",
                 _kept(r"others?\b(?:\s+files?)?|anything else|rest\b", False, _NO_ONLY.replace("others?|", "")).pattern
-                + r"|\bnothing else\b|\bno others?\b",
+                + r"|\bnothing else\b|\bno others?\b|"
+                + _NO_FILE_BUT_THIS,
             ),
             Rule(
                 _ONLY_THIS_FILE.meaning,
@@ -246,8 +253,9 @@ SENTENCES = (
         (
             Rule(
                 "제외",
-                r"\b(?:except(?:\s+for)?|excluding|exclude|other than|apart from|aside from|but not|without)\s+%s%s|%s"
-                % (_words(3, _NO_ONLY), _TEST_FILES, _kept(_TEST_FILES, False).pattern),
+                r"\b(?:except(?:\s+for)?|excluding|exclude|other than|apart from|aside from|but not|without)\s+%s%s"
+                r"|\beverything but\s+(?:(?:the|any|all|your)\s+)*%s|%s"
+                % (_words(3, _NO_ONLY), _TEST_FILES, _TEST_FILES, _kept(_TEST_FILES, False).pattern),
                 r"\bnot\s+(?:only|just)\b|\bnothing\b|%sexclud|\bexclud\w*\s+(?:everything|all)\b" % _NOT,
             ),
             Rule("모두 정리", r"%s.*\b(?:everything|all|every)\b" % _CLEAN, _NOT + _CLEAN),

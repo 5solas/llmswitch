@@ -196,13 +196,56 @@ class TestRunning(LauncherCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
     @unittest.skipUnless(os.name == "nt", "a batch file")
-    def test_the_console_keeps_its_code_page(self) -> None:
-        """Also with Python below a folder with a Korean name, which the batch file can only hold as UTF-8."""
+    def test_the_window_keeps_its_variables(self) -> None:
+        """Typed into a window and called by another batch file, also with Python below a folder with a Korean name."""
+        package = self.home / "package" / "llmswitch"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        (package / "cli.py").write_text("def main():\n    return 3\n")
+        env = os.environ | self.env(PYTHONPATH=str(package.parent))
+        env.pop("PYTHONUTF8", None)
+        for folder in ("python", "홍길동 100%"):
+            link = self.home / folder
+            self.link_python(link)
+            python = link / Path(sys.executable).relative_to(sys.prefix)
+            with mock.patch.object(sys, "executable", str(python)):
+                content = self.build()["llm.cmd"].content
+            assert content is not None
+            (self.bin / "llm.cmd").write_bytes(content)
+            lines = "@echo off\r\nset > before.txt\r\n%s\r\necho code=%%errorlevel%%\r\nset > after.txt\r\n"
+            (self.home / "window.cmd").write_text(lines % 'call "%LLM%" use', newline="")
+            for argv, typed in (
+                (["cmd.exe", "/d", "/c", str(self.home / "window.cmd")], ""),
+                (["cmd.exe", "/d", "/q", "/k"], lines % '"%LLM%" use'),
+            ):
+                with self.subTest(folder=folder, argv=argv):
+                    result = subprocess.run(
+                        argv,
+                        cwd=self.home,
+                        env=env | {"LLM": str(self.bin / "llm.cmd")},
+                        input=typed.encode(),
+                        capture_output=True,
+                        timeout=60,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    self.assertIn(b"code=3", result.stdout, result.stderr)
+                    before, after = (
+                        [line for line in (self.home / name).read_bytes().splitlines() if not line.startswith(b"=")]
+                        for name in ("before.txt", "after.txt")
+                    )
+                    self.assertEqual(after, before)
+
+    def link_python(self, link: Path) -> None:
         import _winapi
 
+        _winapi.CreateJunction(sys.prefix, str(link))
+        self.addCleanup(os.unlink, link)  # only the link, before the folder around it is removed
+
+    @unittest.skipUnless(os.name == "nt", "a batch file")
+    def test_the_console_keeps_its_code_page(self) -> None:
+        """Also with Python below a folder with a Korean name, which the batch file can only hold as UTF-8."""
         korean = self.home / "홍길동 100%"
-        _winapi.CreateJunction(sys.prefix, str(korean))
-        self.addCleanup(os.unlink, korean)  # only the link, before the folder around it is removed
+        self.link_python(korean)
         python = korean / Path(sys.executable).relative_to(sys.prefix)
         with mock.patch.object(sys, "executable", str(python)):
             for change in self.build().values():

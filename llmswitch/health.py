@@ -10,6 +10,7 @@ FAILURES_BEFORE_COOLING = 3
 COOLING_S = 60.0
 BURST_S = 1.0  # what fails this soon after a counted failure belongs to the same moment
 FIRST_OUTPUT_SAMPLES = 10  # few enough that the median follows today's speed
+FIRST_OUTPUT_S = 3600.0  # older ones do not count, so that a new measurement shows after a quiet time
 
 
 @dataclass
@@ -17,7 +18,7 @@ class _ModelHealth:
     failures: int = 0  # in a row, a burst counts once
     failed_at: float | None = None  # the last one that counted
     cooling_until: float | None = None
-    first_ms: deque[int] = field(default_factory=lambda: deque(maxlen=FIRST_OUTPUT_SAMPLES))
+    first_ms: deque[tuple[float, int]] = field(default_factory=lambda: deque(maxlen=FIRST_OUTPUT_SAMPLES))
 
 
 class Health:
@@ -34,7 +35,7 @@ class Health:
         """Note one finished attempt. ``first_ms`` is None when no output arrived or it was not measured."""
         entry = self._models[model]
         if first_ms is not None:
-            entry.first_ms.append(first_ms)
+            entry.first_ms.append((now, first_ms))
         if ok:
             entry.failures = 0
             entry.failed_at = None
@@ -52,6 +53,8 @@ class Health:
         entry = self._models.get(model)
         return entry is not None and entry.cooling_until is not None and now < entry.cooling_until
 
-    def median_first_ms(self, model: str) -> int | None:
+    def median_first_ms(self, model: str, now: float | None = None) -> int | None:
+        """Of the newest times; with ``now`` only of those that are not older than an hour."""
         entry = self._models.get(model)
-        return int(median(entry.first_ms)) if entry and entry.first_ms else None
+        recent = [ms for ts, ms in entry.first_ms if now is None or now - ts <= FIRST_OUTPUT_S] if entry else []
+        return int(median(recent)) if recent else None

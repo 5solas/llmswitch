@@ -23,6 +23,13 @@ class TestRecords(unittest.TestCase):
         self.assertEqual((len(recent), recent[0]["id"], recent[-1]["id"]), (500, "504", "5"))
         self.assertEqual([record["id"] for record in self.records.recent(2)], ["504", "503"])
 
+    def test_last_use_outlives_the_record(self):
+        self.records.add(Record(ts=5.0, tool="omo", role="review"))
+        self.records.add(Record(ts=3.0, tool="omo", role=None))  # a model named directly
+        for number in range(600):
+            self.records.add(Record(ts=float(number), tool="omp", role="lead"))
+        self.assertEqual(self.records.last_used(), {("omo", "review"): 5.0, ("omp", "lead"): 599.0})
+
     def test_fields_match_the_contract(self):
         self.records.add(Record())
         self.assertEqual(

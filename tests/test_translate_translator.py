@@ -281,6 +281,12 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(kept=kept):
                 self.assertTrue(polarity_ok("X는 고치지 마", kept))
+        for limited in ("Restrict the search to X", "The search is restricted to X.", "Fix everything but X"):
+            with self.subTest(limited=limited):
+                self.assertTrue(polarity_ok("X 안에서만 검색해", limited))
+        for other in ("Search the restricted folder X", "Search everything, but start with X", "Raise the limit to X"):
+            with self.subTest(other=other):
+                self.assertFalse(polarity_ok("X 안에서만 검색해", other))
         for other in (
             "Fix X, as is common",
             "Fix the as-is copy of X",

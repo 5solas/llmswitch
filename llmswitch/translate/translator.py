@@ -59,6 +59,8 @@ _ENGLISH_POLARITY_RE = re.compile(
     r"|n['’]t\b"
     r"|\bleave\b[^.!?\r\n]{0,60}\balone\b"
     r"|\bkeep(?:ing|s)?\b[^.!?\r\n]{0,60}\bthe same\b"
+    r"|\brestrict(?:s|ing)?\b[^.!?\r\n]{0,60}\bto\b|\brestricted to\b"
+    r"|\beverything but\b"
     r"|\bas(?:[ -]is| it is| they are)(?=\s*(?:$|[.,;:!?)]|(?:and|but|while|then|or)\b))",
     re.IGNORECASE,
 )

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import os
 import secrets
 import shutil
+import stat
 import statistics
 import tempfile
 import time
@@ -33,6 +36,8 @@ QUESTION = "대한민국의 수도는 어디인가요? 한 단어로만 답하�
 RUN_S = 180.0  # for one question to a tool; the relay gives up on a silent model after 75 s and asks the next one
 TOTAL_S = 600.0  # for all questions to the tools together
 LEAST_S = 30.0  # some tools take this long to start
+FOLDER = "llmswitch-test-"  # how the names of the working folders begin
+LEFTOVER_S = 86400.0  # a folder this old is no longer in use
 LATE_S = 3.0  # a request is recorded when it has ended, which can be just after the tool has
 POLL_S = 0.1
 ANSWER_S = 60.0  # for the end of an answer after the relay's own limit for its beginning
@@ -40,6 +45,7 @@ WAITED_MS = 100  # shorter waits are not noticeable
 SIDE_ROLE = "quick"  # gets what tools ask by themselves, for example a title; see ToolCommand.side_requests
 
 _TEST_AGAIN = "그다음 이 명령으로 다시 시험하세요:\n  llm test"
+_NO_TIME = "앞에 나온 문제를 먼저 고치세요. " + _TEST_AGAIN
 _FIND_CAUSE = "이 명령으로 원인을 찾으세요:\n  llm check"
 _INSTALL = "이 명령으로 도구 설정을 다시 설치하세요:\n  llm install"
 _FIND_BYPASS = "이 명령의 14번(중계기 우회)에서 어느 설정인지 확인하세요:\n  llm check"
@@ -61,6 +67,7 @@ def run_tools(
     which: Callable[[str], str | None] = shutil.which,
 ) -> list[Finding]:
     """Ask every installed tool one question per role. Takes ``TOTAL_S`` at most."""
+    _remove_leftovers()
     with httpx.Client(base_url=address, trust_env=False, timeout=10) as client:
         trouble = _relay_trouble(relay(), client)
         if trouble is not None:
@@ -103,6 +110,22 @@ def _status_of(response: httpx.Response) -> dict[str, Any]:
     return status
 
 
+def _remove_leftovers() -> None:
+    """Folders of earlier runs that could not be removed, because a tool was still at work in them."""
+    for path in Path(tempfile.gettempdir()).glob(FOLDER + "*"):
+        with contextlib.suppress(OSError):
+            if path.is_dir() and not path.is_symlink() and time.time() - path.stat().st_mtime > LEFTOVER_S:
+                shutil.rmtree(path, onexc=_remove_protected)
+
+
+def _remove_protected(remove: Callable[..., object], path: str, error: BaseException) -> None:
+    """Git protects its files against writing, which on Windows keeps them from being removed."""
+    if remove in (os.unlink, os.rmdir):
+        with contextlib.suppress(OSError):
+            os.chmod(path, stat.S_IRWXU)
+            remove(path)
+
+
 def _new_canary() -> str:
     return "LLMSWITCH-TEST-" + secrets.token_hex(8)
 
@@ -129,7 +152,7 @@ class _ToolTest:
         """One result per role, named in ``who``. What stops the first question would stop the others too."""
         roles = COMMANDS[tool].roles
         results: list[Result] = []
-        with tempfile.TemporaryDirectory(prefix="llmswitch-test-", ignore_cleanup_errors=True) as folder:
+        with tempfile.TemporaryDirectory(prefix=FOLDER, ignore_cleanup_errors=True) as folder:
             # Without git the tools only lose their project folder; nothing here depends on it.
             self._run(["git", "init", "-q"], cwd=Path(folder), timeout=30)
             for number, role in enumerate(roles):
@@ -148,7 +171,7 @@ class _ToolTest:
         left = self._deadline - self._clock()
         if left < LEAST_S:
             detail = "시험 전체에 정해 둔 시간 %d분을 앞의 시험이 다 써서 묻지 못했습니다." % (TOTAL_S // 60)
-            return Result(role, UNKNOWN, detail, "앞에 나온 문제를 먼저 고치세요. " + _TEST_AGAIN)
+            return Result(role, UNKNOWN, detail, _NO_TIME)
         canary = _new_canary()
         timeout = min(RUN_S, left)
         command = COMMANDS[tool]
@@ -158,6 +181,9 @@ class _ToolTest:
         # The exit code of a launcher does not tell: cmd.exe ends with 1 for a missing program as for other errors.
         if result.returncode and command.starts and self._which(command.starts) is None:
             return None
+        if result.timed_out and timeout < RUN_S:
+            detail = "시험 전체에 정해 둔 시간 %d분이 다 되어 %d초 만에 멈췄습니다. 더 기다리면 답했을 수도 있습니다."
+            return Result(role, UNKNOWN, detail % (TOTAL_S // 60, timeout), _NO_TIME)
         records, status = self._find(canary, tool, role)
         if not result.ok or not command.answer(result.stdout):
             return _failed(tool, role, result, timeout, _without_side(tool, role, records)[0])
@@ -389,7 +415,7 @@ async def _send_all(n: int, address: str, clock: Callable[[], float], limit_s: f
         finally:
             looking.cancel()
         await watch.finish()
-    return [_summary(outcomes, watch.records), *_load_findings(n, watch)]
+    return [_summary(outcomes, watch.records), *_load_findings(outcomes, watch)]
 
 
 async def _send(
@@ -439,7 +465,8 @@ def _summary(outcomes: list[_Outcome], records: dict[str, Record]) -> Finding:
     return Finding(FAIL, title, paragraphs(detail, "실패한 이유:", *listed), fix % (_FIND_CAUSE, max(1, n // 2)))
 
 
-def _load_findings(n: int, watch: _Watch) -> list[Finding]:
+def _load_findings(outcomes: list[_Outcome], watch: _Watch) -> list[Finding]:
+    n, answered = len(outcomes), {outcome.canary for outcome in outcomes if not outcome.problem}
     records = list(watch.records.values())
     waited = sum(record["wait_ms"] >= WAITED_MS for record in records)
     queue = "빈자리를 기다린 질문은 없습니다."
@@ -450,7 +477,11 @@ def _load_findings(n: int, watch: _Watch) -> list[Finding]:
     detail = "중계기가 한 번에 처리한 요청은 최대 %d개입니다. %s" % (watch.most_running, queue)
     findings = [Finding(OK, "동시 처리", detail)]
 
-    replaced = Counter((record["fallback_from"], record["model"]) for record in records if record["fallback_from"])
+    replaced = Counter(
+        (record["fallback_from"], record["model"])
+        for record in records
+        if record["fallback_from"] and record["canary"] in answered
+    )
     if replaced:
         listed = ", ".join("%s → %s %d개" % (*pair, count) for pair, count in replaced.most_common())
         detail = "지정된 모델이 답하지 않아 다른 모델이 대신 답한 질문이 %d개 있습니다: %s" % (replaced.total(), listed)

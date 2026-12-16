@@ -62,6 +62,14 @@ class TestHealth(unittest.TestCase):
             self.health.record("inkling", True, 500, 0.0)
         self.assertEqual(self.health.median_first_ms("inkling"), 500)
 
+    def test_samples_older_than_an_hour_do_not_count(self) -> None:
+        for _ in range(10):
+            self.health.record("inkling", True, 60000, 0.0)
+        self.assertEqual(self.health.median_first_ms("inkling", 3600.0), 60000)
+        self.assertIsNone(self.health.median_first_ms("inkling", 3600.5))
+        self.health.record("inkling", True, 500, 3601.0)
+        self.assertEqual(self.health.median_first_ms("inkling", 3601.0), 500)
+
 
 if __name__ == "__main__":
     unittest.main()

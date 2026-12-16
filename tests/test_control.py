@@ -233,6 +233,15 @@ class TestStatus(ControlCase):
         seen = {(entry["tool"], entry["role"]): entry["last_ts"] for entry in (await self.status())["seen"]}
         self.assertEqual((seen["omo", "review"], seen["omo", "lead"]), (5.0, 6.0))
 
+    async def test_path_is_confirmed_while_nobody_looks_at_the_page(self) -> None:
+        await self.start_relay()
+        self.relay.records.add(Record(ts=5.0, tool="omo", role="review"))
+        for _ in range(600):
+            self.relay.records.add(Record(ts=6.0, tool="omo", role="lead"))
+        self.relay.records.add(Record(ts=4.0, tool="omo", role="lead"))  # arrived earlier, took longer
+        seen = {(entry["tool"], entry["role"]): entry["last_ts"] for entry in (await self.status())["seen"]}
+        self.assertEqual((seen["omo", "review"], seen["omo", "lead"]), (5.0, 6.0))
+
     async def test_slow_model_in_a_role_suggests_the_preset_that_avoids_it(self) -> None:
         self.assertEqual(control.SLOW_MS, 8000)
         await self.start_relay()
@@ -324,8 +333,12 @@ class TestWarnings(ControlCase):
             mock.patch.object(drift, "look", side_effect=RuntimeError("secret text")),
             self.assertLogs("llmswitch.control") as logs,
         ):
-            self.assertEqual((await self.status())["routes"], [])
-        self.assertNotIn("secret text", "\n".join(logs.output))
+            status = await self.status()
+        self.assertEqual(status["routes"], [])
+        (warning,) = status["warnings"]  # an empty page would look healthy
+        self.assertIn("도구 설정", warning)
+        self.assertIn("llm check", warning)
+        self.assertNotIn("secret text", warning + "\n".join(logs.output))
 
 
 class TestMeasure(ControlCase):
@@ -346,6 +359,15 @@ class TestMeasure(ControlCase):
         for call in self.upstream.calls:
             self.assertEqual(call.headers["authorization"], "Bearer " + KEY)
             self.assertLessEqual(call.body["max_tokens"], 64)
+
+    async def test_a_measurement_counts_more_than_what_was_slow_hours_ago(self) -> None:
+        await self.start_relay()
+        for _ in range(10):
+            self.relay.health.record("inkling", True, 60000, time.monotonic() - 3601)
+        status = await self.write("measure")
+        inkling = next(model for model in status["models"] if model["name"] == "inkling")
+        self.assertLess(inkling["median_first_ms"], 30000)
+        self.assertFalse(inkling["slow"])
 
     async def test_names_the_model_that_did_not_answer(self) -> None:
         async def answer(call: Call) -> None:

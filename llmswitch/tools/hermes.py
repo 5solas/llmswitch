@@ -118,8 +118,11 @@ def write_settings(change: Change, run: RunCommand) -> None:
 
 def routes(cfg: Config, home: Path) -> list[tuple[str, bool]]:
     """Every address, provider and model name in config.yaml, and whether it leads to the relay."""
-    config = recorded_path("hermes", "config.yaml") or _default_folder(home) / "config.yaml"
-    raw = files.read(config)
+    try:
+        recorded = recorded_path("hermes", "config.yaml")
+    except InstallError:  # the record of the install cannot be read; Hermes is usually in its default folder
+        recorded = None
+    raw = files.read(recorded or _default_folder(home) / "config.yaml")
     if raw is None:
         return []
     sections: dict[tuple[str, ...], dict[str, str]] = {}

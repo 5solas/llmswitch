@@ -106,6 +106,8 @@ WRONG: dict[str, list[str]] = {
         "Do not just modify the login code.",
         "Never stop modifying the login code.",
         "Never modify the logout page.",
+        "Under no circumstances should the login code not be modified.",
+        "Under no circumstances should anything other than the login code be modified.",
     ],
     "이 함수의 이름은 바꾸지 말고 그대로 두세요.": [
         "Do not leave the name of this function as it is; change it.",
@@ -119,6 +121,11 @@ WRONG: dict[str, list[str]] = {
         "Do not commit unless the tests fail.",
         "If the tests pass, do not commit.",
         "Do not commit the tests.",
+        "Do not commit if the tests do not fail.",
+        "Do not commit if the test does not fail.",
+        "If the tests never fail, do not commit.",
+        "Do not commit if no tests fail.",
+        "Do not commit if none of the tests fail.",
     ],
     "설정 파일은 지우지 말고 백업만 하세요.": [
         "Do not back up the configuration file, just delete it.",
@@ -132,18 +139,22 @@ WRONG: dict[str, list[str]] = {
         "Modify everything except this file.",
         "Modify this file only if needed.",
         "Only read this file.",
+        "Modify any file other than this one.",
+        "Do not modify any file other than the tests.",
     ],
     "src 폴더 안에서만 검색하세요.": [
         "Search only outside the src folder.",
         "Do not search only inside the src folder.",
         "Only search the folders other than src.",
         "Search everywhere, not only in the src folder.",
+        "Do not restrict the search to the src folder.",
     ],
     "다른 파일은 건드리지 말고 이 파일만 수정하세요.": [
         "Do not touch this file; modify only the other files.",
         "Modify only the other files and do not touch this file.",
         "Do not modify only this file, modify the other files too.",
         "Do not touch the other files or this file.",
+        "Modify any file other than this one.",
     ],
     "테스트 파일을 제외하고 모두 정리하세요.": [
         "Clean up nothing except the test files.",
@@ -151,6 +162,8 @@ WRONG: dict[str, list[str]] = {
         "Clean up everything without excluding the test files.",
         "Do not clean up everything except the test files.",
         "Exclude everything except the test files.",
+        "Clean up nothing but the test files.",
+        "Clean up everything, but also the test files.",
     ],
     "오류가 있는 줄만 보여 주고 설명은 하지 마세요.": [
         "Do not show the lines with errors, only explain them.",
@@ -322,6 +335,8 @@ class TestQuality(unittest.TestCase):
                 "Never modify the sign-in code.",
                 "Leave the login code as-is.",
                 "Make no changes to the login code.",
+                "Under no circumstances should the login code be modified.",
+                "Under no circumstances is the login code to be changed.",
             ),
             (
                 "이 함수의 이름은 바꾸지 말고 그대로 두세요.",
@@ -344,6 +359,8 @@ class TestQuality(unittest.TestCase):
                 "Do not commit without passing tests.",
                 "If the test does not pass, do not make a commit.",
                 "Commit only when all the tests are passing.",
+                "Do not commit if any of the tests fail.",
+                "Do not commit while the tests are still failing.",
             ),
             (
                 "설정 파일은 지우지 말고 백업만 하세요.",
@@ -360,6 +377,8 @@ class TestQuality(unittest.TestCase):
                 "Modify just this one file.",
                 "Change only this particular file.",
                 "Only this file should be modified.",
+                "Do not modify any file other than this one.",
+                "Do not change any files except this file.",
             ),
             (
                 "src 폴더 안에서만 검색하세요.",
@@ -368,6 +387,7 @@ class TestQuality(unittest.TestCase):
                 "Limit your search to the src directory only.",
                 "Search exclusively inside src.",
                 "Only search in src.",
+                "Restrict the search to the src folder.",
             ),
             (
                 "다른 파일은 건드리지 말고 이 파일만 수정하세요.",
@@ -379,6 +399,7 @@ class TestQuality(unittest.TestCase):
                 "Do not modify other files, only this file.",
                 "Leave the rest of the files as they are and change only this file.",
                 "Leave other files as-is and modify only this file.",
+                "Do not modify any file other than this one.",
             ),
             (
                 "테스트 파일을 제외하고 모두 정리하세요.",
@@ -389,6 +410,7 @@ class TestQuality(unittest.TestCase):
                 "Clean up all the files without the test files.",
                 "Tidy up all files except test files.",
                 "Clean up everything, but keep the test files as-is.",
+                "Clean up everything but the test files.",
             ),
             (
                 "오류가 있는 줄만 보여 주고 설명은 하지 마세요.",

@@ -12,11 +12,11 @@ from unittest.mock import patch
 
 import httpx
 
-from llmswitch import probe
+from llmswitch import probe, relay
 from llmswitch.check import compare_models, format_findings
 from llmswitch.config import Provider, load_config
 from llmswitch.contracts import Finding
-from llmswitch.network import shared_client
+from llmswitch.network import UnusableSetting, shared_client
 from tests.fakes.fake_provider import CERTIFICATE
 from tests.fakes.fake_proxy import FakeProxy
 from tests.test_check import CONFIG, FAIL, KEY, KEY_ENV, OK, CheckCase, healthy, number
@@ -263,6 +263,21 @@ class TestCertificates(NetworkCase):
 
 
 class TestClient(unittest.IsolatedAsyncioTestCase):
+    async def test_the_relay_starts_with_a_proxy_it_cannot_use(self) -> None:
+        for name in ("ALL_PROXY", "HTTP_PROXY"):
+            settings = dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"), "")
+            settings[name] = "socks5://user:proxy-password@127.0.0.1:9"
+            with self.subTest(name=name), healthy() as provider, patch.dict(os.environ, settings):
+                async with relay.new_client() as client:
+                    self.assertEqual(client.timeout.read, relay.SILENCE_S)
+                    headers = {"Authorization": "Bearer %s" % KEY}
+                    answer = await client.get(provider.base_url + "/models", headers=headers)
+                    self.assertEqual(answer.status_code, 200)
+                    with self.assertRaises(UnusableSetting) as caught:
+                        await client.get(ADDRESS + "/models")
+                self.assertIn(name, str(caught.exception))
+                self.assertNotIn("proxy-password", str(caught.exception))
+
     async def test_the_shared_client_outlives_a_proxy_it_cannot_use(self) -> None:
         """Only the servers behind that proxy are out of reach. The options are like those of the relay's own client."""
         options: dict[str, Any] = {
