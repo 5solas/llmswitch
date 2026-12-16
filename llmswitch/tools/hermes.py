@@ -1,0 +1,228 @@
+"""Hermes: model, subagents and auxiliary tasks through the relay, plus the skill for worker CLIs.
+
+The keys were checked with Hermes 0.19.0, see docs/verified/hermes.md.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from llmswitch.config import HOME_ENV, ROLES, Config, advertised_context
+from llmswitch.contracts import HermesSetting, RunCommand
+from llmswitch.errors import InstallError
+from llmswitch.install import files, hermesset, proc
+from llmswitch.install.apply import KIND_FILE, KIND_HERMES, Change
+from llmswitch.install.originals import recorded_path
+from llmswitch.tools import relay_url
+from llmswitch.tools.yamlscan import scalars
+
+COMMAND = "hermes"  # proc.run starts the first one on PATH
+SKILL = Path("skills") / "delegate-cli" / "SKILL.md"  # below the folder that holds config.yaml
+ASSETS = Path(__file__).resolve().parent.parent / "assets" / "hermes"
+
+AUXILIARY = {
+    "vision": "build",
+    "compression": "quick",
+    "approval": "quick",
+    "review": "review",
+    "mcp": "quick",
+    "title_generation": "quick",
+    "memory_query_rewrite": "quick",
+    "group_router": "quick",
+}
+CHILDREN = 12
+# model.key_env would name a key the relay does not need; this Hermes no longer uses the two tasks.
+UNSET = ["model.key_env", "auxiliary.web_extract", "auxiliary.session_search"]
+VISION_MARGIN_S = 20  # Hermes must wait longer than the relay tries, or it sends the image twice
+
+NEW_SESSION = "이미 열려 있는 Hermes 대화는 예전 모델을 계속 씁니다. 설치한 뒤 새 대화를 시작하세요."
+NOT_FOUND = "Hermes를 실행할 수 없어 Hermes 설정은 건너뜁니다. Hermes를 설치한 뒤 llm install을 다시 실행하세요."
+
+# Parts of config.yaml that choose a model. Others, such as tts, also have a "provider" of their own.
+MODEL_SECTIONS = (
+    "model",
+    "delegation",
+    "auxiliary",
+    "fallback_model",
+    "fallback_providers",
+    "providers",
+    "custom_providers",
+    "moa",
+    "cron",
+)
+_ADDRESS_KEYS = ("base_url", "api_base", "api", "url")
+_PROVIDER_KEYS = ("provider", "model_provider")
+_ROUTE_KEYS = (*_ADDRESS_KEYS, *_PROVIDER_KEYS, "default", "model")
+_NOT_A_MODEL = ("cron", "provider")  # names the scheduler
+_URL_RE = re.compile(r"https?://[^\s,'\"\]}]+")
+
+
+def build(cfg: Config, home: Path, run: RunCommand = proc.run) -> list[Change]:
+    """The `hermes config` calls and the skill, or a note when Hermes is not installed."""
+    config = _config_path(home, run)
+    if config is None:
+        missing = _default_folder(home) / "config.yaml"
+        return [Change(tool="hermes", path=missing, kind=KIND_HERMES, keys=[], notes=[NOT_FOUND])]
+    settings = _settings(cfg)
+    return [
+        Change(
+            tool="hermes",
+            path=config,
+            kind=KIND_HERMES,
+            keys=[setting.key for setting in settings] + UNSET,
+            settings=settings,
+            unset=list(UNSET),
+            notes=[NEW_SESSION],
+        ),
+        Change(
+            tool="hermes",
+            path=config.parent / SKILL,
+            kind=KIND_FILE,
+            keys=["delegate-cli"],
+            content=(ASSETS / "delegate-cli" / "SKILL.md").read_bytes(),
+        ),
+    ]
+
+
+def write_settings(change: Change, run: RunCommand) -> None:
+    """Run the calls in order, then read the values back. Raises naming the keys that did not take.
+
+    Nothing Hermes prints is repeated: for a damaged file it quotes lines, which may hold keys.
+    """
+    env = _env(change.path.parent)
+    for setting in change.settings:
+        result = hermesset.apply_settings([setting], run, hermes_cmd=COMMAND, env=env)[0]
+        if not result.ok:
+            raise _refused(setting.key, result)
+    for key in change.unset:
+        result = hermesset.unset_keys([key], run, hermes_cmd=COMMAND, env=env)[0]
+        if not result.ok and "not set" not in result.message:
+            raise _refused(key, result)
+    wrong = _not_taken(change.settings, run, env)
+    if wrong:
+        raise InstallError("Hermes에 저장했지만 값이 반영되지 않은 설정이 있습니다: %s" % ", ".join(wrong))
+
+
+def routes(cfg: Config, home: Path) -> list[tuple[str, bool]]:
+    """Every address, provider and model name in config.yaml, and whether it leads to the relay."""
+    config = recorded_path("hermes", "config.yaml") or _default_folder(home) / "config.yaml"
+    raw = files.read(config)
+    if raw is None:
+        return []
+    sections: dict[tuple[str, ...], dict[str, str]] = {}
+    for path, value in scalars(raw.decode("utf-8-sig", errors="replace")):
+        if path[0] in MODEL_SECTIONS and path != _NOT_A_MODEL and value not in ("", "null", "~", "{}", "[]"):
+            sections.setdefault(path[:-1], {})[path[-1]] = value
+    main = sections.get(("model",), {})
+    main_ok = _is_relay(main) and main.get("provider", "custom") == "custom"
+    found = [] if main else [("model.base_url", False)]
+    for parent, values in sections.items():
+        for name, value in values.items():
+            item = ".".join((*parent, name))
+            if value[0] in "[{":  # written on one line
+                if any(key in value for key in _ROUTE_KEYS):
+                    addresses = _URL_RE.findall(value)
+                    found.append((item, bool(addresses) and all(_same_address(url) for url in addresses)))
+            elif not parent:  # `fallback_model: name`, without any address
+                found.append((item, False))
+            elif name in _ROUTE_KEYS:
+                found.append((item, main_ok if parent == ("model",) else _leads_to_relay(values, main_ok)))
+    return found
+
+
+def _settings(cfg: Config) -> list[HermesSetting]:
+    """In the order that matters: a new provider can drop the address set before it."""
+    url, context = relay_url("hermes"), advertised_context(cfg)
+    pairs: list[tuple[str, Any]] = [
+        ("model.provider", "custom"),
+        ("model.base_url", url),
+        ("model.default", "lead"),
+        ("model.context_length", context),
+        ("delegation.provider", "custom"),
+        ("delegation.base_url", url),
+        ("delegation.model", "build"),
+        ("delegation.max_concurrent_children", CHILDREN),
+    ]
+    for task, role in AUXILIARY.items():
+        prefix = "auxiliary.%s." % task
+        pairs += [(prefix + "provider", "custom"), (prefix + "base_url", url), (prefix + "model", role)]
+    pairs.append(("auxiliary.vision.timeout", int(cfg.total_wait_s) + VISION_MARGIN_S))
+    # model.context_length covers only the main model.
+    pairs += [("model_overrides.custom.%s.context_window" % role, context) for role in ROLES]
+    return [HermesSetting(key, value) for key, value in pairs]
+
+
+def _default_folder(home: Path) -> Path:
+    """Where Hermes keeps its settings unless it is told otherwise; never outside a replaced home."""
+    env = {} if os.environ.get(HOME_ENV) else os.environ
+    if env.get("HERMES_HOME", "").strip():
+        return Path(os.path.expandvars(env["HERMES_HOME"])).expanduser()
+    if os.name != "nt":
+        return home / ".hermes"
+    return Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local") / "hermes"
+
+
+def _env(folder: Path) -> dict[str, str] | None:
+    """With a replaced home, keeps every call inside it. Otherwise Hermes finds its folder itself."""
+    return {"HERMES_HOME": str(folder)} if os.environ.get(HOME_ENV) else None
+
+
+def _config_path(home: Path, run: RunCommand) -> Path | None:
+    """The file `hermes config path` reports, or None when there is no Hermes to ask."""
+    result = run([COMMAND, "config", "path"], timeout=60, env=_env(_default_folder(home)))
+    if result.error:
+        return None
+    lines = result.stdout.split("\n") if result.ok else []
+    answer = next((line.strip() for line in reversed(lines) if line.strip()), "")
+    if not answer or not Path(answer).is_absolute():
+        raise InstallError(
+            "Hermes의 설정 파일 위치를 알아내지 못했습니다. 아무것도 바꾸지 않았습니다. "
+            "다음 명령이 파일 위치를 보여 주는지 확인하세요.\n  hermes config path"
+        )
+    return Path(answer)
+
+
+def _refused(key: str, result: hermesset.SetResult) -> InstallError:
+    reason = "거절했습니다" if result.answered else "응답하지 않았습니다"
+    return InstallError(
+        "Hermes가 %s 설정을 바꾸는 명령을 %s. 원인을 보려면 hermes config check를 실행하세요." % (key, reason)
+    )
+
+
+def _not_taken(settings: list[HermesSetting], run: RunCommand, env: dict[str, str] | None) -> list[str]:
+    """The keys whose value, as Hermes itself reads it, is not the one we set."""
+    sections: dict[str, Any] = {}
+    for name in dict.fromkeys(setting.key.split(".")[0] for setting in settings):
+        result = run([COMMAND, "config", "get", name, "--json"], timeout=30, env=env)
+        try:
+            sections[name] = json.loads(result.stdout.strip().split("\n")[-1]) if result.ok else None
+        except ValueError:
+            sections[name] = None
+    wrong = []
+    for setting in settings:
+        node: Any = sections
+        for part in setting.key.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        if hermesset.format_value(node) != hermesset.format_value(setting.value):
+            wrong.append(setting.key)
+    return wrong
+
+
+def _leads_to_relay(values: dict[str, str], main_ok: bool) -> bool:
+    """Whether a block with these values reaches the relay; without its own route it follows the main model."""
+    if any(values.get(key) for key in _ADDRESS_KEYS):
+        return _is_relay(values)
+    return main_ok and all(values.get(key, "auto") in ("auto", "main") for key in _PROVIDER_KEYS)
+
+
+def _is_relay(values: dict[str, str]) -> bool:
+    addresses = [values[key] for key in _ADDRESS_KEYS if key in values]
+    return bool(addresses) and all(_same_address(address) for address in addresses)
+
+
+def _same_address(address: str) -> bool:
+    return address.rstrip("/") == relay_url("hermes")
