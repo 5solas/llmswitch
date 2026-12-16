@@ -61,6 +61,148 @@ DRIVER = """
 </script>
 """
 
+
+# Keys of a closed select change its value at every press in Edge and Chrome; a choice with the mouse comes once.
+KEYS_DRIVER = """
+<script>
+(async () => {
+  const seen = {};
+  const until = async (check, what) => {
+    for (const end = performance.now() + 10000; !check(); await new Promise((done) => setTimeout(done, 20))) {
+      if (performance.now() > end) throw new Error("no " + what);
+    }
+  };
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+  const lead = () => document.getElementById("role-lead");
+  const done = () => document.getElementById("done").textContent;
+  const press = (key) => lead().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  // What the browser does with an arrow key on a closed select: the value moves and `change` fires at once.
+  const arrow = (model) => { press("ArrowDown"); lead().value = model; lead().dispatchEvent(new Event("change", { bubbles: true })); };
+  try {
+    await until(lead, "page");
+    lead().focus();
+    arrow("inkling"); arrow("minimax");
+    await pause(400);  // the page polls every 50 ms and must neither send nor undo the choice
+    seen.passing = [lead().value, done() === ""];
+    press("Enter");
+    await until(() => done().includes("minimax"), "answer to Enter");
+    seen.enter = [lead().value];
+    arrow("inkling");
+    await pause(200);
+    lead().blur();
+    await until(() => done().includes("inkling"), "answer to blur");
+    seen.blur = [lead().value];
+    lead().focus();
+    lead().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    lead().value = "nemotron";
+    lead().dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => done().includes("nemotron"), "answer to the mouse");
+    seen.mouse = [lead().value];
+  } catch (error) { seen.error = String(error); }
+  fetch("/result", { method: "POST", body: JSON.stringify(seen) });
+})();
+</script>
+"""
+
+# An arrow key on the closed list first, then the list is opened by a key and something is chosen in it, or not.
+OPEN_KEYS_DRIVER = """
+<script>
+(async () => {
+  const seen = {};
+  const until = async (check, what) => {
+    for (const end = performance.now() + 10000; !check(); await new Promise((done) => setTimeout(done, 20))) {
+      if (performance.now() > end) throw new Error("no " + what);
+    }
+  };
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+  const lead = () => document.getElementById("role-lead");
+  const done = () => document.getElementById("done").textContent;
+  const list = (open) => { lead().matches = (selector) => selector === ":open" && open; };
+  const press = (key, more) => lead().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...more }));
+  const pick = (model) => { lead().value = model; lead().dispatchEvent(new Event("change", { bubbles: true })); };
+  const openers = {
+    Space: () => press(" "),
+    F4: () => press("F4"),
+    "Alt+Down": () => press("ArrowDown", { altKey: true }),
+    "Alt+Up": () => press("ArrowUp", { altKey: true }),
+  };
+  const ways = Object.entries(openers);
+  const mouse = () => lead().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  let step = "page";
+  try {
+    await until(lead, "page");
+    lead().focus();
+    for (const [index, [name, open]] of ways.entries()) {
+      step = name + ", then a choice";
+      const model = index % 2 ? "nemotron" : "minimax";
+      press("ArrowDown"); pick("inkling");
+      open(); list(true);
+      await pause(200);
+      if (done().includes("inkling")) throw new Error("sent while the list was open");
+      pick(model); list(false);
+      await until(() => done().includes(model), "answer");
+    }
+    for (const [index, [name, open]] of [...ways, ["mouse", mouse]].entries()) {
+      step = name + ", then no choice";
+      const model = index % 2 ? "nemotron" : "inkling";
+      press("ArrowDown"); pick(model);
+      open(); list(true);
+      await pause(200);
+      if (done().includes(model)) throw new Error("sent while the list was open");
+      list(false);
+      await until(() => done().includes(model), "answer");
+    }
+    seen.focus = document.activeElement === lead();
+  } catch (error) { seen.error = `${step}: ${error}`; }
+  fetch("/result", { method: "POST", body: JSON.stringify(seen) });
+})();
+</script>
+"""
+
+RECENT = {
+    "ts": 1.0,
+    "id": "a",
+    "tool": "omo",
+    "requested": "build",
+    "role": "build",
+    "model": "nemotron",
+    "upstream_model": "",
+    "fallback_from": None,
+    "status": 200,
+    "error": "",
+    "wait_ms": 0,
+    "first_ms": 10,
+    "total_ms": 20,
+    "out_tokens": 1,
+    "input": "translated",
+    "answer": "",
+    "hangul_left": False,
+    "skipped": 0,
+    "history_uncached": 0,
+}
+
+# The page is read, not driven: the result is the text of what it shows.
+READ_DRIVER = """
+<script>
+(async () => {
+  const seen = {};
+  const until = async (check, what) => {
+    for (const end = performance.now() + 10000; !check(); await new Promise((done) => setTimeout(done, 20))) {
+      if (performance.now() > end) throw new Error("no " + what);
+    }
+  };
+  try {
+    await until(() => document.querySelectorAll("#recent tr").length === 4, "rows");
+    seen.rows = [...document.querySelectorAll("#recent tr")].map((row) => row.textContent);
+    await until(() => document.querySelector(".switch input:disabled"), "disabled switch");
+    const input = document.querySelector(".switch input:disabled");
+    seen.switch = input.closest("td, tr").textContent + "|" + (input.getAttribute("aria-description") || "");
+  } catch (error) { seen.error = String(error); }
+  fetch("/result", { method: "POST", body: JSON.stringify(seen) });
+})();
+</script>
+"""
+
 STATUS: dict[str, Any] = {
     "version": "0.1.0",
     "pid": 1,
@@ -113,12 +255,13 @@ class PageServer(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self) -> None:
+    def __init__(self, driver: str, status: dict[str, Any]) -> None:
         super().__init__(("127.0.0.1", 0), PageHandler)
-        self.status = copy.deepcopy(STATUS)
+        self.status = copy.deepcopy(status)
         self.result: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.writes: list[str] = []  # the models of the role changes the page sent
         page = PAGE.read_text(encoding="utf-8")
-        self.page = page.replace("const POLL_MS = 2000;", "const POLL_MS = 50;").replace("</body>", DRIVER + "</body>")
+        self.page = page.replace("const POLL_MS = 2000;", "const POLL_MS = 50;").replace("</body>", driver + "</body>")
 
 
 class PageHandler(BaseHTTPRequestHandler):
@@ -138,6 +281,8 @@ class PageHandler(BaseHTTPRequestHandler):
             self.page_server.result.put(body)
         else:
             self.page_server.status["roles"] = {"lead": body["model"]}
+            if self.path == "/api/roles":
+                self.page_server.writes.append(body["model"])
             if self.path == "/outside":
                 self.page_server.status["roles_last_hour"] = {"lead": body["count"]}
         self.answer(json.dumps(self.page_server.status), "application/json")
@@ -159,8 +304,11 @@ BROWSER = find_browser()
 
 @unittest.skipUnless(BROWSER, "needs Edge or Chrome")
 class RoleCardTest(unittest.TestCase):
-    def run_page(self) -> dict[str, Any]:
-        server = PageServer()
+    server: PageServer
+
+    def run_page(self, driver: str = DRIVER, status: dict[str, Any] = STATUS) -> dict[str, Any]:
+        server = PageServer(driver, status)
+        self.server = server
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
@@ -201,6 +349,49 @@ class RoleCardTest(unittest.TestCase):
                 "list closed without a choice": ["minimax", True],
             },
         )
+
+    def test_keys_apply_on_enter_or_blur_and_the_mouse_at_once(self) -> None:
+        result = self.run_page(KEYS_DRIVER)
+        self.assertEqual(
+            result,
+            {
+                "passing": ["minimax", True],
+                "enter": ["minimax"],
+                "blur": ["inkling"],
+                "mouse": ["nemotron"],
+            },
+        )
+        self.assertEqual(self.server.writes, ["minimax", "inkling", "nemotron"])
+
+    def test_a_list_opened_after_an_arrow_key_applies_when_it_closes(self) -> None:
+        self.assertEqual(self.run_page(OPEN_KEYS_DRIVER), {"focus": True})
+        chosen = ["minimax", "nemotron"] * 2
+        kept = ["inkling", "nemotron"] * 2 + ["inkling"]
+        self.assertEqual(self.server.writes, chosen + kept)
+
+    def test_recent_list_explains_skipped_history_and_answer(self) -> None:
+        status = copy.deepcopy(STATUS)
+        status["models"][0]["can_translate"] = False
+        status["recent"] = [
+            {**RECENT, "skipped": 2, "history_uncached": 3, "answer": "corrected"},
+            {**RECENT, "answer": "korean"},
+            {**RECENT, "answer": "failed"},
+            {**RECENT, "answer": "not-checked"},
+        ]
+        result = self.run_page(READ_DRIVER, status)
+        self.assertNotIn("error", result)
+        first, korean, failed, unchecked = result["rows"]
+        self.assertIn("2곳", first)
+        self.assertIn("3", first)
+        self.assertIn("고쳐", first)
+        self.assertIn("한국어로 답함", korean)
+        self.assertNotIn("곳", korean)
+        self.assertIn("고치지 못함", failed)
+        self.assertIn("확인하지 않음", unchecked)
+        for row in result["rows"]:
+            for raw in ("corrected", "korean", "failed", "not-checked", "history", "skipped"):
+                self.assertNotIn(raw, row)
+        self.assertIn("번역을 맡", result["switch"])
 
 
 if __name__ == "__main__":

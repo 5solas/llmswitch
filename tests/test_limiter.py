@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import unittest
+from unittest import mock
 
 from llmswitch.limiter import Limiter, LimitTimeout, Ticket
 
@@ -172,6 +173,62 @@ class TestLimiter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.counts(limiter, "nemotron"), (1, 0))
         held.release()
         await self.take(limiter, "nemotron", "build")
+
+    async def test_deadline_in_the_same_turn_as_the_hand_over_keeps_the_slot(self) -> None:
+        limiter = Limiter({"nemotron": 1}, 0)
+        (held,) = await self.take(limiter, "nemotron", "build")
+        real_wait = asyncio.wait
+
+        async def late_wait(futures, timeout):  # type: ignore[no-untyped-def]
+            held.release()  # the slot is handed over just as the time is up
+            return await real_wait(futures, timeout=0)
+
+        with mock.patch("llmswitch.limiter.asyncio.wait", late_wait):
+            ticket = await limiter.acquire("nemotron", "build", time.monotonic() + 0.01)
+        self.assertEqual(self.counts(limiter, "nemotron"), (1, 0))
+        ticket.release()
+        self.assertEqual(self.counts(limiter, "nemotron"), (0, 0))
+
+    async def test_a_waiting_worker_is_not_starved_by_leads(self) -> None:
+        limiter = Limiter({"nemotron": 1}, 0)
+        (held,) = await self.take(limiter, "nemotron", "lead")
+        order: list[str] = []
+        tickets: list[Ticket] = []
+
+        async def work(name: str, role: str) -> None:
+            tickets.append(await limiter.acquire("nemotron", role, time.monotonic() + 30))
+            order.append(name)
+
+        tasks = [asyncio.create_task(work("worker", "build"))]
+        await settle()
+        for number in range(20):
+            tasks.append(asyncio.create_task(work("lead%d" % number, "lead")))
+            await settle()
+        held.release()
+        for _ in range(12):
+            await settle()
+            tickets.pop().release()
+        await settle()
+        self.assertEqual(order[:8], ["lead%d" % number for number in range(8)])
+        self.assertEqual(order[8], "worker")
+        self.assertEqual(order[9], "lead8")
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def test_promoted_worker_does_not_block_lead_extra_slots(self) -> None:
+        limiter = Limiter({"nemotron": 2}, 1)
+        await self.take(limiter, "nemotron", "build", 2)
+        worker = self.queue(limiter, "nemotron", "build")
+        await settle()
+        for _ in range(10):  # more than enough passes to promote the worker
+            (lead,) = await self.take(limiter, "nemotron", "lead")
+            lead.release()
+        await settle()
+        self.assertFalse(worker.done())
+        (lead,) = await self.take(limiter, "nemotron", "lead")  # still immediate
+        self.assertEqual(self.counts(limiter, "nemotron"), (3, 1))
+        lead.release()
 
     async def test_release_twice_frees_one_slot(self) -> None:
         limiter = Limiter({"nemotron": 2}, 0)

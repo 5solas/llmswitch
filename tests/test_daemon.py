@@ -155,6 +155,26 @@ class StartTest(DaemonCase):
         log = (data_dir() / "logs" / "relay.log").read_text(encoding="utf-8")
         self.assertIn("가짜 중계기 준비", log)
 
+    def test_a_big_log_is_rotated_keeping_one_old_file(self) -> None:
+        log = data_dir() / "logs" / "relay.log"
+        log.parent.mkdir(parents=True)
+        old = log.with_name("relay.log.1")
+        old.write_text("older", encoding="utf-8")
+        log.write_bytes(b"x" * (5 * 1024 * 1024 + 1))
+        self.start()
+        self.assertEqual(old.stat().st_size, 5 * 1024 * 1024 + 1)
+        self.assertEqual(list(log.parent.glob("relay.log*")).__len__(), 2)
+        self.assertLess(log.stat().st_size, 5 * 1024 * 1024)
+        self.assertIn("가짜 중계기 준비", log.read_text(encoding="utf-8"))
+
+    def test_a_small_log_is_kept(self) -> None:
+        log = data_dir() / "logs" / "relay.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("earlier line\n", encoding="utf-8")
+        self.start()
+        self.assertIn("earlier line", log.read_text(encoding="utf-8"))
+        self.assertFalse(log.with_name("relay.log.1").exists())
+
     def test_second_start_does_not_launch_again(self) -> None:
         first = self.start()
         second = self.start()
@@ -407,6 +427,13 @@ class MainTest(DaemonCase):
             self.assertEqual(daemon.main([str(self.config)]), 1)
         log = (data_dir() / "logs" / "relay.log").read_text(encoding="utf-8")
         self.assertIn("포트가 막혔습니다", log)
+
+    def test_unexpected_failure_is_written_to_the_log(self) -> None:
+        with mock.patch.object(daemon, "start", side_effect=RuntimeError("뜻밖의 오류 abc")):
+            self.assertEqual(daemon.main([str(self.config)]), 1)
+        log = (data_dir() / "logs" / "relay.log").read_text(encoding="utf-8")
+        self.assertIn("RuntimeError", log)
+        self.assertIn("뜻밖의 오류 abc", log)
 
     def test_starts_the_given_config(self) -> None:
         with mock.patch.object(daemon, "start") as start:

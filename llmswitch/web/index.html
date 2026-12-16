@@ -293,6 +293,12 @@ const INPUT = {
   "not-applicable": "대상 아님", "failed": "실패 → 원문 전달", "hangul-left": "한국어 남음",
 };
 const INPUT_BAD = new Set(["failed", "hangul-left"]);
+const ANSWER = {
+  "korean": "한국어로 답함", "corrected": "한국어가 아니어서 고쳐서 보냄", "failed": "한국어로 고치지 못함",
+  "not-checked": "한국어인지 확인하지 않음",
+};
+const ANSWER_BAD = new Set(["failed"]);
+const NAVIGATION_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
 const $ = (id) => document.getElementById(id);
 
@@ -503,17 +509,51 @@ function roleCard(role) {
   const [name, what] = ROLES[role] || [role, ""];
   const select = h("select", { id: `role-${role}`, "aria-describedby": `what-${role}` });
   const foot = h("div", { class: "foot hint num" });
+  // A closed list changes its value, and fires `change`, at every arrow key in Edge and Chrome. Those choices wait
+  // for Enter or for the list to lose the focus. A choice with the mouse, or in an open list, comes once and counts.
+  let typing = false, draft = false, watch = 0;
+  // Escape, or the same model chosen again, closes an open list without a `change`. A choice that still waits from
+  // the arrow keys is then applied, so the list is watched until it closes.
+  const opening = () => {
+    typing = false;
+    clearInterval(watch);
+    let opened = false;
+    watch = setInterval(() => {
+      if (!draft || typing) clearInterval(watch);
+      else if (select.matches(LIST_OPEN)) opened = true;
+      else if (opened) { clearInterval(watch); apply(); }
+    }, 50);
+  };
+  const apply = () => {
+    typing = false;
+    if (!draft) return;
+    draft = false;
+    if (select.value === latest.roles[role]) return;
+    send();
+  };
+  const send = () => change(select, sync, "/api/roles", { role, model: select.value },
+    `${name}(${role}) 역할을 ${select.value} 모델로 바꿨습니다. 다음 요청부터 적용됩니다.`);
   const sync = () => {
     // Not the focus, which stays after a choice. Keys pressed in an open list never reach the page in Edge and Chrome.
-    if (select.pending || select.matches(LIST_OPEN)) return;
+    if (select.pending || draft || select.matches(LIST_OPEN)) return;
     const names = latest.models.map((model) => model.name), current = latest.roles[role];
     if (!names.includes(current)) names.push(current);
     const shown = [...select.options].map((option) => option.value);
     if (names.join("\n") !== shown.join("\n")) select.replaceChildren(...names.map((n) => h("option", { value: n }, n)));
     if (select.value !== current) select.value = current;
   };
-  select.addEventListener("change", () => change(select, sync, "/api/roles", { role, model: select.value },
-    `${name}(${role}) 역할을 ${select.value} 모델로 바꿨습니다. 다음 요청부터 적용됩니다.`));
+  select.addEventListener("pointerdown", opening);
+  select.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") return apply();
+    if (event.key === " " || event.key === "F4" || (event.altKey && /^Arrow(Up|Down)$/.test(event.key))) return opening();
+    const moves = NAVIGATION_KEYS.has(event.key) || event.key.length === 1;
+    if (moves && !event.altKey && !event.ctrlKey && !event.metaKey) typing = true;
+  });
+  select.addEventListener("blur", apply);
+  select.addEventListener("change", () => {
+    if (typing) draft = true;
+    else { draft = false; send(); }
+  });
   const el = h("div", { class: "role box" },
     h("h3", null, h("label", { for: select.id }, name, " ", h("code", null, role))),
     select, h("p", { class: "hint", id: `what-${role}` }, what), foot);
@@ -614,7 +654,9 @@ function modelRow(name) {
     if (!model || toggle.pending) return;
     toggle.checked = model.translate && model.can_translate;
     toggle.disabled = !model.can_translate;
-    setText(word, !model.can_translate ? "켤 수 없음" : model.translate ? "켜짐" : "꺼짐");
+    setText(word, !model.can_translate ? "켤 수 없음 (번역을 맡은 모델)" : model.translate ? "켜짐" : "꺼짐");
+    if (model.can_translate) toggle.removeAttribute("aria-description");
+    else toggle.setAttribute("aria-description", "이 모델이 번역을 맡고 있어서, 이 모델로 보내는 글은 영어로 바꾸지 않습니다.");
   };
   toggle.addEventListener("change", () => change(toggle, syncToggle, "/api/translation", { model: name, on: toggle.checked },
     `${name} 모델로 보낼 때 영어로 바꾸기를 ${toggle.checked ? "켰습니다" : "껐습니다"}.`));
@@ -677,7 +719,12 @@ function recentRow(r) {
     cell("첫 응답 / 전체", "num", `${duration(r.first_ms)} / ${duration(r.total_ms)}`),
     cell("변환 결과", "wide", h("div", { class: "name" },
       INPUT_BAD.has(r.input) ? h("span", { class: "badge warn" }, input) : input,
-      alsoLeft ? h("span", { class: "badge warn" }, INPUT["hangul-left"]) : null)));
+      alsoLeft ? h("span", { class: "badge warn" }, INPUT["hangul-left"]) : null),
+      r.skipped > 0 ? h("div", { class: "hint" }, `코드 등이라 영어로 바꾸지 않고 둔 부분 ${r.skipped}곳`) : null,
+      r.history_uncached > 0 ? h("div", { class: "hint" },
+        `이전 대화의 질문 ${r.history_uncached}개는 영어로 바뀌어 있지 않습니다.`) : null,
+      ANSWER[r.answer] ? h("div", { class: "hint" }, "답변: ",
+        ANSWER_BAD.has(r.answer) ? h("span", { class: "badge warn" }, ANSWER[r.answer]) : ANSWER[r.answer]) : null));
 }
 
 function showRecent(recent) {

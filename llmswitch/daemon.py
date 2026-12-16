@@ -24,6 +24,7 @@ CONNECT_TIMEOUT_S = 0.5  # on loopback the system answers at once; Windows needs
 ANSWER_TIMEOUT_S = 3.0
 SIGN_IN_TIMEOUT_S = 120.0  # everything is slow right after signing in
 LOG_TAIL_LINES = 8
+LOG_MAX_BYTES = 5 * 1024 * 1024  # a longer relay.log is moved to relay.log.1 when the relay starts
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ def start(
 
     log = log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
+    _rotate(log)
     log_start = log.stat().st_size if log.exists() else 0
     try:
         process = _launch(list(command or server_command(config_path)), log)
@@ -216,6 +218,15 @@ def _windowless_python() -> str:
     return str(candidate) if candidate.is_file() else sys.executable
 
 
+def _rotate(log: Path) -> None:
+    """Keep the log from growing for ever: one old file besides the current one."""
+    try:
+        if log.stat().st_size > LOG_MAX_BYTES:
+            os.replace(log, log.with_name(log.name + ".1"))
+    except OSError:  # missing, or still held by another program: a long log is better than a failed start
+        pass
+
+
 def _launch(command: list[str], log: Path) -> subprocess.Popen[bytes]:
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
     with log.open("ab") as output:
@@ -273,11 +284,13 @@ def main(argv: Sequence[str]) -> int:
     """Started by the Startup folder file. There is no screen, so a failure goes to the log."""
     try:
         start(Path(argv[0]), timeout=SIGN_IN_TIMEOUT_S)
-    except LlmSwitchError as exc:
-        log = log_path()
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("a", encoding="utf-8") as file:
-            file.write("%s 자동 시작 실패: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), exc))
+    except Exception as exc:  # no screen: whatever went wrong must reach the log
+        reason = str(exc) if isinstance(exc, LlmSwitchError) else "%s: %s" % (type(exc).__name__, exc)
+        with contextlib.suppress(OSError):
+            log = log_path()
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a", encoding="utf-8") as file:
+                file.write("%s 자동 시작 실패: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), reason))
         return 1
     return 0
 

@@ -8,14 +8,20 @@ from __future__ import annotations
 
 import difflib
 import math
+import re
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+
 from llmswitch.errors import ConfigError
 
+# Names of company servers are looser than the DNS rules: "llm_gateway", "회사.한국", and one dot may end the name.
+_HOST_RE = re.compile(r"[A-Za-z0-9_\-\u0080-\U0010ffff]+(\.[A-Za-z0-9_\-\u0080-\U0010ffff]+)*\.?")
+_SINGULAR_PROVIDER_RE = re.compile(r"^[ \t]*\[[ \t]*provider[ \t]*[.\]]", re.MULTILINE)
 _REPEATED = ("Cannot overwrite", "Cannot declare", "Cannot mutate", "Duplicate")  # how tomllib words it
 
 
@@ -37,22 +43,38 @@ def read_toml(path: Path) -> dict[str, Any]:
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        if exc.msg.startswith(_REPEATED):
+        if _SINGULAR_PROVIDER_RE.search(text):
+            advice = "[provider.이름]이 아니라 [providers.이름]으로 적어야 합니다. providers 끝의 s를 붙이세요."
+        elif exc.msg.startswith(_REPEATED):
             advice = "같은 항목이나 [묶음]이 두 번 적혀 있습니다. 하나만 남기세요."
         else:
             advice = "적는 법이 틀렸습니다. 따옴표, 대괄호, = 기호가 빠지지 않았는지 이 줄과 바로 윗줄을 확인하세요."
         raise ConfigError("%s %d번째 줄: %s" % (path.name, exc.lineno, advice)) from None
+    except ValueError, RecursionError:  # a number with thousands of digits, or brackets nested without end
+        raise ConfigError(
+            "%s: 읽을 수 없는 값이 있습니다. 숫자가 너무 길거나 대괄호가 너무 깊게 겹쳐 있지 않은지 확인하세요."
+            % path.name
+        ) from None
 
 
 def _is_address(url: str) -> bool:
     if any(char.isspace() for char in url) or "?" in url or "#" in url:
         return False
+    if "\\" in url or "//" in url.partition("://")[2]:
+        return False
     try:
         parts = urlsplit(url)
-        _ = parts.port  # raises ValueError when it is not a number
-    except ValueError:
+        port = parts.port  # raises ValueError when it is not a number or out of range
+        host = httpx.URL(url).host  # raises for what cannot be called, such as "999.1.1.1" or a symbol in a name
+    except ValueError, httpx.InvalidURL:
         return False
-    return parts.scheme in ("http", "https") and bool(parts.hostname) and "@" not in parts.netloc
+    if parts.scheme not in ("http", "https") or "@" in parts.netloc:
+        return False
+    if parts.netloc.endswith(":") or port == 0:  # "host:" with the number forgotten
+        return False
+    if ":" in host:  # an IPv6 address, checked by httpx
+        return True
+    return _HOST_RE.fullmatch(host) is not None
 
 
 class Table:
