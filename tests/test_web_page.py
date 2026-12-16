@@ -104,6 +104,61 @@ KEYS_DRIVER = """
 </script>
 """
 
+# An arrow key on the closed list first, then the list is opened by a key and something is chosen in it, or not.
+OPEN_KEYS_DRIVER = """
+<script>
+(async () => {
+  const seen = {};
+  const until = async (check, what) => {
+    for (const end = performance.now() + 10000; !check(); await new Promise((done) => setTimeout(done, 20))) {
+      if (performance.now() > end) throw new Error("no " + what);
+    }
+  };
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+  const lead = () => document.getElementById("role-lead");
+  const done = () => document.getElementById("done").textContent;
+  const list = (open) => { lead().matches = (selector) => selector === ":open" && open; };
+  const press = (key, more) => lead().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...more }));
+  const pick = (model) => { lead().value = model; lead().dispatchEvent(new Event("change", { bubbles: true })); };
+  const openers = {
+    Space: () => press(" "),
+    F4: () => press("F4"),
+    "Alt+Down": () => press("ArrowDown", { altKey: true }),
+    "Alt+Up": () => press("ArrowUp", { altKey: true }),
+  };
+  const ways = Object.entries(openers);
+  const mouse = () => lead().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  let step = "page";
+  try {
+    await until(lead, "page");
+    lead().focus();
+    for (const [index, [name, open]] of ways.entries()) {
+      step = name + ", then a choice";
+      const model = index % 2 ? "nemotron" : "minimax";
+      press("ArrowDown"); pick("inkling");
+      open(); list(true);
+      await pause(200);
+      if (done().includes("inkling")) throw new Error("sent while the list was open");
+      pick(model); list(false);
+      await until(() => done().includes(model), "answer");
+    }
+    for (const [index, [name, open]] of [...ways, ["mouse", mouse]].entries()) {
+      step = name + ", then no choice";
+      const model = index % 2 ? "nemotron" : "inkling";
+      press("ArrowDown"); pick(model);
+      open(); list(true);
+      await pause(200);
+      if (done().includes(model)) throw new Error("sent while the list was open");
+      list(false);
+      await until(() => done().includes(model), "answer");
+    }
+    seen.focus = document.activeElement === lead();
+  } catch (error) { seen.error = `${step}: ${error}`; }
+  fetch("/result", { method: "POST", body: JSON.stringify(seen) });
+})();
+</script>
+"""
+
 RECENT = {
     "ts": 1.0,
     "id": "a",
@@ -307,6 +362,12 @@ class RoleCardTest(unittest.TestCase):
             },
         )
         self.assertEqual(self.server.writes, ["minimax", "inkling", "nemotron"])
+
+    def test_a_list_opened_after_an_arrow_key_applies_when_it_closes(self) -> None:
+        self.assertEqual(self.run_page(OPEN_KEYS_DRIVER), {"focus": True})
+        chosen = ["minimax", "nemotron"] * 2
+        kept = ["inkling", "nemotron"] * 2 + ["inkling"]
+        self.assertEqual(self.server.writes, chosen + kept)
 
     def test_recent_list_explains_skipped_history_and_answer(self) -> None:
         status = copy.deepcopy(STATUS)

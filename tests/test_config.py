@@ -177,12 +177,35 @@ class AddressTest(ConfigCase):
             "http://host//v1",
             "http://ho_st$/v1",
             "http://host..com/v1",
+            "http://host../v1",
+            "http://.host/v1",
+            "http://./v1",
+            "http://ho%41st/v1",
+            "http://ho<st/v1",
+            "http://999.1.1.1/v1",
+            "http://xn--zzzzzz/v1",
+            "http://회사☃.한국/v1",
+            "http://[zz]/v1",
         ):
             with self.subTest(address=address):
                 problem = self.problem(self.company(address))
                 self.assertTrue(problem.startswith("providers.company.base_url: "), problem)
                 self.assertIn("http://", problem)
                 self.assertNotIn("hunter2", problem)
+
+    def test_unusual_server_names_are_addresses(self) -> None:
+        for address in (
+            "http://llm_gateway:8000/v1",
+            "http://_llm.corp_net/v1",
+            "http://회사.한국/v1",
+            "http://xn--vf4b131b.xn--3e0b707e/v1",
+            "http://host./v1",
+            "http://localhost:8000/v1",
+            "http://[::1]:8000/v1",
+        ):
+            with self.subTest(address=address):
+                text = self.company(address).replace('provider = "deepinfra"', 'provider = "company"', 1)
+                self.assertEqual(self.load(text).models["gemma"].base_url, address)
 
     def test_bad_anthropic_address(self) -> None:
         problem = self.problem(self.company("http://h/v1", '\nanthropic_url = "h/anthropic"'))

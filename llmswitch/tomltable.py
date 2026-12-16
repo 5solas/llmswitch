@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+
 from llmswitch.errors import ConfigError
 
-_HOST_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
+# Names of company servers are looser than the DNS rules: "llm_gateway", "회사.한국", and one dot may end the name.
+_HOST_RE = re.compile(r"[A-Za-z0-9_\-\u0080-\U0010ffff]+(\.[A-Za-z0-9_\-\u0080-\U0010ffff]+)*\.?")
 _SINGULAR_PROVIDER_RE = re.compile(r"^[ \t]*\[[ \t]*provider[ \t]*[.\]]", re.MULTILINE)
 _REPEATED = ("Cannot overwrite", "Cannot declare", "Cannot mutate", "Duplicate")  # how tomllib words it
 
@@ -62,15 +65,15 @@ def _is_address(url: str) -> bool:
     try:
         parts = urlsplit(url)
         port = parts.port  # raises ValueError when it is not a number or out of range
-    except ValueError:
+        host = httpx.URL(url).host  # raises for what cannot be called, such as "999.1.1.1" or a symbol in a name
+    except ValueError, httpx.InvalidURL:
         return False
     if parts.scheme not in ("http", "https") or "@" in parts.netloc:
         return False
     if parts.netloc.endswith(":") or port == 0:  # "host:" with the number forgotten
         return False
-    host = parts.hostname or ""
-    if ":" in host:  # an IPv6 address
-        return all(char in "0123456789abcdefABCDEF:." for char in host)
+    if ":" in host:  # an IPv6 address, checked by httpx
+        return True
     return _HOST_RE.fullmatch(host) is not None
 
 
