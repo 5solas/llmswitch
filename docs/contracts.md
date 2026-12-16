@@ -25,7 +25,12 @@ Signatures as in the plan, plus:
 - `limiter.LimitTimeout` is raised when `deadline` (a `time.monotonic()` value) passes while waiting.
   `snapshot() -> {model: {"running": int, "waiting": int, "limit": int}}`. `release()` is idempotent.
 
+- On config reload: `state.reconcile(cfg)`, set `limiter.lead_extra`, then `limiter.set_limit` for every model.
+  `/api/limit` calls both `state.set_parallel` and `limiter.set_limit`.
+
 ## Server (Tasks 3-6)
+- `python -m llmswitch.server --config <path>` runs the relay in the foreground; `llmswitch/daemon.py` launches it.
+- Pass the `[DONE]` event to `StreamConverter.feed()`; translate (to_view/apply_view) before converting.
 - `server.create_app(cfg_path, state, *, client=None) -> Starlette`; `app.state.relay` is the `Relay` with attributes
   `cfg_path, cfg, config_problems: list[str], state, health, limiter, records, pairs` and method
   `reload_if_changed()`.
@@ -56,13 +61,25 @@ Pure functions on dicts, no I/O, inputs never mutated. Module names and signatur
  "seen": [{"tool": "omo", "role": "build", "last_ts": null}],
  "recent": [{"ts": 0.0, "id": "", "tool": "", "requested": "", "role": null, "model": "", "upstream_model": "",
              "fallback_from": null, "status": 200, "error": "", "wait_ms": 0, "first_ms": 0, "total_ms": 0,
-             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false}]}
+             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0}]}
 ```
+`recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
+`"" korean corrected failed not-checked`. `warnings` covers config problems, translation failures, Korean left over,
+a changed config that needs `llm install`, and routes that bypass the relay; not slowness (the page shows that itself).
 `GET /api/translations` -> `{"pairs": [...]}`. POST bodies: `/api/roles {"role","model"}`, `/api/preset {"name"}`,
 `/api/limit {"model","parallel"}`, `/api/translation {"model","on"}`, `/api/measure {}`. Success returns the new status
 JSON; a mistake returns 400 `{"error": "Korean text"}`. Writes need header `X-LLMSwitch: 1`.
 
 ## Tool settings (Tasks 8-9)
+What the installed tool versions really accept is in `docs/verified/*.md`, measured by running them. Where the plan's
+Task 8/9 table and `docs/verified` disagree, `docs/verified` wins. Decisions that follow from it:
+- Hermes: no `api_key` (it would land in Hermes' `.env`); `unset` of a missing key exits 1 and is fine.
+- opencode: no valid config means prompts go to its hosted provider, so the two `provider.use` policies go into both
+  files and files are written atomically; command bans go in `policies`. Restart the service only if it is running.
+- omo: `model_profile`/`model_profiles` and the native reviewer agents are pinned, `_migrations` is kept.
+- omp: provider `type:` plus `reasoning: false`, reviewer override and `compactionModel` set.
+- claude-local: also `ANTHROPIC_MODEL=lead`. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` stays unset, so haiku keeps `quick`.
+
 ```python
 @dataclass(frozen=True)
 class Change:            # llmswitch/install/apply.py
@@ -77,4 +94,4 @@ class Change:            # llmswitch/install/apply.py
 ```
 Each `llmswitch/tools/<tool>.py` has `build(cfg: Config, home: Path) -> list[Change]` and
 `routes(cfg: Config, home: Path) -> list[tuple[str, bool]]` (every model/address reference found in the installed
-files, and whether it goes through the relay). `tools/__init__.py` has `relay_url(tool) -> str`.
+files, and whether it goes through the relay). `Change` is defined in `llmswitch/install/apply.py`. `tools/__init__.py` has `relay_url(tool) -> str`.
