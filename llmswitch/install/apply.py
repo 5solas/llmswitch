@@ -89,7 +89,7 @@ def apply(changes: Sequence[Change], *, run: RunCommand = proc.run, say: Callabl
         added = originals.remember(before, tools)
         for change in changes:
             _write(change, run, say)
-        originals.mark_installed({path: files.read(path) for path in tools})
+        originals.mark_installed(before, {path: files.read(path) for path in tools}, backup)
     except BaseException as exc:  # Ctrl+C too: never leave a tool with half of its settings
         outcome = _undo(before, folders, originals, added, backup)
         if isinstance(exc, (InstallError, OSError)):
@@ -120,15 +120,20 @@ def restore(*, run: RunCommand = proc.run, say: Callable[[str], None] = print) -
             if current == original:
                 continue
             targets.append((path, original))
-            if current is not None and sha256_bytes(current) != entry.installed:
+            if current is not None and (entry.edited or sha256_bytes(current) != entry.installed):
                 edited.append(path)
     except OSError as exc:
         raise InstallError("파일을 읽지 못해 멈췄습니다. 아무것도 되돌리지 않았습니다.\n  %s" % exc) from exc
     if edited:
         kept = _backup(edited, "edited-after-install")
-        say("설치한 뒤에 내용이 바뀐 파일이 있습니다. 바뀐 내용은 %s 폴더에 따로 보관했습니다." % kept)
+        say("설치한 뒤에 내용이 바뀐 파일이 있습니다. 되돌리기 직전의 내용은 %s 폴더에 따로 보관했습니다." % kept)
         for path in edited:
             say("  - %s" % path)
+    overwritten = ["  - %s\n    보관한 폴더: %s" % (entry.path, folder) for entry in entries for folder in entry.edited]
+    if overwritten:
+        say("다음 파일은 llm install을 다시 실행하기 전에도 바뀌어 있었습니다. 그때의 내용도 보관되어 있습니다.")
+        for line in overwritten:
+            say(line)
 
     failed = _put_all(targets)
     if failed:

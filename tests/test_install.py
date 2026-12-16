@@ -144,6 +144,75 @@ class TestRestore(InstallCase):
         kept_in = [folder for folder in copies[0].parents if folder.parent == data_dir() / "backups"][0]
         self.assertIn(str(kept_in), text)
 
+    def copies_named(self, name: str, content: bytes) -> list[Path]:
+        """The backup folders that hold ``content`` as ``name`` and that the user was told about."""
+        text = "\n".join(self.said)
+        root = data_dir() / "backups"
+        folders = [root / p.relative_to(root).parts[0] for p in root.rglob(name) if p.read_bytes() == content]
+        return [folder for folder in folders if str(folder) in text]
+
+    def test_edit_kept_by_a_later_install_is_kept_and_named(self) -> None:
+        path = self.home / "a.json"
+        path.write_bytes(b"orig")
+        self.apply(file_change(path, b"ours"))
+        path.write_bytes(b"ours + USER EDIT")
+        self.apply(file_change(path, b"ours 2 + USER EDIT"))
+        self.apply(file_change(path, b"ours 3 + USER EDIT"))  # an install without a new edit does not forget it
+        self.said.clear()
+        self.restore()
+        self.assertEqual(path.read_bytes(), b"orig")
+        self.assertIn(str(path), "\n".join(self.said))
+        kept = self.copies_named("a.json", b"ours 3 + USER EDIT")
+        self.assertEqual(len(kept), 1)
+        self.assertIn("edited-after-install", kept[0].name)
+
+    def test_every_edit_a_later_install_overwrote_is_named(self) -> None:
+        path, other = self.home / "a.json", self.home / "other.json"
+        path.write_bytes(b"orig")
+        self.apply(file_change(path, b"1"), file_change(other, b"1"))
+        path.write_bytes(b"first edit")
+        first = self.apply(file_change(path, b"2"), file_change(other, b"2"))
+        path.write_bytes(b"second edit")
+        second = self.apply(file_change(path, b"3"), file_change(other, b"3"))
+        path.write_bytes(b"orig")  # put back by hand: the overwritten edits are still worth naming
+        self.said.clear()
+        self.restore()
+        self.assertEqual(self.copies_named("a.json", b"first edit"), [first])
+        self.assertEqual(self.copies_named("a.json", b"second edit"), [second])
+        self.assertNotIn(str(other), "\n".join(self.said))
+
+    def test_file_the_user_made_where_an_install_left_none_is_kept_and_named(self) -> None:
+        self.apply(self.hermes_change())  # covers .env too, which does not exist
+        env_file = self.run_command.folder / ".env"
+        env_file.write_bytes(b"MY_SETTING=1\n")
+        self.apply(self.hermes_change())
+        self.said.clear()
+        self.restore()
+        self.assertFalse(env_file.exists())
+        self.assertTrue(self.copies_named(".env", b"MY_SETTING=1\n"))
+
+    def test_edit_before_a_failed_install_is_still_noticed(self) -> None:
+        path = self.home / "a.json"
+        self.apply(file_change(path, b"1"))
+        path.write_bytes(b"edit")
+        self.run_command.refuse = {"model.default"}
+        with self.assertRaises(InstallError):
+            self.apply(file_change(path, b"2"), self.hermes_change())
+        self.apply(file_change(path, b"3"))
+        self.said.clear()
+        self.restore()
+        self.assertTrue(self.copies_named("a.json", b"edit"))
+
+    def test_original_put_back_before_a_later_install_is_no_edit(self) -> None:
+        path = self.home / "a.json"
+        path.write_bytes(b"orig")
+        self.apply(file_change(path, b"1"))
+        path.write_bytes(b"orig")
+        self.apply(file_change(path, b"2"))
+        self.said.clear()
+        self.restore()
+        self.assertEqual(self.said, [])
+
     def test_unedited_files_are_not_reported_as_edited(self) -> None:
         path = self.home / "a.json"
         self.apply(file_change(path, b"1"))

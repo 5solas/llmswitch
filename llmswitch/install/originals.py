@@ -27,6 +27,7 @@ class Original:
     sha256: str = ""  # of the original bytes
     installed: str = ""  # sha256 of what the last finished install left there; "" when none finished
     folders: list[str] = field(default_factory=list)  # folders that did not exist either
+    edited: list[str] = field(default_factory=list)  # backup folders with versions that were not ours or the original
 
 
 def backups_dir() -> Path:
@@ -85,11 +86,21 @@ class Originals:
             self._save()
         return added
 
-    def mark_installed(self, after: Mapping[Path, bytes | None]) -> None:
-        """Note what a finished install left, so that ``restore`` notices later edits."""
+    def mark_installed(
+        self, before: Mapping[Path, bytes | None], after: Mapping[Path, bytes | None], backup: Path
+    ) -> None:
+        """Note what a finished install left, so that ``restore`` notices later edits.
+
+        Edits made since the install before it are noted too, with ``backup``, the folder that holds them:
+        the new hash would hide them.
+        """
         for path, data in after.items():
-            entry = self.entries[key(path)]
-            self.entries[key(path)] = replace(entry, installed="" if data is None else sha256_bytes(data))
+            entry, found = self.entries[key(path)], before[path]
+            edited = entry.edited
+            if found is not None and sha256_bytes(found) not in (entry.installed, entry.sha256):
+                edited = [*edited, str(backup)]
+            installed = "" if data is None else sha256_bytes(data)
+            self.entries[key(path)] = replace(entry, installed=installed, edited=edited)
         self._save()
 
     def forget(self, paths: Iterable[Path]) -> None:
