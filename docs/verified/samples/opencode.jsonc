@@ -1,0 +1,64 @@
+{
+  // Minimal verified config for opencode 2.5.1. Target: ~/.config/opencode/opencode.jsonc
+  "$schema": "https://opencode.ai/config.json",
+  "model": "llmswitch/build",
+  // Only the relay may be used. A project-level config cannot undo "policies".
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "llmswitch", "effect": "allow" },
+    { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git reset --hard *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git reset * --hard *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:rm -rf /", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:rm -rf /*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:sudo *", "effect": "deny" }
+  ],
+  "providers": {
+    "llmswitch": {
+      "name": "llmswitch",
+      "package": "@ai-sdk/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:8791/opencode/v1", "apiKey": "local" },
+      "compatibility": { "maxTokensField": "max_tokens" },
+      "models": {
+        "lead": {
+          "name": "lead",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
+          "limit": { "context": 230000, "output": 16384 }
+        },
+        "build": {
+          "name": "build",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
+          "limit": { "context": 230000, "output": 16384 }
+        },
+        "quick": {
+          "name": "quick",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
+          "limit": { "context": 230000, "output": 16384 }
+        },
+        "review": {
+          "name": "review",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
+          "limit": { "context": 230000, "output": 16384 }
+        }
+      }
+    }
+  },
+  "agents": {
+    "build": { "model": "llmswitch/build" },
+    "general": { "model": "llmswitch/build" },
+    "plan": { "model": "llmswitch/lead" },
+    "explore": { "model": "llmswitch/quick" },
+    "title": { "model": "llmswitch/quick" },
+    "compaction": { "model": "llmswitch/quick" },
+    "summary": { "model": "llmswitch/quick" },
+    "reviewer": {
+      "model": "llmswitch/review",
+      "mode": "subagent",
+      "description": "Reviews code changes for defects. Does not edit files.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
+}

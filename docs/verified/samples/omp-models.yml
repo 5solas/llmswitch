@@ -1,0 +1,18 @@
+# Minimal verified provider file for omp 19.7.0. Target: ~/.omp/agent/models.yml
+providers:
+  llmswitch:
+    baseUrl: http://127.0.0.1:8791/omp/v1
+    apiKey: local
+    api: openai-completions
+    type: litellm # any explicit type stops the GET endpoint probes
+    compat:
+      maxTokensField: max_tokens
+      supportsDeveloperRole: false
+      supportsReasoningEffort: false
+      supportsStore: false
+    models:
+      # reasoning: false stops the thinking probes sent as chat requests
+      - { id: lead, name: lead, reasoning: false, input: [text, image], contextWindow: 230000, maxTokens: 16384, compactionModel: llmswitch/quick }
+      - { id: build, name: build, reasoning: false, input: [text, image], contextWindow: 230000, maxTokens: 16384, compactionModel: llmswitch/quick }
+      - { id: quick, name: quick, reasoning: false, input: [text, image], contextWindow: 230000, maxTokens: 16384, compactionModel: llmswitch/quick }
+      - { id: review, name: review, reasoning: false, input: [text, image], contextWindow: 230000, maxTokens: 16384, compactionModel: llmswitch/quick }
