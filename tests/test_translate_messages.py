@@ -1,5 +1,6 @@
 import copy
 import json
+import time
 import unittest
 from typing import Any
 
@@ -427,6 +428,26 @@ class MessagesPlanTest(unittest.TestCase):
             with self.subTest(text=text):
                 body = {"messages": [{"role": "user", "content": text}]}
                 self.assertEqual(strip_opt_out(body), (body, False))
+
+    def test_many_reminders_take_no_time(self) -> None:
+        block = "<system-reminder>\nToday is Monday.\n</system-reminder>\n\n"
+        for count in (11, 50, 2000):  # the first one already fails when the time doubles with every reminder
+            for end in ("고쳐줘", "LLMSWITCH-TEST-0a1b", "<system-reminder> 고쳐줘", " " * 2000 + "x"):
+                parts = [{"type": "text", "text": block * count + end}]
+                body = {"messages": [{"role": "user", "content": parts}]}
+                started = time.perf_counter()
+                self.assertEqual(strip_opt_out(body), (body, False))
+                self.assertLess(time.perf_counter() - started, 0.3, (count, end[:20]))
+
+    def test_words_between_reminders_come_before_the_marker(self) -> None:
+        reminder = "<system-reminder>규칙</system-reminder>"
+        for first, expected in ((reminder * 2, True), ("%s 고쳐줘 %s" % (reminder, reminder), False)):
+            with self.subTest(first=first):
+                parts = [{"type": "text", "text": first}, {"type": "text", "text": "!en 알려줘"}]
+                stripped, opt_out = strip_opt_out({"messages": [{"role": "user", "content": parts}]})
+                self.assertEqual(opt_out, expected)
+                text = "알려줘" if expected else "!en 알려줘"
+                self.assertEqual(stripped["messages"][0]["content"][1]["text"], text)
 
     def test_odd_message_shapes_untouched(self) -> None:
         audio_part = {"type": "input_audio", "input_audio": {"data": "Zm9v", "format": "wav"}}

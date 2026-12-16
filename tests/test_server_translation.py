@@ -128,7 +128,7 @@ class TestQuestions(TranslationCase):
         await self.post(chat("nemotron", QUESTION))
         record = await self.record()
         self.assertEqual((record["input"], record["hangul_left"]), ("hangul-left", True))
-        with self.subTest("it is tried again instead of kept"):
+        with self.subTest("it is tried again"):
             self.translate = self.translate_well
             await self.post(chat("nemotron", QUESTION))
             self.assertEqual((await self.record())["input"], "translated")
@@ -329,6 +329,41 @@ class TestTranslatorTrouble(TranslationCase):
         self.assertEqual((record["input"], record["history_uncached"]), ("cached", 0))
         self.assertEqual(len(self.relay.pairs.recent(50)), 1)
 
+    async def test_tool_loop_of_a_half_translated_question(self):
+        async def forget_one(call: Call) -> None:
+            text = " ".join(["Only these words are English, not all."] * 10)
+            await call.reply(200, completion("%s\n\n첫 문단은 그대로 두었습니다. %d" % (text, len(self.sources))))
+
+        self.translate = forget_one
+        await self.start_relay()
+        question = "\n\n".join([SECOND, QUESTION] * 4)
+        first = chat("nemotron", question)
+        step = chat("nemotron", question)
+        step["messages"] += [{"role": "assistant", "content": "x"}, {"role": "tool", "content": "결과입니다"}]
+        await self.post(first)
+        await self.post(step)
+        sent = [users(call) for call in self.asked]
+        self.assertIn("Only these words", sent[0][0])
+        self.assertEqual(sent[1], sent[0])
+        record = await self.record()
+        self.assertEqual((record["input"], record["hangul_left"]), ("hangul-left", True))
+        self.assertEqual((record["history_uncached"], len(self.sources)), (0, 1))
+        for name, translate in (("no better", forget_one), ("failed", self.translate_badly)):
+            with self.subTest("asked again, but the new translation is %s" % name):
+                self.translate = translate
+                tried = len(self.sources)
+                await self.post(first)
+                self.assertEqual(len(self.sources), tried + 1)
+                self.assertEqual(users(self.asked[-1]), sent[0])
+                self.assertEqual((await self.record())["input"], "hangul-left")
+        with self.subTest("asked again and translated well"):
+            self.translate = self.translate_well
+            await self.post(first)
+            self.assertNotRegex(users(self.asked[-1])[0], HANGUL_RE)
+            self.assertEqual((await self.record())["input"], "translated")
+            await self.post(step)
+            self.assertEqual(users(self.asked[-1]), users(self.asked[-2]))
+
     async def test_breaker_stops_asking_a_dead_translator(self):
         self.translate = self.translate_badly
         await self.start_relay()
@@ -414,6 +449,30 @@ class TestTimeAndSlots(TranslationCase):
         self.assertEqual(self.upstream.peak["gemma"], 4)
         await self.record()
         self.assertEqual({record["input"] for record in self.relay.records.recent(16)}, {"translated"})
+
+    async def test_waiting_for_the_translator_is_not_its_failure(self):
+        self.translate_after(0.1)
+        await self.start_relay()
+        with mock.patch.dict(DEFAULT_TRANSLATION["input"], {"timeout_s": 0.5}):
+            await asyncio.gather(*(self.post(chat("build", "%d번 질문입니다." % n)) for n in range(24)))
+            await self.record()
+            self.assertEqual({record["input"] for record in self.relay.records.recent(24)}, {"translated"})
+
+    async def test_a_long_queue_leaves_the_model_time_and_the_translator_usable(self):
+        self.translate_after(0.6)
+        await self.start_relay(total_wait_s=3)
+        with (
+            mock.patch.dict(DEFAULT_TRANSLATION["input"], {"timeout_s": 1.0}),
+            self.assertLogs("llmswitch", "WARNING") as logs,
+        ):
+            answers = await asyncio.gather(*(self.post(chat("build", "%d번 질문입니다." % n)) for n in range(24)))
+            self.assertEqual({response.status_code for response in answers}, {200})
+            await self.record()
+            results = [record["input"] for record in self.relay.records.recent(24)]
+            self.assertEqual(set(results), {"translated", "failed"})
+            self.assertIn("밀려", logs.output[0])
+            await self.post(chat("nemotron", QUESTION))
+            self.assertEqual((await self.record())["input"], "translated")
 
     async def test_same_question_at_the_same_time_is_translated_once(self):
         self.translate_after(0.2)

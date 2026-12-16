@@ -30,10 +30,9 @@ _SPANNING_TAGS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
-# Tools may write these before the first words of the user.
-_FRONT_RE = re.compile(
-    r"(?:\s*<system-reminder>.*?</system-reminder>\s*|\s*LLMSWITCH-TEST-[0-9A-Fa-f]+\s+)*", re.DOTALL
-)
+# One of the things that tools may write before the first words of the user. Repeating it inside the pattern would take
+# exponential time, because whitespace could belong to either of two neighbours.
+_FRONT_RE = re.compile(r"\s*(?:<system-reminder>.*?</system-reminder>\s*|LLMSWITCH-TEST-[0-9A-Fa-f]+\s+)", re.DOTALL)
 _HANGUL_RE = re.compile("[%s]" % "".join("%s-%s" % (chr(low), chr(high)) for low, high in HANGUL_RANGES))
 
 _FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$")
@@ -82,10 +81,17 @@ def last_message_is_user(body: dict[str, Any]) -> bool:
     return isinstance(last_message, Mapping) and last_message.get("role") == "user"
 
 
+def _front_end(text: str) -> int:
+    """Where the first words of the user begin."""
+    end = 0
+    while match := _FRONT_RE.match(text, end):
+        end = match.end()
+    return end
+
+
 def _without_marker(text: str) -> str | None:
     """``text`` without the marker at its beginning; None when there is no marker."""
-    match = _FRONT_RE.match(text)
-    front = match.end() if match else 0
+    front = _front_end(text)
     if not text.startswith(OPT_OUT_MARKER, front):
         return None
     return text[:front] + text[front + len(OPT_OUT_MARKER) :]
@@ -108,7 +114,7 @@ def _strip_opt_out_message(message: Mapping[str, Any]) -> tuple[dict[str, Any] |
                 return (None, False)
             stripped = _without_marker(text)
             if stripped is None:
-                if text.strip() and _FRONT_RE.fullmatch(text):
+                if text.strip() and _front_end(text) == len(text):
                     continue
                 return (None, False)
             new_part = dict(part)

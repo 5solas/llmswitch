@@ -65,7 +65,11 @@ class Translation:
         return {keys[key]: english for key, english in found.items()}
 
     async def to_english(self, cfg: Config, texts: list[str], until: float) -> dict[str, str]:
-        """Translations of ``texts``, without those that failed. The same texts at the same time are asked for once."""
+        """Translations of ``texts``, without those that failed. The same texts at the same time are asked for once.
+
+        All are kept, because the next steps of a tool loop must send the same bytes as this one. Only one with Korean
+        left in it makes way for another, and only for one without.
+        """
 
         async def make() -> dict[str, str]:
             translator = self._translator(cfg)
@@ -75,8 +79,11 @@ class Translation:
             done = {text: result.text for text, result in results.items() if result.ok}
             if len(done) == len(texts):
                 self._problem = ""
+            kept = await self.known(cfg, list(done))
             for text, english in done.items():
-                if not _korean_left(text, english):  # else the next request tries again
+                if text in kept and (_korean_left(text, english) or not _korean_left(text, kept[text])):
+                    done[text] = kept[text]
+                else:
                     await self._keep(self._key(cfg, text), text, english)
             return done
 
@@ -87,7 +94,8 @@ class Translation:
         translator = self._translator(cfg)
         if translator is None:
             return None
-        result = await translator.translate(text, "en-ko", time.monotonic() + _ANSWER["timeout_s"])
+        until = time.monotonic() + 2 * _ANSWER["timeout_s"]  # as long in the queue as for the work
+        result = await translator.translate(text, "en-ko", until)
         return result.text if result.ok else None
 
     def close(self) -> None:
@@ -104,7 +112,9 @@ class Translation:
         if self._in_use is None or self._in_use[:2] != (spec, key):
             translator = Translator(spec, DEFAULT_TRANSLATION, self._client, key, self._slots)
             translator.on_failure = lambda reason: self._warn(
-                "%s 모델이 번역하지 못해 원문을 그대로 보냅니다(%s)." % (spec.name, reason)
+                "번역할 글이 밀려 있어 일부는 원문을 그대로 보냅니다."
+                if reason == "busy"
+                else "%s 모델이 번역하지 못해 원문을 그대로 보냅니다(%s)." % (spec.name, reason)
             )
             self._in_use = (spec, key, translator)
         return self._in_use[2]
@@ -171,7 +181,9 @@ class Question:
             return self._body, False
 
         if self._english is None:
-            until = min(deadline, time.monotonic() + _INPUT["timeout_s"])
+            # Other questions may come first, but half of the time is for the model that answers.
+            now = time.monotonic()
+            until = min(deadline, now + max(_INPUT["timeout_s"], (deadline - now) / 2))
             self._english = await self._translate(cfg, until)
             self._remember(rec, self._english)
         english = self._english
@@ -207,7 +219,8 @@ class Question:
         if plan.segments:
             found = await self._translation.known(cfg, list(dict.fromkeys(s.text for s in plan.segments)))
         # Only a new question is worth a wait. In a tool loop the question has been sent, so its bytes must stay.
-        new = list(dict.fromkeys(s.text for s in plan.segments if s.latest and s.text not in found))
+        latest = dict.fromkeys(s.text for s in plan.segments if s.latest)
+        new = [text for text in latest if text not in found or _korean_left(text, found[text])]
         if new:
             found |= await self._translation.to_english(cfg, new, until)
         past = {s.msg_index for s in plan.segments if not s.latest and s.text not in found}
