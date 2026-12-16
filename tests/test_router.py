@@ -25,8 +25,8 @@ class TestResolve(unittest.TestCase):
         return resolve(name, self.cfg, self.state, self.health, now)
 
     def break_model(self, model: str) -> None:
-        for _ in range(3):
-            self.health.record(model, False, None, 0.0)
+        for now in (-2.0, -1.0, 0.0):
+            self.health.record(model, False, None, now)
 
     def test_role_has_fallbacks_direct_name_does_not(self) -> None:
         self.assertEqual(self.resolve("lead").candidates, ["inkling", "nemotron", "gemma"])

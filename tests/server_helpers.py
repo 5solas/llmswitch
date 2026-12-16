@@ -153,5 +153,10 @@ class RelayCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.slots_used(), 0)
         return self.relay.records.recent(1)[0]
 
+    def pool(self) -> Any:
+        """httpx's own connection pool of the relay."""
+        transport: Any = self.relay.client._transport
+        return transport._pool
+
     def slots_used(self) -> int:
         return sum(model["running"] + model["waiting"] for model in self.relay.limiter.snapshot().values())

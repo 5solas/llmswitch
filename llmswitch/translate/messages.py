@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
-from llmswitch.translate.common import OPT_OUT_MARKER
+from llmswitch.translate.common import HANGUL_RANGES, OPT_OUT_MARKER
 from llmswitch.translate.hangul import hangul_share
 
 PAYLOAD_MARKERS: tuple[str, ...] = (
@@ -26,6 +28,12 @@ _SPANNING_TAGS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"<system-reminder>"), "</system-reminder>"),
     (re.compile(r"<file[ >]"), "</file>"),
 )
+
+_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+# One of the things that tools may write before the first words of the user. Repeating it inside the pattern would take
+# exponential time, because whitespace could belong to either of two neighbours.
+_FRONT_RE = re.compile(r"\s*(?:<system-reminder>.*?</system-reminder>\s*|LLMSWITCH-TEST-[0-9A-Fa-f]+\s+)", re.DOTALL)
+_HANGUL_RE = re.compile("[%s]" % "".join("%s-%s" % (chr(low), chr(high)) for low, high in HANGUL_RANGES))
 
 _FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _LINE_NUMBER_RE = re.compile(r"^[ \t]*\d+[\t|:→]")
@@ -53,6 +61,7 @@ class SegmentPlan:
     segments: list[Segment]
     korean_turn: bool
     parts_skipped_payload: int
+    korean_kept: int = 0  # pieces of the latest user message that hold Korean and are not translated on purpose
 
 
 def _last_user_index(messages: list[Any]) -> int | None:
@@ -72,24 +81,44 @@ def last_message_is_user(body: dict[str, Any]) -> bool:
     return isinstance(last_message, Mapping) and last_message.get("role") == "user"
 
 
+def _front_end(text: str) -> int:
+    """Where the first words of the user begin."""
+    end = 0
+    while match := _FRONT_RE.match(text, end):
+        end = match.end()
+    return end
+
+
+def _without_marker(text: str) -> str | None:
+    """``text`` without the marker at its beginning; None when there is no marker."""
+    front = _front_end(text)
+    if not text.startswith(OPT_OUT_MARKER, front):
+        return None
+    return text[:front] + text[front + len(OPT_OUT_MARKER) :]
+
+
 def _strip_opt_out_message(message: Mapping[str, Any]) -> tuple[dict[str, Any] | None, bool]:
     content = message.get("content")
     if isinstance(content, str):
-        if not content.startswith(OPT_OUT_MARKER):
+        stripped = _without_marker(content)
+        if stripped is None:
             return (None, False)
-        updated = dict(message)
-        updated["content"] = content[len(OPT_OUT_MARKER) :]
-        return (updated, True)
+        return ({**message, "content": stripped}, True)
 
     if isinstance(content, list):
         for part_index, part in enumerate(content):
             if not (isinstance(part, Mapping) and part.get("type") == "text"):
                 continue
             text = part.get("text")
-            if not isinstance(text, str) or not text.startswith(OPT_OUT_MARKER):
+            if not isinstance(text, str):
+                return (None, False)
+            stripped = _without_marker(text)
+            if stripped is None:
+                if text.strip() and _front_end(text) == len(text):
+                    continue
                 return (None, False)
             new_part = dict(part)
-            new_part["text"] = text[len(OPT_OUT_MARKER) :]
+            new_part["text"] = stripped
             new_parts = list(content)
             new_parts[part_index] = new_part
             updated = dict(message)
@@ -100,7 +129,7 @@ def _strip_opt_out_message(message: Mapping[str, Any]) -> tuple[dict[str, Any] |
 
 
 def strip_opt_out(body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Strip a leading ``OPT_OUT_MARKER`` from every user message.
+    """Strip a leading ``OPT_OUT_MARKER`` from every user message. Reminders a tool put in front do not count.
 
     Returns ``(new_body, opt_out)`` where ``opt_out`` is True when the latest
     ``role == 'user'`` message started with the marker.
@@ -149,7 +178,7 @@ def _is_payload_text(text: str) -> bool:
 
 
 def _tag_ranges(text: str, blocks: list[tuple[str, list[tuple[int, int, str]]]]) -> list[tuple[int, int]]:
-    """Spans of tag-style payload: opening tag through the line holding the closing tag.
+    """Spans of tag-style payload: a reminder, or a file tag through the line holding its closing tag.
 
     An unclosed opening tag covers only its own block (paragraph). A closing tag inside a code fence still closes.
     """
@@ -166,8 +195,10 @@ def _tag_ranges(text: str, blocks: list[tuple[str, list[tuple[int, int, str]]]])
         match, closer = best
         close_at = text.find(closer, match.end())
         if close_at >= 0:
-            newline = text.find("\n", close_at + len(closer))
-            span_end = len(text) if newline < 0 else newline
+            span_end = close_at + len(closer)
+            if closer != "</system-reminder>":
+                newline = text.find("\n", span_end)
+                span_end = len(text) if newline < 0 else newline
             ranges.append((match.start(), span_end))
             pos = span_end
             continue
@@ -181,12 +212,17 @@ def _tag_ranges(text: str, blocks: list[tuple[str, list[tuple[int, int, str]]]])
 
 
 def _iter_lines(text: str) -> list[tuple[int, int, str]]:
+    """The lines of ``text``. A reminder counts as a line of its own, because the question may follow it at once."""
+    cuts = [0]
+    for match in _REMINDER_RE.finditer(text):
+        cuts += match.span()
+    cuts.append(len(text))
     lines: list[tuple[int, int, str]] = []
-    offset = 0
-    for raw_line in text.splitlines(keepends=True):
-        body = raw_line.rstrip("\r\n")
-        lines.append((offset, offset + len(body), body))
-        offset += len(raw_line)
+    for offset, end in pairwise(cuts):
+        for raw_line in text[offset:end].splitlines(keepends=True):
+            body = raw_line.rstrip("\r\n")
+            lines.append((offset, offset + len(body), body))
+            offset += len(raw_line)
     return lines
 
 
@@ -256,8 +292,8 @@ def _split_excluded(
     return runs
 
 
-def _plan_text_spans(text: str, min_share: float) -> tuple[list[tuple[int, int]], bool]:
-    """Return translatable spans plus whether any payload was skipped."""
+def _plan_text_spans(text: str, min_share: float) -> tuple[list[tuple[int, int]], bool, int]:
+    """Return translatable spans, whether any payload was skipped, and how many other pieces hold Korean."""
     units: list[tuple[bool, int, int]] = []
     skipped = False
 
@@ -316,7 +352,23 @@ def _plan_text_spans(text: str, min_share: float) -> tuple[list[tuple[int, int]]
             current_start = None
     if current_start is not None:
         merged.append((current_start, current_end))
-    return (merged, skipped)
+    kept = sum(not qualifies and _HANGUL_RE.search(text, start, end) is not None for qualifies, start, end in units)
+    return (merged, skipped, kept)
+
+
+_TextPlan = tuple[list[tuple[int, int]], bool, int]
+_MAX_PLANS = 10_000
+_plans: dict[tuple[bytes, float], _TextPlan] = {}
+
+
+def _plan_text(text: str, min_share: float) -> _TextPlan:
+    """``_plan_text_spans`` with a memory: every step of an agent sends the whole conversation again."""
+    key = (hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), min_share)
+    if key not in _plans:
+        if len(_plans) >= _MAX_PLANS:
+            _plans.clear()
+        _plans[key] = _plan_text_spans(text, min_share)
+    return _plans[key]
 
 
 def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
@@ -330,6 +382,7 @@ def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
 
     segments: list[Segment] = []
     parts_skipped_payload = 0
+    korean_kept = 0
     korean_turn = False
 
     for msg_index, message in enumerate(messages):
@@ -338,9 +391,10 @@ def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
         is_latest = msg_index == latest_msg_idx
         content = message.get("content")
         msg_had_segment = False
+        msg_kept = 0
 
         if isinstance(content, str):
-            spans, skipped = _plan_text_spans(content, min_share)
+            spans, skipped, msg_kept = _plan_text(content, min_share)
             parts_skipped_payload += int(skipped)
             for span_start, span_end in spans:
                 segments.append(
@@ -355,8 +409,8 @@ def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
                 )
                 msg_had_segment = True
         elif isinstance(content, list):
-            # With several text parts a marker part is skipped whole; paragraph-level skipping applies only
-            # to string content and to a list holding a single text part.
+            # With several text parts a part with a marker other than a reminder is skipped whole; skipping single
+            # paragraphs of it applies only to string content and to a list holding one text part.
             multi_text = sum(1 for item in content if isinstance(item, Mapping) and item.get("type") == "text") > 1
             for part_index, part in enumerate(content):
                 if not (isinstance(part, Mapping) and part.get("type") == "text"):
@@ -364,11 +418,13 @@ def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
                 text = part.get("text")
                 if not isinstance(text, str):
                     continue
-                if multi_text and _is_payload_text(text):
+                if multi_text and _is_payload_text(_REMINDER_RE.sub("", text)):
                     parts_skipped_payload += 1
+                    msg_kept += _HANGUL_RE.search(text) is not None
                     continue
-                spans, skipped = _plan_text_spans(text, min_share)
+                spans, skipped, kept = _plan_text(text, min_share)
                 parts_skipped_payload += int(skipped)
+                msg_kept += kept
                 for span_start, span_end in spans:
                     segments.append(
                         Segment(
@@ -382,13 +438,15 @@ def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
                     )
                     msg_had_segment = True
 
-        if msg_index == last_user_idx and msg_had_segment:
-            korean_turn = True
+        if msg_index == last_user_idx:
+            korean_turn = msg_had_segment
+            korean_kept = msg_kept
 
     return SegmentPlan(
         segments=segments,
         korean_turn=korean_turn,
         parts_skipped_payload=parts_skipped_payload,
+        korean_kept=korean_kept,
     )
 
 
@@ -487,7 +545,7 @@ def inject_instruction(body: dict[str, Any], text: str) -> dict[str, Any]:
         return dict(body)
 
     new_body = dict(body)
-    if messages and isinstance(messages[0], Mapping) and messages[0].get("role") == "system":
+    if messages and isinstance(messages[0], Mapping) and messages[0].get("role") in ("system", "developer"):
         first = messages[0]
         content = first.get("content")
         updated_first = dict(first)

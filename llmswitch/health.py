@@ -8,12 +8,14 @@ from statistics import median
 
 FAILURES_BEFORE_COOLING = 3
 COOLING_S = 60.0
+BURST_S = 1.0  # what fails this soon after a counted failure belongs to the same moment
 FIRST_OUTPUT_SAMPLES = 20  # few enough that the median follows today's speed
 
 
 @dataclass
 class _ModelHealth:
-    failures: int = 0  # in a row
+    failures: int = 0  # in a row, a burst counts once
+    failed_at: float | None = None  # the last one that counted
     cooling_until: float | None = None
     first_ms: deque[int] = field(default_factory=lambda: deque(maxlen=FIRST_OUTPUT_SAMPLES))
 
@@ -21,7 +23,8 @@ class _ModelHealth:
 class Health:
     """``now`` is any steadily growing clock in seconds, the same one for every call.
 
-    Failures keep counting after a cooldown ends: one more failure starts the next one, one success clears all.
+    Failures of the same moment count as one, or a single burst of refused requests would put a model last. They keep
+    counting after a cooldown ends: one more failure starts the next one, one success clears all.
     """
 
     def __init__(self) -> None:
@@ -34,8 +37,12 @@ class Health:
             entry.first_ms.append(first_ms)
         if ok:
             entry.failures = 0
+            entry.failed_at = None
             entry.cooling_until = None
             return
+        if entry.failed_at is not None and now - entry.failed_at < BURST_S:
+            return  # many requests that were refused together say no more than one of them
+        entry.failed_at = now
         entry.failures += 1
         if entry.failures >= FAILURES_BEFORE_COOLING:
             entry.cooling_until = now + COOLING_S

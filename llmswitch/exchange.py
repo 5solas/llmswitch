@@ -9,31 +9,38 @@ import re
 import time
 import traceback
 import uuid
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 from starlette.types import Receive, Scope, Send
 
+from llmswitch import answercheck, network
+from llmswitch.answercheck import AnswerCheck
 from llmswitch.config import Config, ModelSpec
 from llmswitch.dialect import Dialect, UpstreamRequest
 from llmswitch.feed import Feed
+from llmswitch.keys import KeyProblem, usable_key
 from llmswitch.limiter import LimitTimeout
 from llmswitch.records import Record
 from llmswitch.relay import Relay
 from llmswitch.router import UnknownModel, resolve
 from llmswitch.translate.common import KEEPALIVE
-from llmswitch.translate.sse import parse_sse
+from llmswitch.translate.sse import split_events
+from llmswitch.translation import Question
 
 MAX_BODY = 64 * 2**20
 WHOLE_ANSWER_S = 600.0  # waiting and all attempts together, for an answer that is not streamed
 KEEPALIVE_S = 15.0
+TICK_S = 0.25  # how often the check of an answer looks at the clock
+WRITE_S = 600.0  # a paused terminal window may stop a tool from reading for minutes
+LINGER_S = 0.2  # for what a server sends after the closing event
 RETRY_AFTER_S = 10
-TAIL = 8192  # bytes at the end of a stream that are searched for the token count
+TAIL = 8192  # bytes at the end of a stream that are searched for the token count and for how it ended
 MAX_NAME = 100  # characters of an unknown model name that are recorded
 
+_EVENT_ENDS = (b"\n\n", b"\r\n\r\n", b"\r\r")
 _BROKEN = (httpx.HTTPError, OSError)  # no connection, or one that was cut
 _CANARY_RE = re.compile(rb"LLMSWITCH-TEST-[0-9A-Fa-f]{1,64}")
 _JSON = [(b"content-type", b"application/json")]
@@ -76,7 +83,7 @@ class Exchange:
         self._started = False  # the tool has got a status line
         self._complete = False  # it has got a whole stream; whoever hangs up now does no harm
         self._ended = False
-        self._tool_left = False
+        self._stopped_by = "중계기를 멈췄습니다."
         self._rec = Record(ts=time.time(), id=uuid.uuid4().hex[:12], tool=tool)
 
     # ---- lifecycle
@@ -93,8 +100,7 @@ class Exchange:
                     await asyncio.wait({work})
                 if work.cancelled() and not self._complete:
                     self._rec.status = self._rec.status or 499
-                    who = "도구가 연결을 끊었습니다." if self._tool_left else "중계기를 멈췄습니다."
-                    self._rec.error = "답이 끝나기 전에 " + who
+                    self._rec.error = "답이 끝나기 전에 " + self._stopped_by
                 self._rec.total_ms = self._ms()
                 self._relay.records.add(self._rec)
 
@@ -123,8 +129,7 @@ class Exchange:
         while True:
             message = await self._receive()
             if message["type"] == "http.disconnect":
-                self._tool_left = True
-                raise asyncio.CancelledError
+                raise self._gone()
             parts.append(message.get("body", b""))
             size += len(parts[-1])
             if size > MAX_BODY:
@@ -137,8 +142,13 @@ class Exchange:
         while (await self._receive())["type"] != "http.disconnect":
             pass
         if not self._ended and work is not None:
-            self._tool_left = True
+            self._gone()
             work.cancel()
+
+    def _gone(self, how: str = "도구가 연결을 끊었습니다.") -> asyncio.CancelledError:
+        """Note that the tool takes no more. Raising the result ends the request like any other hang-up."""
+        self._stopped_by = how
+        return asyncio.CancelledError()
 
     def _ms(self) -> int:
         return int((time.monotonic() - self._arrived) * 1000)
@@ -150,14 +160,21 @@ class Exchange:
         if self._rec.model:
             headers = [*headers, (b"x-llmswitch-model", quote(self._rec.model, safe="/:@+ ").encode("ascii"))]
         self._started = True
-        await self._send({"type": "http.response.start", "status": status, "headers": headers})
+        await self._put({"type": "http.response.start", "status": status, "headers": headers})
 
     async def _write(self, data: bytes) -> None:
-        await self._send({"type": "http.response.body", "body": data, "more_body": True})
+        await self._put({"type": "http.response.body", "body": data, "more_body": True})
 
     async def _end(self) -> None:
         self._ended = True
-        await self._send({"type": "http.response.body", "body": b"", "more_body": False})
+        await self._put({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def _put(self, message: dict[str, Any]) -> None:
+        try:
+            async with asyncio.timeout(WRITE_S):
+                await self._send(message)
+        except TimeoutError:
+            raise self._gone("도구가 오랫동안 답을 받아 가지 않아 연결을 끊었습니다.") from None
 
     async def _reply(self, reply: Reply) -> None:
         self._rec.error = reply.error
@@ -183,11 +200,14 @@ class Exchange:
         requested = body.get("model")
         if not isinstance(requested, str):
             raise _Refused(400, "요청에 모델 이름(model)이 없습니다.")
-        self._rec.requested = requested[:MAX_NAME]
+        # Half a surrogate pair could not be written to the record.
+        self._rec.requested = requested[:MAX_NAME].encode("utf-8", "replace").decode("utf-8")
 
         relay = self._relay
         relay.reload_if_changed()
         cfg = relay.cfg  # a config saved from here on is for the next request
+        if requested not in cfg.models:
+            requested = self._rec.requested  # a name this long cannot be right, and the answer repeats it
         try:
             route = resolve(requested, cfg, relay.state, relay.health, time.monotonic())
         except UnknownModel as exc:
@@ -197,13 +217,24 @@ class Exchange:
         streaming = body.get("stream") is True
         deadline = self._arrived + (cfg.total_wait_s if streaming else WHOLE_ANSWER_S)
 
+        question = Question(relay.translation, relay.pairs, self._dialect, body)
         reply = None
+        missing = ""
         for name in route.candidates:
             spec = cfg.models[name]
-            self._rec.model = name
-            self._rec.upstream_model = spec.model_id
-            self._rec.fallback_from = assigned if name != assigned else None
-            key = _usable_key(spec)
+            try:
+                key = usable_key(spec)
+            except KeyProblem as exc:
+                missing = missing or str(exc)
+                if name != assigned:
+                    continue  # nobody asked for this model by name, so its key is no news
+                self._asking(spec, None)
+                raise _Refused(401, str(exc)) from None
+            self._asking(spec, assigned if name != assigned else None)
+            # A model's slot is for its own work only, so the question is translated first.
+            prepared, check = await question.prepare(cfg, self._rec, relay.state.translate[name], deadline)
+            request = self._dialect.request(prepared, spec, key)
+            question.inspect(request.content, self._rec)
             queued = time.monotonic()
             try:
                 ticket = await relay.limiter.acquire(name, route.role, deadline)
@@ -211,25 +242,38 @@ class Exchange:
                 return self._own_reply(503, "%s 잠시 뒤 다시 시도하세요." % exc)
             finally:
                 self._rec.wait_ms += int((time.monotonic() - queued) * 1000)
+            english = None
             try:
-                request = self._dialect.request(body, spec, key)
                 if streaming:
-                    reply = await self._stream(cfg, spec, key, request, deadline)
+                    reply, english = await self._stream(cfg, spec, key, request, deadline, check)
                 else:
                     reply = await self._whole(spec, key, request, deadline)
             finally:
                 ticket.release()  # before the next model's slot is asked for
+            if english is not None:
+                await self._correct(cfg, english)
+            elif check and reply is not None and reply.status < 300:
+                reply = await self._corrected(cfg, reply)
             if reply is None or not reply.failed:
                 return reply
             relay.health.record(name, False, None, time.monotonic())
+        if reply is None:
+            raise _Refused(401, missing)
         return reply
+
+    def _asking(self, spec: ModelSpec, fallback_from: str | None) -> None:
+        self._rec.model = spec.name
+        self._rec.upstream_model = spec.model_id
+        self._rec.fallback_from = fallback_from
 
     # ---- one attempt
 
     async def _whole(self, spec: ModelSpec, key: str, request: UpstreamRequest, deadline: float) -> Reply:
+        client = self._relay.client
+        outgoing = client.build_request("POST", request.url, content=request.content, headers=request.headers)
         try:
             async with asyncio.timeout(deadline - time.monotonic()):
-                response = await self._relay.client.post(request.url, content=request.content, headers=request.headers)
+                response = await network.send(client, outgoing)
         except TimeoutError:
             return self._too_late(deadline)
         except _BROKEN as exc:
@@ -242,85 +286,146 @@ class Exchange:
         return Reply(response.status_code, response.content, _passed_on(response))
 
     async def _stream(
-        self, cfg: Config, spec: ModelSpec, key: str, request: UpstreamRequest, deadline: float
-    ) -> Reply | None:
-        """Wait for the first output, then pass everything on. Only before that may another model take over."""
+        self, cfg: Config, spec: ModelSpec, key: str, request: UpstreamRequest, deadline: float, check: bool
+    ) -> tuple[Reply | None, AnswerCheck | None]:
+        """Wait for the first output, then pass everything on. Only before that may another model take over.
+
+        Returns the reason why there is no answer, or an English answer that the tool has not got yet.
+        """
         client = self._relay.client
+        outgoing = client.build_request("POST", request.url, content=request.content, headers=request.headers)
         began = time.monotonic()
         until = min(began + cfg.first_output_timeout_s, deadline)
         response: httpx.Response | None = None
+        reading: asyncio.Task[None] | None = None
+        whole = False
         try:
             try:
                 async with asyncio.timeout(until - began):
-                    response = await client.send(
-                        client.build_request("POST", request.url, content=request.content, headers=request.headers),
-                        stream=True,
-                    )
+                    response = await network.send(client, outgoing, stream=True)
                     if not response.is_success:
-                        await response.aread()
-                        return self._error_reply(spec, key, response)
-                    chunks = response.aiter_bytes()
-                    head, problem = await self._first_output(spec, key, chunks)
+                        return self._error_reply(spec, key, response), None
+                    feed = Feed(response.aiter_bytes())
+                    reading = asyncio.create_task(feed.fill())
+                    head, problem = await self._first_output(spec, key, feed)
             except TimeoutError:
                 if until == deadline:  # the model did not get its full time
-                    return self._too_late(deadline)
+                    return self._too_late(deadline), None
                 message = "%s 모델이 %g초 안에 답을 시작하지 않았습니다." % (spec.name, cfg.first_output_timeout_s)
-                return self._own_reply(503, message, failed=True)
+                return self._own_reply(503, message, failed=True), None
             except _BROKEN as exc:
-                return self._unreachable(spec, exc)
+                return self._unreachable(spec, exc), None
             if problem is not None:
-                return problem
+                return problem, None
             now = time.monotonic()
             self._relay.health.record(spec.name, True, int((now - began) * 1000), now)
             self._rec.first_ms = self._ms()
             await self._start(response.status_code, _passed_on(response))
-            await self._pass_on(chunks, head)
-            return None
+            whole, english = await self._pass_on(feed, head, AnswerCheck(now) if check else None)
+            return None, english
         finally:
-            if response is not None:
-                await response.aclose()
+            if response is not None and reading is not None:
+                network.release(response, reading, LINGER_S if whole else 0)
 
-    async def _first_output(
-        self, spec: ModelSpec, key: str, chunks: AsyncIterator[bytes]
-    ) -> tuple[bytes, Reply | None]:
+    async def _first_output(self, spec: ModelSpec, key: str, feed: Feed) -> tuple[bytes, Reply | None]:
         """Everything received up to the first output, or the reason why there is none."""
-        seen: list[bytes] = []
+        seen = b""
+        while (events := await feed.take(None)) is not None:
+            seen += events
+            for event in split_events(events):
+                status = self._dialect.error_status(event)
+                if status is not None:
+                    body = json.dumps(event.data, ensure_ascii=False).encode("utf-8", "backslashreplace")
+                    return b"", self._server_error(spec, key, status, body, _JSON)
+                if self._dialect.has_output(event):
+                    return seen, None
+                if self._dialect.is_complete(event.raw):
+                    return b"", self._no_answer(spec)
+        if feed.failure is not None:
+            raise feed.failure
+        return b"", self._no_answer(spec)
 
-        async def noted() -> AsyncIterator[bytes]:
-            async for chunk in chunks:
-                seen.append(chunk)
-                yield chunk
+    async def _pass_on(self, feed: Feed, head: bytes, check: AnswerCheck | None) -> tuple[bool, AnswerCheck | None]:
+        """Relay the answer to its closing event, whether or not the server then hangs up.
 
-        async for event in parse_sse(noted()):
-            status = self._dialect.error_status(event)
-            if status is not None:
-                body = json.dumps(event.data, ensure_ascii=False).encode("utf-8", "backslashreplace")
-                return b"", self._server_error(spec, key, status, body, _JSON)
-            if self._dialect.has_output(event):
-                return b"".join(seen), None
-        message = "%s 모델의 서버가 답 없이 연결을 끝냈습니다." % spec.name
-        return b"", self._own_reply(502, message, failed=True)
-
-    async def _pass_on(self, chunks: AsyncIterator[bytes], head: bytes) -> None:
-        feed = Feed(chunks, head)
-        filling = asyncio.create_task(feed.fill())
-        tail = b""
+        Returns whether that event came, and the check when it holds an English answer back. Once the check has
+        decided anything else, it is dropped and the bytes pass without a look at their events.
+        """
+        events: bytes | None = head
+        end = b""
+        closed = False
+        written = time.monotonic()
         try:
-            while (events := await feed.take(KEEPALIVE_S)) is not None:
+            while events is not None:
                 if events:
-                    tail = (tail + events)[-TAIL:]
-                await self._write(events or KEEPALIVE.raw)
+                    end = events if len(events) > TAIL else (end + events)[-TAIL:]
+                    closed = self._dialect.is_complete(events)
+                out = events or KEEPALIVE.raw
+                if check is not None:
+                    now = time.monotonic()
+                    out = check.feed(events, now)
+                    if check.decided:
+                        self._rec.answer = check.verdict
+                        check = None
+                    if not out and now - written >= KEEPALIVE_S:
+                        out = KEEPALIVE.raw
+                    if out:
+                        written = now
+                self._complete = closed and check is None
+                if out:
+                    await self._write(out)
+                if closed:
+                    break
+                events = await feed.take(KEEPALIVE_S if check is None else min(TICK_S, KEEPALIVE_S))
         finally:
-            self._rec.out_tokens = self._dialect.output_tokens(tail)
-            self._complete = self._dialect.is_complete(tail)
-            filling.cancel()
-            await asyncio.wait({filling})
-        if feed.failure is not None and not self._complete:
+            self._rec.out_tokens = self._dialect.output_tokens(end)
+
+        rest = b""
+        if self._dialect.ends_in_error(end):
+            self._rec.error = "답이 나오던 도중 모델 서버가 오류를 보냈습니다."
+        elif not closed and (feed.failure is not None or not self._dialect.is_finished(end)):
             message = "답이 나오던 도중 모델 서버와 연결이 끊겼습니다. 다시 시도하세요."
             self._rec.error = message
-            await self._write(self._dialect.error_event(message))
-        elif self._dialect.ends_in_error(tail):
-            self._rec.error = "답이 나오던 도중 모델 서버가 오류를 보냈습니다."
+            rest = self._dialect.error_event(message)
+            if check is not None:  # what it holds back comes first
+                rest = check.feed(rest, time.monotonic())
+            elif not end.endswith(_EVENT_ENDS):  # the server stopped inside an event
+                rest = b"\n\n" + rest
+        if check is not None:
+            rest += check.end(time.monotonic())
+            if check.decided:
+                self._rec.answer = check.verdict
+                self._complete = not self._rec.error
+                check = None
+        if rest:
+            await self._write(rest)
+        return closed, check
+
+    # ---- answers in the wrong language
+
+    async def _correct(self, cfg: Config, english: AnswerCheck) -> None:
+        """End a stream with the Korean translation of the answer that was held back."""
+        work = asyncio.create_task(self._relay.translation.to_korean(cfg, english.text))
+        try:
+            while not (await asyncio.wait({work}, timeout=KEEPALIVE_S))[0]:
+                await self._write(KEEPALIVE.raw)
+        finally:
+            work.cancel()
+        korean = work.result()
+        self._rec.answer = "failed" if korean is None else "corrected"
+        self._complete = True
+        await self._write(english.finish(korean))
+
+    async def _corrected(self, cfg: Config, reply: Reply) -> Reply:
+        self._rec.answer, text = answercheck.english_text(reply.body)
+        if not text:
+            return reply
+        korean = await self._relay.translation.to_korean(cfg, text)
+        if korean is None:
+            self._rec.answer = "failed"
+            return reply
+        self._rec.answer = "corrected"
+        return replace(reply, body=answercheck.with_text(reply.body, korean))
 
     # ---- what went wrong
 
@@ -329,6 +434,9 @@ class Exchange:
         return self._own_reply(
             503, "%g초 안에 답을 시작한 모델이 없습니다. 잠시 뒤 다시 시도하세요." % round(seconds, 1)
         )
+
+    def _no_answer(self, spec: ModelSpec) -> Reply:
+        return self._own_reply(502, "%s 모델의 서버가 답 없이 연결을 끝냈습니다." % spec.name, failed=True)
 
     def _unreachable(self, spec: ModelSpec, exc: Exception) -> Reply:
         message = "%s 모델의 서버에 연결하지 못했거나 연결이 끊겼습니다(%s)." % (spec.name, type(exc).__name__)
@@ -362,20 +470,6 @@ def _parse(raw: bytes) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise _Refused(400, "요청 내용을 읽을 수 없습니다. JSON 형식이 아닙니다.")
     return body
-
-
-def _usable_key(spec: ModelSpec) -> str:
-    """The provider's key, "" when it needs none. The value never becomes part of a message."""
-    key = spec.api_key()
-    name = spec.provider.api_key_env
-    if name and not key:
-        raise _Refused(401, "API 키가 없습니다. 환경 변수 %s에 키를 넣은 뒤 다시 시도하세요." % name)
-    if not re.fullmatch("[!-~]*", key):  # it could not be sent, and the failure would quote it
-        raise _Refused(
-            401,
-            "API 키에 빈칸이나 한글처럼 키에 쓸 수 없는 글자가 있습니다. 환경 변수 %s의 값을 다시 넣으세요." % name,
-        )
-    return key
 
 
 def _key_hint(spec: ModelSpec, status: int) -> str:

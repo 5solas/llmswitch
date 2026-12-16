@@ -48,7 +48,7 @@ class Feed:
             self._ended = True
             self._ready.set()
 
-    async def take(self, idle_s: float) -> bytes | None:
+    async def take(self, idle_s: float | None) -> bytes | None:
         """The events that are complete by now; b"" after ``idle_s`` seconds without any; None at the end."""
         if events := self._complete():
             return events

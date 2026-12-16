@@ -4,7 +4,7 @@ import unittest
 from collections.abc import Awaitable, Callable
 from unittest import mock
 
-from llmswitch import exchange
+from llmswitch import exchange, health
 from llmswitch.config import data_dir
 from tests.fakes.fake_model_server import Call, answer_ok, delta, finish
 from tests.server_helpers import NAMES, RelayCase, chat, content_of, wait_until
@@ -94,8 +94,9 @@ class TestRouting(RelayCase):
     async def test_failing_model_is_tried_last_for_a_while(self):
         self.upstream.answer = failing(nemotron=503)
         await self.start_relay()
-        for _ in range(4):
-            await self.post(chat("lead"))
+        with mock.patch.object(health, "BURST_S", 0.0):
+            for _ in range(4):
+                await self.post(chat("lead"))
         self.assertEqual(self.upstream.models_called(), ["nemotron", "inkling"] * 3 + ["inkling"])
         self.assertEqual((await self.record())["fallback_from"], "nemotron")
 

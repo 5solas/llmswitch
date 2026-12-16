@@ -10,10 +10,10 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from llmswitch.translate import common
-from llmswitch.translate.common import Direction, TranslateResult
+from llmswitch.translate.common import Direction
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,12 @@ CREATE TABLE IF NOT EXISTS translations (
 def cache_key(direction: Direction, model_id: str, text: str) -> str:
     """Deterministic SHA-256 cache key scoped by prompt version, model, direction and source text."""
     payload = "%s\0%s\0%s\0%s" % (common.PROMPT_VERSION, model_id, direction, text)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _storable(text: str) -> str:
+    """``text`` without halves of surrogate pairs, which SQLite refuses."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _is_sha_prefix(value: str) -> bool:
@@ -53,8 +58,8 @@ class TranslationCache:
 
     def __init__(self, path: Path | None) -> None:
         self._lock = threading.Lock()
-        self._inflight: dict[str, asyncio.Task[TranslateResult]] = {}
-        self._inflight_waiters: dict[asyncio.Task[TranslateResult], int] = {}
+        self._inflight: dict[str, asyncio.Task[Any]] = {}
+        self._inflight_waiters: dict[asyncio.Task[Any], int] = {}
         self._path: Path | None = None
         self.memory_fallback: bool = False
         self._journal_mode: str = "memory"
@@ -69,7 +74,9 @@ class TranslationCache:
             self._connection, self._journal_mode = self._open_file(target_path)
             self._path = target_path
         except (OSError, sqlite3.Error) as exc:
-            logger.warning("Failed to open translation cache %s (%s); falling back to memory.", target_path, exc)
+            logger.warning(
+                "번역 보관 파일 %s: 열지 못했습니다(%s). 중계기를 끌 때까지만 번역을 기억합니다.", target_path, exc
+            )
             self.memory_fallback = True
             self._connection, self._journal_mode = self._open_memory()
 
@@ -143,7 +150,7 @@ class TranslationCache:
                     target = excluded.target,
                     used = excluded.used
                 """,
-                (key, direction, source, target, now, now),
+                (key, direction, _storable(source), _storable(target), now, now),
             )
             self._connection.commit()
 
@@ -151,17 +158,17 @@ class TranslationCache:
         await asyncio.to_thread(self._put_sync, key, direction, source, target)
 
     @staticmethod
-    def _consume_task_result(done_task: asyncio.Task[TranslateResult]) -> None:
+    def _consume_task_result(done_task: asyncio.Task[Any]) -> None:
         # Retrieve any exception when no caller remains awaiting to avoid warnings on GC.
         if not done_task.cancelled():
             done_task.exception()
 
-    async def once(self, key: str, make: Callable[[], Awaitable[TranslateResult]]) -> TranslateResult:
+    async def once[T](self, key: str, make: Callable[[], Awaitable[T]]) -> T:
         """Deduplicate concurrent translations of the same key within this process."""
         task = self._inflight.get(key)
         if task is None or task.done():
 
-            async def _runner() -> TranslateResult:
+            async def _runner() -> T:
                 return await make()
 
             task = asyncio.create_task(_runner())

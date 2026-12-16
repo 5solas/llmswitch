@@ -10,9 +10,11 @@ from typing import Any, Protocol
 from llmswitch import thinking
 from llmswitch.config import ModelSpec
 from llmswitch.translate.common import SseEvent, sse_event
+from llmswitch.translate.messages import inject_instruction, is_structured_request
 
 _OUTPUT_FIELDS = ("content", "reasoning", "reasoning_content", "tool_calls", "function_call", "refusal")
 _COMPLETION_TOKENS_RE = re.compile(rb'"completion_tokens"\s*:\s*(\d+)')
+_FINISHED_RE = re.compile(rb'"finish_reason"\s*:\s*"')  # a quoted one inside a text would have backslashes
 _DONE_RE = re.compile(rb"^data:\s*\[DONE\]", re.MULTILINE)
 _ERROR_EVENT_RE = re.compile(rb'^data:\s*\{\s*"error"\s*:(?!\s*null)', re.MULTILINE)
 
@@ -25,6 +27,22 @@ class UpstreamRequest:
 
 
 class Dialect(Protocol):
+    def to_view(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The request as the translation functions know it: OpenAI messages, at the same places as in ``body``."""
+        ...
+
+    def apply_view(self, body: dict[str, Any], view: dict[str, Any]) -> dict[str, Any]:
+        """``body`` with the user texts of ``view``."""
+        ...
+
+    def inject_system(self, body: dict[str, Any], text: str) -> dict[str, Any]:
+        """``body`` with ``text`` at the end of its instructions."""
+        ...
+
+    def answer_can_be_checked(self, body: dict[str, Any]) -> bool:
+        """Whether the answer is one text in the OpenAI format, and not data for a program."""
+        ...
+
     def request(self, body: dict[str, Any], spec: ModelSpec, key: str) -> UpstreamRequest:
         """What to send for one candidate. ``body`` is the tool's own and must not be changed."""
         ...
@@ -45,6 +63,10 @@ class Dialect(Protocol):
         """Whether the end of a stream holds the closing event."""
         ...
 
+    def is_finished(self, data: bytes) -> bool:
+        """Whether the model said in the end of a stream that it had no more to say."""
+        ...
+
     def ends_in_error(self, data: bytes) -> bool:
         """Whether the end of a stream holds an error event."""
         ...
@@ -60,6 +82,18 @@ class Dialect(Protocol):
 
 class OpenAIDialect:
     """/chat/completions"""
+
+    def to_view(self, body: dict[str, Any]) -> dict[str, Any]:
+        return body
+
+    def apply_view(self, body: dict[str, Any], view: dict[str, Any]) -> dict[str, Any]:
+        return view
+
+    def inject_system(self, body: dict[str, Any], text: str) -> dict[str, Any]:
+        return inject_instruction(body, text)
+
+    def answer_can_be_checked(self, body: dict[str, Any]) -> bool:
+        return body.get("n") in (None, 1) and not is_structured_request(body)
 
     def request(self, body: dict[str, Any], spec: ModelSpec, key: str) -> UpstreamRequest:
         out = thinking.apply_openai({**spec.sampling, **body}, spec)
@@ -91,13 +125,16 @@ class OpenAIDialect:
         return int(counts[-1]) if counts else 0
 
     def is_complete(self, data: bytes) -> bool:
-        return _DONE_RE.search(data) is not None
+        return b"[DONE]" in data and _DONE_RE.search(data) is not None
+
+    def is_finished(self, data: bytes) -> bool:
+        return _FINISHED_RE.search(data) is not None
 
     def ends_in_error(self, data: bytes) -> bool:
         return _ERROR_EVENT_RE.search(data) is not None
 
     def error(self, status: int, message: str) -> bytes:
-        return json.dumps(_error(status, message), ensure_ascii=False).encode("utf-8")
+        return json.dumps(_error(status, message), ensure_ascii=False).encode("utf-8", "backslashreplace")
 
     def error_event(self, message: str) -> bytes:
         return sse_event(_error(502, message)).raw

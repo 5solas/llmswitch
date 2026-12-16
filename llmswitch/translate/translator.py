@@ -7,14 +7,17 @@ Answer (``en-ko``) translation shares the input circuit breaker and ``input.*`` 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import httpx
 
+from llmswitch import network
 from llmswitch.config import ModelSpec
 from llmswitch.translate.common import (
     PROMPT_VERSION,
@@ -75,6 +78,10 @@ def _restore_outer_whitespace(original_chunk: str, translated_core: str) -> str:
     return leading_whitespace + translated_core + trailing_whitespace
 
 
+# The translator was not asked, or only when the time was nearly over. That says nothing about the translator.
+_NOT_ASKED = ("busy", "circuit-open")
+
+
 def _is_backend_failure(reason: str) -> bool:
     return reason in ("connect", "timeout", "empty") or reason.startswith("http-")
 
@@ -94,7 +101,10 @@ class Translator:
 
     Answer (``en-ko``) translation shares the input circuit breaker and ``input.*`` settings
     (``temperature``, ``chunk_chars``, ``parallel``, ``breaker_failures``, ``breaker_s``); only
-    ``min_hangul_share`` is read from the ``answer`` section for ``en-ko`` language validation.
+    ``min_hangul_share`` and ``timeout_s`` are read from the ``answer`` section for ``en-ko``.
+    ``slots`` limits the requests that run at the same time; translators can share it. ``timeout_s`` is the time for one
+    request and starts when it has a slot. The deadline of a translation includes the wait for slots; when that was the
+    reason why the time was not enough, the translation fails with "busy", which does not count against the translator.
     """
 
     def __init__(
@@ -103,6 +113,7 @@ class Translator:
         translation: dict[str, Any],
         client: httpx.AsyncClient,
         api_key: str | None,
+        slots: asyncio.Semaphore | None = None,
     ) -> None:
         self._spec = spec
         self._input_config: dict[str, Any] = dict(translation.get("input", {}))
@@ -110,6 +121,7 @@ class Translator:
         self._client = client
         self._api_key = api_key or ""
         self._endpoint = spec.base_url.rstrip("/") + "/chat/completions"
+        self._slots = slots or asyncio.Semaphore(max(1, int(self._input_config.get("parallel", 4))))
         self._consecutive_failures = 0
         self._open_until: float | None = None
         self._trial_in_flight = False
@@ -152,7 +164,7 @@ class Translator:
             self._notify_failure(backend_failure)
             return
 
-        if any_ok or is_trial:
+        if any_ok or (is_trial and first_failure not in _NOT_ASKED):
             self._consecutive_failures = 0
             self._open_until = None
 
@@ -171,19 +183,37 @@ class Translator:
             headers["Authorization"] = "Bearer %s" % self._api_key
         return headers
 
-    async def _call_chunk(self, chunk: str, direction: Direction, deadline: float) -> tuple[str | None, str]:
-        remaining = deadline - _now()
-        if remaining <= 0:
-            return (None, "timeout")
-
+    async def _run_chunk(self, chunk: str, direction: Direction, deadline: float) -> tuple[str | None, str]:
+        """Wait for a slot until ``deadline``, then call the translator with a time limit of its own."""
+        queued = self._slots.locked()
         try:
-            response = await self._client.post(
-                self._endpoint,
-                json=self._build_request_body(chunk, direction),
-                headers=self._build_headers(),
-                timeout=remaining,
+            async with asyncio.timeout(deadline - _now()):
+                await self._slots.acquire()
+        except TimeoutError:
+            return (None, "busy")
+        try:
+            now = _now()
+            if self._open_until is not None and now < self._open_until:  # it failed for others in the meantime
+                return (None, "circuit-open")
+            config = self._input_config if direction == "ko-en" else self._answer_config
+            limit = float(config.get("timeout_s", 30.0))
+            translated, reason = await self._call_chunk(chunk, direction, min(limit, deadline - now))
+            if reason == "timeout" and queued and deadline - now < limit:
+                reason = "busy"
+            return (translated, reason)
+        finally:
+            self._slots.release()
+
+    async def _call_chunk(self, chunk: str, direction: Direction, seconds: float) -> tuple[str | None, str]:
+        try:
+            # Escaped to ASCII, because the text may hold half of a surrogate pair, which UTF-8 cannot.
+            content = json.dumps(self._build_request_body(chunk, direction)).encode("ascii")
+            request = self._client.build_request(
+                "POST", self._endpoint, content=content, headers=self._build_headers(), timeout=seconds
             )
-        except httpx.TimeoutException:
+            async with asyncio.timeout(seconds):
+                response = await network.send(self._client, request)
+        except TimeoutError, httpx.TimeoutException:
             return (None, "timeout")
         except Exception:
             logger.debug("Translator request failed with client exception.", exc_info=True)
@@ -224,12 +254,10 @@ class Translator:
         chunks: list[str],
         direction: Direction,
         deadline: float,
-        semaphore: asyncio.Semaphore,
     ) -> tuple[list[str] | None, str]:
         async def run_chunk(index: int, chunk: str) -> tuple[int, str | None, str]:
-            async with semaphore:
-                translated, reason = await self._call_chunk(chunk, direction, deadline)
-                return (index, translated, reason)
+            translated, reason = await self._run_chunk(chunk, direction, deadline)
+            return (index, translated, reason)
 
         results: list[str] = [""] * len(chunks)
         tasks: list[asyncio.Task[tuple[int, str | None, str]]] = []
@@ -251,16 +279,10 @@ class Translator:
             if remaining_tasks:
                 await asyncio.gather(*remaining_tasks, return_exceptions=True)
 
+        busy = False
         try:
             while pending:
-                remaining = deadline - _now()
-                if remaining <= 0:
-                    await cancel_pending(pending)
-                    return (None, "timeout")
-                done, pending = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
-                if not done:
-                    await cancel_pending(pending)
-                    return (None, "timeout")
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                 for completed in done:
                     try:
                         index, translated, reason = completed.result()
@@ -268,6 +290,9 @@ class Translator:
                         logger.debug("Translator chunk task failed unexpectedly.", exc_info=True)
                         await cancel_pending(pending)
                         return (None, "connect")
+                    if reason == "busy":  # the time is over for all; another one may know more about the translator
+                        busy = True
+                        continue
                     if reason or translated is None:
                         await cancel_pending(pending)
                         return (None, reason or "empty")
@@ -276,7 +301,7 @@ class Translator:
             await cancel_pending(pending)
             raise
 
-        return (results, "")
+        return (None, "busy") if busy else (results, "")
 
     def _validate(self, source: str, restored: str, direction: Direction) -> str:
         if not restored.strip():
@@ -308,7 +333,6 @@ class Translator:
         masked: Masked,
         direction: Direction,
         deadline: float,
-        semaphore: asyncio.Semaphore,
     ) -> TranslateResult:
         started = _now()
 
@@ -318,12 +342,12 @@ class Translator:
             return TranslateResult(ok=False, text=text, reason=reason, ms=elapsed_ms)
 
         if deadline <= started:
-            return fail("timeout")
+            return fail("busy")
 
         chunk_chars = max(1, int(self._input_config.get("chunk_chars", 4000)))
         chunks = split_chunks(masked.text, chunk_chars)
 
-        translated_chunks, chunk_error = await self._translate_chunks(chunks, direction, deadline, semaphore)
+        translated_chunks, chunk_error = await self._translate_chunks(chunks, direction, deadline)
         if chunk_error or translated_chunks is None:
             return fail(chunk_error or "empty")
 
@@ -371,11 +395,8 @@ class Translator:
                 results[item] = TranslateResult(ok=False, text=item, reason="circuit-open", ms=0)
             return results
 
-        parallel = max(1, int(self._input_config.get("parallel", 4)))
-        semaphore = asyncio.Semaphore(parallel)
         tasks = [
-            asyncio.create_task(self._translate_one(item, masked, direction, deadline, semaphore))
-            for item, masked in to_translate
+            asyncio.create_task(self._translate_one(item, masked, direction, deadline)) for item, masked in to_translate
         ]
         try:
             batch_results = await asyncio.gather(*tasks)
@@ -405,6 +426,11 @@ class Translator:
                 if not backend_failure and _is_backend_failure(result.reason):
                     backend_failure = result.reason
 
+        if backend_failure:  # the others waited for this one
+            for item, result in results.items():
+                if result.reason == "busy":
+                    results[item] = replace(result, reason=backend_failure)
+
         self._finish_request(
             is_trial=is_trial,
             backend_failure=backend_failure,
@@ -423,5 +449,5 @@ class Translator:
         direction: Direction,
         deadline: float,
     ) -> dict[str, TranslateResult]:
-        """Translate unique ``texts`` concurrently under one shared parallelism limit and deadline."""
+        """Translate unique ``texts`` concurrently before one shared deadline."""
         return await self._translate_batch(texts, direction, deadline)

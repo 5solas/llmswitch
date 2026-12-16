@@ -18,6 +18,7 @@ from llmswitch.health import Health
 from llmswitch.limiter import Limiter
 from llmswitch.records import Pairs, Records
 from llmswitch.state import State
+from llmswitch.translation import Translation
 
 CONNECT_S = 10.0
 SILENCE_S = 600.0  # a started answer that stays silent this long is given up; a dead connection would hold its slot
@@ -56,6 +57,7 @@ class Relay:
         self.pairs = Pairs()
         self.client = client or new_client()
         self._own_client = client is None
+        self.translation = Translation(self.client)
         self._running = 0
         self._loaded: tuple[int, int] | None = None  # which version of the file is in use
         self.reload_if_changed()
@@ -102,4 +104,5 @@ class Relay:
             await asyncio.sleep(0.01)
         if self._own_client:
             await self.client.aclose()
+        self.translation.close()
         self.records.close()

@@ -93,6 +93,10 @@ class TestOpenAIStream(unittest.TestCase):
         self.assertEqual(OPENAI.output_tokens(b'{"content": "\\"completion_tokens\\": 7"}'), 0)
         self.assertTrue(OPENAI.is_complete(b'data: {"choices":[]}\n\ndata: [DONE]\n\n'))
         self.assertFalse(OPENAI.is_complete(b'data: {"choices":[{"delta":{"content":"data: [DONE]"}}]}\n\n'))
+        self.assertFalse(OPENAI.is_complete(b'data: {"choices":[]}\n\n: [DONE]\n\n'))
+        self.assertTrue(OPENAI.is_finished(b'data: {"choices":[{"delta":{},"finish_reason": "stop"}]}\n\n'))
+        self.assertFalse(OPENAI.is_finished(b'data: {"choices":[{"delta":{},"finish_reason":null}]}\n\n'))
+        self.assertFalse(OPENAI.is_finished(b'{"delta":{"content":"\\"finish_reason\\": \\"stop\\""}}'))
         self.assertTrue(OPENAI.ends_in_error(b'data: {"choices":[]}\n\ndata: {"error": {"code": 500}}\n\n'))
         self.assertFalse(OPENAI.ends_in_error(b'data: {"choices":[{"delta":{"content":"data: {\\"error\\""}}]}\n\n'))
 
@@ -104,6 +108,8 @@ class TestOpenAIStream(unittest.TestCase):
         event = OPENAI.error_event("끊김")
         self.assertTrue(event.startswith(b"data: ") and event.endswith(b"\n\n"))
         self.assertEqual(json.loads(event[6:])["error"]["message"], "끊김")
+        self.assertEqual(json.loads(OPENAI.error(404, "\ud800"))["error"]["message"], "\ud800")
+        self.assertEqual(json.loads(OPENAI.error_event("\ud800")[6:])["error"]["message"], "\ud800")
 
 
 if __name__ == "__main__":

@@ -167,13 +167,13 @@ class TestSecrets(RelayCase):
 
         async def answer(call: Call) -> None:
             if call.model == "gemma":
-                text = "bad key %s for: %s" % (call.headers["authorization"], call.body["messages"][0]["content"])
-                return await call.reply(call.body["seed"], {"error": {"message": text}})
+                text = "bad key %s for: %s" % (call.headers["authorization"], call.body["messages"][-1]["content"])
+                return await call.reply(call.body.get("seed", 500), {"error": {"message": text}})
             await call.text("secret answer")
 
         self.upstream.answer = answer
         await self.start_relay()
-        with self.assertNoLogs("llmswitch"):
+        with self.assertLogs("llmswitch") as logged:
             for body in (
                 chat("lead", secret_text + " LLMSWITCH-TEST-0a1b LLMSWITCH-TEST-c0ffee"),
                 chat("gemma", secret_text, seed=400),
@@ -181,6 +181,9 @@ class TestSecrets(RelayCase):
                 chat("gemma", secret_text, seed=500),
             ):
                 self.assertNotIn(KEY, (await self.post(body)).text)
+        self.assertEqual(len(logged.output), 1)  # gemma also refuses to translate the first question
+        self.assertNotIn(KEY, logged.output[0])
+        self.assertNotIn(secret_text, logged.output[0])
         await self.stop_relay()
         logs = [path.read_text("utf-8") for path in self.home.rglob("*.jsonl")]
         self.assertEqual(len("".join(logs).splitlines()), 4)

@@ -1,4 +1,4 @@
-"""The way to a model server: the proxy and certificate settings of this computer.
+"""The way to a model server: proxy and certificate settings of this computer, and requests that can be cancelled.
 
 A proxy counts only when an environment variable names it, as in the relay. Python would also take the one from the
 Windows settings, but without the exceptions listed there, and only until any proxy variable is set, even NO_PROXY.
@@ -8,9 +8,12 @@ Only names of environment variables leave this module. A proxy address may hold 
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import os
 import urllib.request
+from collections.abc import Coroutine
+from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import getproxies_environment
 
@@ -25,6 +28,88 @@ class UnusableSetting(httpx.TransportError):
     def __init__(self, setting: str) -> None:
         super().__init__("%s cannot be used" % setting)
         self.setting = setting
+
+
+_cleaning: set[asyncio.Task[None]] = set()  # the event loop itself would forget running tasks
+
+
+async def send(client: httpx.AsyncClient, request: httpx.Request, *, stream: bool = False) -> httpx.Response:
+    """``client.send()`` that returns at once when it is cancelled and still leaves nothing in the connection pool.
+
+    httpx keeps a connection as busy for ever when a cancellation strikes between its opening and its first use, or
+    while it is being given back. So the sending runs in a task of its own, which is stopped once and never then.
+    A streamed response has its body already when the status is an error.
+    """
+    steps = _Steps()
+    request.extensions = {**request.extensions, "trace": steps}
+    task = asyncio.create_task(_send(client, request, stream))
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        steps.stop(task)
+        _in_background(_close_unwanted(task))
+        raise
+    return task.result()
+
+
+def release(response: httpx.Response, reading: asyncio.Task[None], linger_s: float = 0.0) -> None:
+    """Close a streamed response of ``send`` that ``reading`` reads from, in the background.
+
+    A complete answer may get ``linger_s`` for its last bytes: only then can its connection be used again.
+    """
+    _in_background(_close(response, reading, linger_s))
+
+
+class _Steps:
+    """Follows one request through httpx, which calls this before and after every step (its "trace" extension)."""
+
+    def __init__(self) -> None:
+        self._delicate = False  # httpx could not clean up after a cancellation right now
+        self._stopped = False
+
+    async def __call__(self, step: str, info: dict[str, Any]) -> None:
+        if step.endswith(("connect_tcp.complete", "start_tls.started", "response_closed.started")):
+            self._delicate = True
+        elif step.endswith("send_request_headers.started"):
+            self._delicate = False
+            if self._stopped:
+                raise asyncio.CancelledError
+
+    def stop(self, task: asyncio.Task[Any]) -> None:
+        """Cancel the task that runs the request, now or at the next good moment. Giving back ends by itself."""
+        if self._delicate:
+            self._stopped = True
+        else:
+            task.cancel()
+
+
+async def _send(client: httpx.AsyncClient, request: httpx.Request, stream: bool) -> httpx.Response:
+    response = await client.send(request, stream=stream)
+    if stream and not response.is_success:
+        try:
+            await response.aread()
+        finally:
+            await response.aclose()
+    return response
+
+
+async def _close_unwanted(task: asyncio.Task[httpx.Response]) -> None:
+    await asyncio.wait({task})
+    if not task.cancelled() and task.exception() is None:
+        await task.result().aclose()
+
+
+async def _close(response: httpx.Response, reading: asyncio.Task[None], linger_s: float) -> None:
+    await asyncio.wait({reading}, timeout=linger_s)
+    response.request.extensions["trace"].stop(reading)
+    await asyncio.wait({reading})
+    await response.aclose()
+
+
+def _in_background(work: Coroutine[Any, Any, None]) -> None:
+    task = asyncio.create_task(work)
+    _cleaning.add(task)
+    task.add_done_callback(_cleaning.discard)
 
 
 class _Unusable(httpx.AsyncBaseTransport):

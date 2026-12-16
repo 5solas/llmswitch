@@ -6,7 +6,7 @@ import unittest
 from collections.abc import AsyncIterator
 
 from llmswitch.translate.common import SseEvent
-from llmswitch.translate.sse import parse_sse
+from llmswitch.translate.sse import parse_sse, split_events
 
 
 async def events_of(wire: bytes, size: int = 0) -> list[SseEvent]:
@@ -60,3 +60,31 @@ class ParseSseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_stream_has_no_events(self) -> None:
         self.assertEqual(await events_of(b""), [])
+
+
+class SplitEventsTest(unittest.TestCase):
+    def test_raw_parts_give_the_bytes_back(self) -> None:
+        for wire in (
+            b'data: {"a": 1}\n\n: keep-alive\r\n\r\ndata:{"b": "\xed\x95\x9c"}\r\n\r\nevent: x\ndata: [DONE]\n\n',
+            b'data: {"a": 1}\r\rdata: [DONE]\r\r',
+            b'\n\ndata: {"a": 1}\n\n\n\n\ndata: [DONE]\n\n\n',
+            b"\n\n",
+            b"",
+        ):
+            with self.subTest(wire=wire):
+                events = split_events(wire)
+                self.assertEqual(b"".join(event.raw for event in events), wire)
+                self.assertEqual([event.done for event in events if event.done], [True] * wire.count(b"[DONE]"))
+                self.assertEqual([event.data for event in events if event.data][:1], [{"a": 1}] * (b"a" in wire))
+
+    def test_end_of_a_stream_gets_its_blank_line(self) -> None:
+        for tail in (b"", b"\n", b"\r\n", b"\r"):
+            with self.subTest(tail=tail):
+                first, last = split_events(b'data: {"a":\ndata: 2}\n\ndata: {"tail": true}' + tail)
+                self.assertEqual((first.data, last.data), ({"a": 2}, {"tail": True}))
+                followed = split_events(last.raw + first.raw)
+                self.assertEqual([event.data for event in followed if event.data], [{"tail": True}, {"a": 2}])
+
+
+if __name__ == "__main__":
+    unittest.main()

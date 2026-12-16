@@ -21,18 +21,26 @@ class TestHealth(unittest.TestCase):
         self.assertFalse(self.health.cooling("inkling", 162.0))
         self.assertFalse(self.health.cooling("gemma", 102.0))
 
+    def test_burst_counts_once(self) -> None:
+        for start in (100.0, 130.0):
+            for number in range(24):
+                self.health.record("inkling", False, None, start + number / 100)
+            self.assertFalse(self.health.cooling("inkling", start + 0.5))
+        self.health.record("inkling", False, None, 160.0)
+        self.assertTrue(self.health.cooling("inkling", 160.0))
+
     def test_success_resets_the_count_and_ends_cooling(self) -> None:
-        for ok in (False, False, True, False, False):
-            self.health.record("inkling", ok, None, 0.0)
-        self.assertFalse(self.health.cooling("inkling", 0.0))
-        self.health.record("inkling", False, None, 0.0)
-        self.assertTrue(self.health.cooling("inkling", 1.0))
-        self.health.record("inkling", True, 10, 2.0)
-        self.assertFalse(self.health.cooling("inkling", 2.0))
+        for now, ok in enumerate((False, False, True, False, False)):
+            self.health.record("inkling", ok, None, float(now * 10))
+        self.assertFalse(self.health.cooling("inkling", 40.0))
+        self.health.record("inkling", False, None, 50.0)
+        self.assertTrue(self.health.cooling("inkling", 51.0))
+        self.health.record("inkling", True, 10, 52.0)
+        self.assertFalse(self.health.cooling("inkling", 52.0))
 
     def test_still_failing_after_cooling_cools_again_at_once(self) -> None:
-        for _ in range(3):
-            self.health.record("inkling", False, None, 0.0)
+        for now in (0.0, 1.0, 2.0):
+            self.health.record("inkling", False, None, now)
         self.health.record("inkling", False, None, 70.0)
         self.assertTrue(self.health.cooling("inkling", 71.0))
 

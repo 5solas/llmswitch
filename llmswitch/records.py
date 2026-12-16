@@ -112,6 +112,8 @@ class Pairs:
         self._pairs: deque[dict[str, Any]] = deque(maxlen=KEEP_PAIRS)
 
     def add(self, *, tool: str, model: str, source: str, english: str) -> None:
+        # Half a surrogate pair could not be sent to the web page.
+        source, english = (text.encode("utf-8", "replace").decode("utf-8") for text in (source, english))
         self._pairs.appendleft({"ts": time.time(), "tool": tool, "model": model, "source": source, "english": english})
 
     def recent(self, n: int) -> list[dict[str, Any]]:
