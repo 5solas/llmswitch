@@ -20,6 +20,8 @@ RESTART_RELAY = (
     "새 터미널에서 이 명령을 차례로 실행해 중계기를 다시 켜세요. 켜져 있던 중계기는 예전 값을 계속 씁니다:\n"
     "  llm stop\n  llm start"
 )
+START_RELAY = "이 명령으로 중계기를 켜세요:\n  llm start"
+START_AGAIN = "이 명령을 차례로 실행해 다시 켜세요:\n  llm stop\n  llm start"
 CHECK_AGAIN = "잠시 뒤 다시 확인하세요:\n  llm check"
 
 
