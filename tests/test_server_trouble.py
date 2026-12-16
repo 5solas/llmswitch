@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
+import socket
 import unittest
+import urllib.request
+from typing import Any
 from unittest.mock import patch
 
 from llmswitch import probe
@@ -12,17 +16,25 @@ from llmswitch.config import Provider, load_config
 from llmswitch.contracts import Finding
 from tests.fakes.fake_provider import CERTIFICATE
 from tests.fakes.fake_proxy import FakeProxy
-from tests.test_check import CONFIG, FAIL, KEY, KEY_ENV, CheckCase, healthy, number
+from tests.test_check import CONFIG, FAIL, KEY, KEY_ENV, OK, CheckCase, healthy, number
 
 HOST = "llm.corp.example"
 ADDRESS = "http://%s:8000/v1" % HOST
+OUTSIDE = "api.outside.example"
 SETTINGS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR")
 UNASKED = {4, 5, 6, 7, 8, 9, 13}
 
 
 class NetworkCase(CheckCase):
-    def computer(self, **settings: str) -> dict[str, str]:
-        """Gives this process exactly these network settings, and returns them as the environment of a check."""
+    def computer(self, windows: str = "", **settings: str) -> dict[str, str]:
+        """Gives this process exactly these network settings, and returns them as the environment of a check.
+
+        ``windows`` is the proxy address in the Windows settings.
+        """
+        proxies = {"http": windows, "https": windows} if windows else {}
+        registry = patch.object(urllib.request, "getproxies_registry", lambda: dict(proxies), create=True)
+        registry.start()
+        self.addCleanup(registry.stop)
         names = {name for setting in SETTINGS for name in (setting, setting.lower())}
         kept = {name: value for name, value in os.environ.items() if name not in names}
         patcher = patch.dict(os.environ, kept | settings, clear=True)
@@ -146,6 +158,87 @@ class TestProxyInTheWay(NetworkCase):
                 self.computer(**settings)
                 self.assertEqual(probe.proxy_setting(ADDRESS), expected)
                 self.assertEqual(probe.proxy_setting("http://127.0.0.1:8000/v1"), "")
+
+
+class TestWindowsProxy(NetworkCase):
+    """The relay uses a proxy only when a variable names it, so the check must not follow the Windows settings."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        look_up = socket.getaddrinfo
+
+        def company_dns(host: Any, *args: Any, **kwargs: Any) -> Any:
+            name = host.decode() if isinstance(host, bytes) else host
+            if name == OUTSIDE:
+                raise socket.gaierror("only the proxy can reach it")
+            return look_up("127.0.0.1" if name == HOST else name, *args, **kwargs)
+
+        patcher = patch.object(socket, "getaddrinfo", company_dns)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def two_servers(self) -> None:
+        """nemotron and gemma run on a server inside the company, inkling on one that only the proxy can reach."""
+        self.serve(healthy())
+        self.edit("//127.0.0.1:", "//%s:" % HOST)
+        self.edit("[models.nemotron]", '[providers.outside]\nbase_url = "https://%s/v1"\n\n[models.nemotron]' % OUTSIDE)
+        self.edit("[models.inkling]\n", '[models.inkling]\nprovider = "outside"\n')
+
+    def connections(self, env: dict[str, str]) -> dict[str, Finding]:
+        findings = self.run_checks(env=env)
+        self.assertNotIn("proxy-password", format_findings(findings))
+        return {f.title.rpartition(": ")[2]: f for f in findings if number(f) == 3}
+
+    def test_advice_for_one_server_keeps_the_other_one_working(self) -> None:
+        self.two_servers()
+        with FakeProxy(502) as proxy:
+            before = self.connections(self.computer(windows=proxy.url))
+            self.assertEqual(proxy.requests, [])
+            self.assertEqual({name: f.status for name, f in before.items()}, {"company": OK, "outside": FAIL})
+            self.assertIn("Windows", before["outside"].detail)
+            saved = dict(re.findall(r'^  setx (\w+) "(.+)"$', before["outside"].fix, re.MULTILINE))
+            self.assertEqual(
+                saved,
+                {
+                    "HTTP_PROXY": "http://프록시주소:포트",
+                    "HTTPS_PROXY": "http://프록시주소:포트",
+                    "NO_PROXY": "%s,127.0.0.1,localhost" % HOST,
+                },
+            )
+            self.assertIn("\n  llm stop\n  llm start", before["outside"].fix)
+
+            values = {name: value.replace("http://프록시주소:포트", proxy.url) for name, value in saved.items()}
+            after = self.connections(self.computer(windows=proxy.url, **values))
+            self.assertEqual(after["company"].status, OK)
+            self.assertEqual(set(proxy.requests), {"CONNECT %s:443" % OUTSIDE})
+
+    def test_model_list_command_gives_the_same_advice(self) -> None:
+        self.two_servers()
+        env = self.computer(windows="http://127.0.0.1:9", NO_PROXY=".corp.example")
+        (finding,) = (f for f in compare_models(load_config(self.path), env=env) if f.status == FAIL)
+        self.assertIn('\n  setx HTTPS_PROXY "', finding.fix)
+        self.assertIn('\n  setx NO_PROXY ".corp.example,%s,127.0.0.1,localhost"' % HOST, finding.fix)
+
+    def test_no_proxy_alone_is_never_advised_without_a_proxy_variable(self) -> None:
+        for windows in ("http://127.0.0.1:9", "socks4://127.0.0.1:9", "http://proxy:port"):
+            with self.subTest(windows=windows):
+                self.write(CONFIG % {"url": "http://%s/v1" % OUTSIDE})
+                finding = self.connection(self.computer(windows=windows))
+                self.assertEqual("setx NO_PROXY" in finding.fix, "setx HTTP_PROXY" in finding.fix)
+                self.assertIn("VPN", finding.fix)
+
+    def test_only_missing_variables_are_advised(self) -> None:
+        self.write(CONFIG % {"url": "https://%s/v1" % OUTSIDE})
+        finding = self.connection(self.computer(windows="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9"))
+        self.assertIn('\n  setx HTTPS_PROXY "', finding.fix)
+        self.assertNotIn("setx HTTP_PROXY", finding.fix)
+
+    def test_server_that_is_an_exception_or_without_windows_proxy(self) -> None:
+        self.write(CONFIG % {"url": "https://%s/v1" % OUTSIDE})
+        for settings in ({"windows": "http://127.0.0.1:9", "NO_PROXY": "outside.example"}, {}):
+            with self.subTest(settings=settings):
+                finding = self.connection(self.computer(**settings))
+                self.assertNotIn("프록시", finding.detail + finding.fix)
 
 
 class TestCertificates(NetworkCase):

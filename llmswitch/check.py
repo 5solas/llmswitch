@@ -40,6 +40,7 @@ from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
 from llmswitch.errors import LlmSwitchError
 from llmswitch.modelnames import resembling, short_name
+from llmswitch.network import proxy_setting
 from llmswitch.probe import Facts, ModelList, TimeLimits
 from llmswitch.serveradvice import chat_trouble, server_trouble
 from llmswitch.translate import quality
@@ -141,7 +142,8 @@ def compare_models(
         else:
             key = key_state(cfg, provider, keys[name])
             needs_key = found.status in (401, 403) and key.status == FAIL
-            trouble = [key if needs_key else server_trouble(cfg, provider, found, machine.no_proxy())]
+            direct = _direct_hosts(providers, lists)
+            trouble = [key if needs_key else server_trouble(cfg, provider, found, machine.no_proxy(), direct)]
         findings += joined("서버의 모델 목록", trouble)
     return findings
 
@@ -260,7 +262,8 @@ class _Checker:
             refused = ModelList("http", chats[0].status, chats[0].setting)
             return server_trouble(self.cfg, provider, refused, self.machine.no_proxy())
         if found.problem and not any(not chat.problem for chat in chats):
-            return server_trouble(self.cfg, provider, found, self.machine.no_proxy())
+            direct = _direct_hosts(self.providers, self.facts.lists)
+            return server_trouble(self.cfg, provider, found, self.machine.no_proxy(), direct)
         return Result(provider.name, OK, "%s에 연결했습니다." % provider.base_url)
 
     def _contexts(self, spec: ModelSpec) -> dict[str, int | None]:
@@ -578,6 +581,16 @@ def _new_model(cfg: Config, provider: Provider, name: str, model_id: str, limit:
         "그다음 이 명령을 차례로 실행하세요:\n  llm check\n  llm install\n  llm set lead %s" % name,
     )
     return Finding(OK, title, detail, fix)
+
+
+def _direct_hosts(providers: Mapping[str, Provider], lists: Mapping[str, ModelList]) -> list[str]:
+    """The servers that were reached without a proxy."""
+    urls = [
+        providers[name].base_url
+        for name, found in lists.items()
+        if found.problem not in ("connect", "timeout", "setting")
+    ]
+    return list(dict.fromkeys(urlsplit(url).hostname or "" for url in urls if not proxy_setting(url)))
 
 
 def _entries(value: str) -> list[str]:

@@ -23,7 +23,7 @@ from llmswitch.advice import (
     set_no_proxy,
 )
 from llmswitch.config import Config, ModelSpec, Provider
-from llmswitch.network import WINDOWS_PROXY
+from llmswitch.network import unsaved_proxies
 from llmswitch.probe import Chat, ModelList
 
 NO_CREDIT = (
@@ -32,10 +32,16 @@ NO_CREDIT = (
 )
 _WAY = ("connect", "timeout", "format")  # a proxy can cause these, also with a page of its own
 _WAY_STATUS = (403, 502, 503, 504)
+_PROXY_COMMAND = '  setx %s "http://프록시주소:포트"'
 
 
-def server_trouble(cfg: Config, provider: Provider, found: ModelList, no_proxy: Iterable[str] = ()) -> Result:
-    """Why the server of ``provider`` cannot be used. ``found`` has a problem; ``no_proxy`` is what NO_PROXY holds."""
+def server_trouble(
+    cfg: Config, provider: Provider, found: ModelList, no_proxy: Iterable[str] = (), direct: Iterable[str] = ()
+) -> Result:
+    """Why the server of ``provider`` cannot be used. ``found`` has a problem.
+
+    ``no_proxy`` is what NO_PROXY holds. ``direct`` are hosts that work without a proxy and must go on doing so.
+    """
     entries = list(no_proxy)
     host = urlsplit(provider.base_url).hostname or ""
     if found.problem == "setting":
@@ -49,7 +55,13 @@ def server_trouble(cfg: Config, provider: Provider, found: ModelList, no_proxy: 
         detail %= (provider.base_url, found.setting, _number(found.status))
         other = "회사 밖 서버이거나 그래도 같은 문제가 나오면:\n" + _without_proxy(cfg, provider, found).fix
         return Result(provider.name, FAIL, detail, paragraphs(_go_around(host, entries), other))
-    return _without_proxy(cfg, provider, found)
+    trouble = _without_proxy(cfg, provider, found)
+    missing = unsaved_proxies(provider.base_url) if found.problem in ("connect", "timeout") else []
+    if not missing:
+        return trouble
+    detail = " Windows 설정에는 프록시가 있지만, 이 프로그램은 환경 변수에 저장된 프록시만 씁니다."
+    fix = paragraphs(_use_windows_proxy(missing, [*entries, *direct]), "회사 안에 있는 서버라면 " + trouble.fix)
+    return replace(trouble, detail=trouble.detail + detail, fix=fix)
 
 
 def chat_trouble(cfg: Config, spec: ModelSpec, chat: Chat, no_proxy: Iterable[str] = ()) -> Result:
@@ -101,6 +113,19 @@ def _go_around(host: str, entries: list[str]) -> str:
     return paragraphs(lead + set_no_proxy([*entries, host]), NEW_TERMINAL, RESTART_RELAY)
 
 
+def _use_windows_proxy(missing: list[str], around: list[str]) -> str:
+    return paragraphs(
+        "회사 밖에 있는 서버라면 프록시를 환경 변수에 저장해야 합니다. Windows 설정 > 네트워크 및 인터넷 > 프록시에 있는 "
+        "주소와 포트를 아래 명령에 넣어 실행하세요. 모르면 회사 네트워크 담당자에게 물어보세요:",
+        *(_PROXY_COMMAND % name for name in missing),
+        "프록시를 거치면 안 되는 주소도 함께 저장해야 합니다. " + set_no_proxy(around),
+        "이 값들은 이 PC의 다른 프로그램에도 적용됩니다. 프록시를 거치면 안 되는 회사 서버가 더 있으면 그 주소를 "
+        "NO_PROXY 값 끝에 쉼표로 이어 적으세요.",
+        NEW_TERMINAL,
+        RESTART_RELAY,
+    )
+
+
 def _refused_by_proxy(provider: Provider, found: ModelList, host: str, entries: list[str]) -> Result:
     reason = "로그인을 요구하며" if found.status == 407 else "서버로 가는 길을"
     detail = "%s: 서버까지 가지 못했습니다. 중간의 프록시가 %s 막았습니다.%s"
@@ -137,15 +162,12 @@ def _unusable_setting(provider: Provider, setting: str, host: str, entries: list
     elif setting == "NO_PROXY":
         detail += "환경 변수 NO_PROXY에 읽을 수 없는 항목이 있습니다."
         fix = paragraphs("읽을 수 없는 항목을 뺀 값으로 바꿉니다. " + set_no_proxy(_readable(entries)), NEW_TERMINAL)
-    elif setting == WINDOWS_PROXY:
-        detail += "Windows 설정에 적힌 프록시는 이 프로그램이 쓸 수 없는 종류입니다."
-        return Result(provider.name, FAIL, detail, _go_around(host, entries))
     else:
         detail += "환경 변수 %s에 적힌 프록시 주소를 쓸 수 없습니다. http://로 시작하는 주소만 됩니다(socks는 안 됨)."
         detail %= setting
         fix = paragraphs(
             "회사 네트워크 담당자에게 http://로 시작하는 프록시 주소를 물어보고, 그 주소로 바꿔 실행하세요:\n"
-            '  setx %s "http://프록시주소:포트"' % setting,
+            + _PROXY_COMMAND % setting,
             NEW_TERMINAL,
             "프록시가 필요 없는 PC이고 " + forget(setting),
         )
