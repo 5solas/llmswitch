@@ -11,7 +11,7 @@ from llmswitch.config import HOME_ENV, advertised_context
 from llmswitch.contracts import ProcResult
 from llmswitch.errors import InstallError
 from llmswitch.install import apply as installer
-from llmswitch.install.apply import KIND_HERMES, Change
+from llmswitch.install.apply import KIND_FILE, KIND_HERMES, Change
 from llmswitch.install.hermesset import format_value
 from llmswitch.tools import hermes
 from tests.fakes.fake_hermes import FakeCommands
@@ -61,6 +61,7 @@ class TestBuild(HermesCase):
         self.run_command.folder = self.home / "elsewhere" / "profile"
         paths = {change.kind: change.path for change in self.build()}
         self.assertEqual(paths[KIND_HERMES], self.home / "elsewhere" / "profile" / "config.yaml")
+        self.assertEqual(paths[KIND_FILE], self.home / "elsewhere" / "profile" / "skills" / "delegate-cli" / "SKILL.md")
 
     def test_a_replaced_home_never_reaches_the_real_hermes_folder(self) -> None:
         with mock.patch.dict(os.environ, {"HERMES_HOME": "C:/real/hermes"}):

@@ -1,4 +1,4 @@
-"""Hermes: model, subagents and auxiliary tasks through the relay.
+"""Hermes: model, subagents and auxiliary tasks through the relay, plus the skill for worker CLIs.
 
 The keys were checked with Hermes 0.19.0, see docs/verified/hermes.md.
 """
@@ -15,12 +15,14 @@ from llmswitch.config import HOME_ENV, ROLES, Config, advertised_context
 from llmswitch.contracts import HermesSetting, RunCommand
 from llmswitch.errors import InstallError
 from llmswitch.install import files, hermesset, proc
-from llmswitch.install.apply import KIND_HERMES, Change
+from llmswitch.install.apply import KIND_FILE, KIND_HERMES, Change
 from llmswitch.install.originals import recorded_path
 from llmswitch.tools import relay_url
 from llmswitch.tools.yamlscan import scalars
 
 COMMAND = "hermes"  # proc.run starts the first one on PATH
+SKILL = Path("skills") / "delegate-cli" / "SKILL.md"  # below the folder that holds config.yaml
+ASSETS = Path(__file__).resolve().parent.parent / "assets" / "hermes"
 
 AUXILIARY = {
     "vision": "build",
@@ -60,7 +62,7 @@ _URL_RE = re.compile(r"https?://[^\s,'\"\]}]+")
 
 
 def build(cfg: Config, home: Path, run: RunCommand = proc.run) -> list[Change]:
-    """The `hermes config` calls, or a note when Hermes is not installed."""
+    """The `hermes config` calls and the skill, or a note when Hermes is not installed."""
     config = _config_path(home, run)
     if config is None:
         missing = _default_folder(home) / "config.yaml"
@@ -75,6 +77,13 @@ def build(cfg: Config, home: Path, run: RunCommand = proc.run) -> list[Change]:
             settings=settings,
             unset=list(UNSET),
             notes=[NEW_SESSION],
+        ),
+        Change(
+            tool="hermes",
+            path=config.parent / SKILL,
+            kind=KIND_FILE,
+            keys=["delegate-cli"],
+            content=(ASSETS / "delegate-cli" / "SKILL.md").read_bytes(),
         ),
     ]
 

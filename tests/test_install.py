@@ -387,7 +387,7 @@ class TestPlan(InstallCase):
             self.apply(*self.plan())
             self.apply(*self.plan())
         after = tree(self.home)
-        for name in (".local/bin/claude-local.cmd", ".local/bin/llm"):
+        for name in (".local/bin/claude-local.cmd", "AppData/Local/hermes/skills/delegate-cli/SKILL.md"):
             self.assertIn(name, after)
         self.assertEqual(after[".claude/settings.json"], b"{}")
         self.assertEqual([name for name in after if name.startswith(".claude/")], [".claude/settings.json"])
