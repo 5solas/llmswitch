@@ -33,7 +33,7 @@ COMMAND = (
     "            <command-args>%s</command-args>"
 )
 MODEL_COMMAND = COMMAND % ("model", "model", "")
-STDOUT = "<local-command-stdout>모델을 \x1b[1mlead\x1b[22m(으)로 바꿨습니다.</local-command-stdout>"
+STDOUT = "<local-command-stdout>모델을 \x1b[1mlead\x1b[22m(으)로 바꿨습니다. 다음 질문부터 이 모델이 답합니다.</local-command-stdout>"
 STDERR = "<local-command-stderr>경고</local-command-stderr>"
 
 
