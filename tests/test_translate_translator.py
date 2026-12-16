@@ -13,29 +13,11 @@ from unittest.mock import patch
 
 import httpx
 
-from llmswitch.site import DEFAULT_TRANSLATION, ModelSpec
+from llmswitch.translate.defaults import DEFAULT_TRANSLATION
 from llmswitch.translate.mask import mask, split_chunks
 from llmswitch.translate.translator import SYSTEM_PROMPTS, Translator, polarity_ok, strip_thought
 from tests.fakes.fake_openai_server import FakeOpenAIServer
-
-
-def _make_spec(
-    base_url: str,
-    *,
-    model_id: str = "gemma-4-26b",
-    output: int = 8192,
-    sampling: dict[str, Any] | None = None,
-) -> ModelSpec:
-    return ModelSpec(
-        alias="fast",
-        provider_id="corp",
-        base_url=base_url,
-        model_id=model_id,
-        context=131072,
-        output=output,
-        family="gemma",
-        sampling=dict(sampling) if sampling is not None else {},
-    )
+from tests.helpers import make_spec
 
 
 def _make_translation(**overrides: Any) -> dict[str, Any]:
@@ -75,7 +57,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         expected_masked = mask(source, "ko-en").text
 
         with FakeOpenAIServer(responder=lambda body: _completion("Please fix the bug in ⟦0⟧.")) as server:
-            spec = _make_spec(server.base_url, model_id="gemma-4-custom", output=4096, sampling={"top_p": 0.9})
+            spec = make_spec(server.base_url, model_id="gemma-4-custom", output=4096, sampling={"top_p": 0.9})
             translation = _make_translation(input={"temperature": 0.2})
 
             async with httpx.AsyncClient(trust_env=False) as client:
@@ -112,7 +94,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(
             responder=lambda body: _completion("<|channel>thought\n<channel|>Fix the bug.")
         ) as server:
-            spec = _make_spec(server.base_url)
+            spec = make_spec(server.base_url)
             async with httpx.AsyncClient(trust_env=False) as client:
                 translator = Translator(spec, _make_translation(), client, api_key=None)
                 result = await translator.translate("버그를 고쳐 줘.", "ko-en", time.monotonic() + 10.0)
@@ -130,7 +112,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
             return _completion("Fix ⟦0⟧")
 
         with FakeOpenAIServer(responder=responder) as server:
-            spec = _make_spec(server.base_url)
+            spec = make_spec(server.base_url)
             async with httpx.AsyncClient(trust_env=False) as client:
                 translator = Translator(spec, _make_translation(), client, api_key=None)
                 result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
@@ -182,7 +164,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
             for name, source, expected_reason, server_kwargs in cases:
                 with self.subTest(case=name):
                     with FakeOpenAIServer(**server_kwargs) as server:
-                        translator = Translator(_make_spec(server.base_url), _make_translation(), client, api_key=None)
+                        translator = Translator(make_spec(server.base_url), _make_translation(), client, api_key=None)
                         result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
                     self.assertFalse(result.ok)
                     self.assertEqual(result.reason, expected_reason)
@@ -191,7 +173,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
             with self.subTest(case="connect"):
                 closed_port = _unused_loopback_port()
                 source = "버그를 고쳐 주세요"
-                spec = _make_spec("http://127.0.0.1:%d/v1" % closed_port)
+                spec = make_spec("http://127.0.0.1:%d/v1" % closed_port)
                 translator = Translator(spec, _make_translation(), client, api_key=None)
                 result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
                 self.assertFalse(result.ok)
@@ -201,7 +183,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
             with self.subTest(case="en-ko-language"):
                 source = "Please fix the bug in this function."
                 with FakeOpenAIServer(responder=lambda body: _completion("Please fix the bug.")) as server:
-                    translator = Translator(_make_spec(server.base_url), _make_translation(), client, api_key=None)
+                    translator = Translator(make_spec(server.base_url), _make_translation(), client, api_key=None)
                     result = await translator.translate(source, "en-ko", time.monotonic() + 10.0)
                 self.assertFalse(result.ok)
                 self.assertEqual(result.reason, "language")
@@ -216,7 +198,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
             return _completion("Change the ⟦0⟧ button label")
 
         with FakeOpenAIServer(responder=responder) as server:
-            spec = _make_spec(server.base_url)
+            spec = make_spec(server.base_url)
             async with httpx.AsyncClient(trust_env=False) as client:
                 translator = Translator(spec, _make_translation(), client, api_key=None)
                 result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
@@ -253,7 +235,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(source=source, reply=reply, polarity_check=check_enabled):
                     with FakeOpenAIServer(responder=lambda body, r=reply: _completion(r)) as server:
                         translation = _make_translation(input={"polarity_check": check_enabled})
-                        translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                        translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
                         result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
                     self.assertEqual(result.ok, expect_ok)
                     self.assertEqual(result.reason, expect_reason)
@@ -296,7 +278,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(responder=fast_responder) as server:
             translation = _make_translation(input={"chunk_chars": chunk_chars, "parallel": parallel})
             async with httpx.AsyncClient(trust_env=False) as client:
-                translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
                 result = await translator.translate(long_text, "ko-en", time.monotonic() + 30.0)
 
         self.assertTrue(result.ok, msg=result.reason)
@@ -312,7 +294,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(responder=slow_responder) as server:
             translation = _make_translation(input={"chunk_chars": chunk_chars, "parallel": parallel})
             async with httpx.AsyncClient(trust_env=False) as client:
-                translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
                 started = time.monotonic()
                 timed_out = await translator.translate(long_text, "ko-en", started + timeout_s)
                 elapsed = time.monotonic() - started
@@ -336,7 +318,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(responder=responder) as server:
             translation = _make_translation(input={"breaker_failures": 3, "breaker_s": 60})
             async with httpx.AsyncClient(trust_env=False) as client:
-                translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
                 translator.on_failure = failures.append
 
                 with patch("llmswitch.translate.translator._now", side_effect=lambda: clock[0]):
@@ -394,7 +376,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
             return _completion("⟦0⟧\n패치 내용입니다:\n⟦1⟧\n완료되었습니다.")
 
         with FakeOpenAIServer(responder=responder) as server:
-            spec = _make_spec(server.base_url)
+            spec = make_spec(server.base_url)
             async with httpx.AsyncClient(trust_env=False) as client:
                 translator = Translator(spec, _make_translation(), client, api_key=None)
                 result = await translator.translate(source, "en-ko", time.monotonic() + 10.0)
@@ -414,7 +396,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
             return _completion("Please fix the second sentence.")
 
         with FakeOpenAIServer(responder=responder) as server:
-            spec = _make_spec(server.base_url)
+            spec = make_spec(server.base_url)
             async with httpx.AsyncClient(trust_env=False) as client:
                 translator = Translator(spec, _make_translation(), client, api_key=None)
                 results = await translator.translate_many(texts, "ko-en", time.monotonic() + 10.0)
@@ -430,7 +412,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(responder=lambda body: _completion("")) as server:
             translation = _make_translation(input={"breaker_failures": 3, "breaker_s": 60})
             async with httpx.AsyncClient(trust_env=False) as client:
-                translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
                 translator.on_failure = failures.append
                 results = await translator.translate_many(["가", "나", "다", "라"], "ko-en", time.monotonic() + 10.0)
 
@@ -447,7 +429,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(responder=lambda body: _completion("Fix X")) as server:
             translation = _make_translation(input={"breaker_failures": 3, "breaker_s": 60})
             async with httpx.AsyncClient(trust_env=False) as client:
-                translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
                 for _ in range(3):
                     result = await translator.translate("X는 고치지 마", "ko-en", time.monotonic() + 10.0)
                     self.assertFalse(result.ok)
@@ -476,7 +458,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(responder=responder) as server:
             translation = _make_translation(input={"breaker_failures": 2, "breaker_s": 60})
             async with httpx.AsyncClient(trust_env=False) as client:
-                translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
 
                 with patch("llmswitch.translate.translator._now", side_effect=lambda: clock[0]):
                     gate.set()
@@ -547,7 +529,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(responder=lambda body: _completion("Please fix the bug.")) as server:
             translation = _make_translation(input={"chunk_chars": 10})
             async with httpx.AsyncClient(trust_env=False) as client:
-                translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
 
                 ws_result = await translator.translate("   ", "ko-en", time.monotonic() + 10.0)
                 self.assertTrue(ws_result.ok)
@@ -586,7 +568,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         source = "첫 번째 한국어 문단입니다.\n\n두 번째 한국어 문단입니다."
         translation = _make_translation(input={"chunk_chars": 20, "parallel": 2})
         async with httpx.AsyncClient(trust_env=False) as client:
-            translator = Translator(_make_spec("http://127.0.0.1:9/v1"), translation, client, api_key=None)
+            translator = Translator(make_spec("http://127.0.0.1:9/v1"), translation, client, api_key=None)
             with patch.object(client, "post", side_effect=exploding_post):
                 result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
 
@@ -610,7 +592,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         with FakeOpenAIServer(responder=responder) as server:
             translation = _make_translation(input={"chunk_chars": 30})
             async with httpx.AsyncClient(trust_env=False) as client:
-                translator = Translator(_make_spec(server.base_url), translation, client, api_key=None)
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
                 result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
 
         self.assertTrue(result.ok, msg=result.reason)

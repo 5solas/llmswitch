@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from llmswitch import winenv
+from llmswitch.errors import ConfigError
+from llmswitch.tomltable import Table, read_toml
 
 ROLES = ("lead", "build", "quick", "review")
 THINKING_LEVELS = ("off", "low", "medium", "high", "default")
@@ -17,6 +23,27 @@ HOST = "127.0.0.1"
 PORT = 8791
 HOME_ENV = "LLMSWITCH_HOME"  # stands in for "~" (tests)
 CONFIG_ENV = "LLMSWITCH_CONFIG"  # path of config.toml
+MAX_PARALLEL = 512
+
+# The keys each table may hold. Any other key is reported, so a typo is never silently ignored.
+_TOP_KEYS = ("provider", "providers", "models", "presets", "routing", "limits", "translation")
+_PROVIDER_KEYS = ("base_url", "anthropic_url", "api_key_env", "anthropic")
+_MODEL_KEYS = (
+    "model_id",
+    "thinking",
+    "context",
+    "translate",
+    "provider",
+    "output",
+    "thinking_style",
+    "parallel",
+    "sampling",
+)
+_ROUTING_KEYS = ("default_preset", "fallback", "first_output_timeout_s", "total_wait_s")
+_LIMITS_KEYS = ("parallel", "lead_extra")
+_TRANSLATION_KEYS = ("translator", "answer_korean")
+# Upper case only: most real keys contain lower case letters or "-", so a key pasted here is caught.
+_ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 @dataclass(frozen=True)
@@ -45,9 +72,20 @@ class ModelSpec:
     def base_url(self) -> str:
         return self.provider.base_url
 
-    def api_key(self, env: Mapping[str, str] | None = None) -> str:
-        """The provider key, or "" when none is configured or found. Never log the result."""
-        raise NotImplementedError
+    def api_key(self, env: Mapping[str, str] | None = None, stored: Callable[[str], str] | None = None) -> str:
+        """The provider key, or "" when none is configured or found. Never log the result.
+
+        Looks in the process environment, then in the environment saved in Windows (``stored``), because a relay
+        started before the key was set does not have it. A given ``env`` is the only place unless ``stored`` is
+        given too.
+        """
+        name = self.provider.api_key_env
+        if not name:
+            return ""
+        if env is None:
+            env = os.environ
+            stored = stored or winenv.stored_env
+        return env.get(name, "").strip() or (stored(name).strip() if stored else "")
 
 
 @dataclass(frozen=True)
@@ -88,9 +126,127 @@ def default_config_path(env: Mapping[str, str] | None = None) -> Path:
 
 def load_config(path: Path) -> Config:
     """Parse and validate. Raises ``ConfigError`` listing every problem at once, in Korean."""
-    raise NotImplementedError
+    path = Path(path)
+    problems: list[str] = []
+    root = Table(read_toml(path), "", _TOP_KEYS, problems)
+    limits = root.table("limits", _LIMITS_KEYS)
+    parallel = limits.integer("parallel", 24, 1, MAX_PARALLEL)
+    lead_extra = limits.integer("lead_extra", 2, 0, MAX_PARALLEL)
+
+    providers = {name: _provider(name, table) for name, table in root.named_tables("providers", _PROVIDER_KEYS).items()}
+    default_provider = root.choice("provider", providers)
+    models = {
+        name: _model(name, table, providers, default_provider, parallel)
+        for name, table in root.named_tables("models", _MODEL_KEYS).items()
+    }
+    for name in models:
+        if name in ROLES:
+            root.problem(
+                "models.%s" % name,
+                "역할 이름(%s)은 모델 이름으로 쓸 수 없습니다. 다른 이름으로 바꾸세요." % ", ".join(ROLES),
+            )
+    presets = {
+        name: {role: table.choice(role, sorted(models)) for role in ROLES}
+        for name, table in root.named_tables("presets", ROLES).items()
+    }
+    routing = root.table("routing", _ROUTING_KEYS)
+    default_preset = routing.choice("default_preset", presets)
+    fallback = routing.choices("fallback", sorted(models))
+    first_output_timeout_s = routing.seconds("first_output_timeout_s", 75)
+    total_wait_s = routing.seconds("total_wait_s", 240)
+
+    section = root.table("translation", _TRANSLATION_KEYS)
+    translation = TranslationConfig(
+        translator=section.choice("translator", sorted(models), "gemma"),
+        answer_korean=section.flag("answer_korean", True),
+    )
+    if translation.translator in models and models[translation.translator].translate:
+        root.problem(
+            "models.%s.translate" % translation.translator,
+            "번역을 맡은 모델(translation.translator)에는 쓸 수 없습니다. 이 줄을 지우거나 false로 바꾸세요.",
+        )
+    _check_context(root, models.values())
+    if problems:
+        raise ConfigError(problems)
+    return Config(
+        path=path,
+        models=models,
+        presets=presets,
+        default_preset=default_preset,
+        fallback=fallback,
+        first_output_timeout_s=first_output_timeout_s,
+        total_wait_s=total_wait_s,
+        parallel=parallel,
+        lead_extra=lead_extra,
+        translation=translation,
+    )
 
 
 def advertised_context(cfg: Config) -> int:
     """Context length told to every tool: safe whichever model a role is switched to."""
-    raise NotImplementedError
+    return _shared_context(cfg.models.values())
+
+
+def _shared_context(models: Iterable[ModelSpec]) -> int:
+    """The smallest context minus the largest answer, and 5 % less because models count tokens differently."""
+    models = list(models)
+    return (min(spec.context for spec in models) - max(spec.output for spec in models)) * 95 // 100
+
+
+def _provider(name: str, table: Table) -> Provider:
+    base_url = table.address("base_url", required=True)
+    # Claude Code's address is derived from base_url by its /v1 ending, unless it is written separately.
+    if base_url and not table.data.get("anthropic_url") and not urlsplit(base_url).path.endswith("/v1"):
+        table.problem("base_url", '주소가 /v1로 끝나야 합니다. 예: "http://서버주소:8000/v1"')
+    api_key_env = table.data.get("api_key_env", "")
+    if not isinstance(api_key_env, str) or (api_key_env and not _ENV_NAME_RE.fullmatch(api_key_env)):
+        table.problem(
+            "api_key_env",
+            "키가 아니라 키를 넣어 둔 환경 변수의 이름을 적으세요. 영어 대문자, 숫자, 밑줄(_)만 씁니다. "
+            '예: "LLMSWITCH_COMPANY_KEY"',
+        )
+        api_key_env = ""
+    return Provider(
+        name=name,
+        base_url=base_url,
+        api_key_env=api_key_env,
+        anthropic=table.choice("anthropic", ANTHROPIC_MODES, "auto"),
+        anthropic_url=table.address("anthropic_url", required=False),
+    )
+
+
+def _model(
+    name: str, table: Table, providers: Mapping[str, Provider], default_provider: str, parallel: int
+) -> ModelSpec:
+    provider = default_provider
+    if "provider" in table.data:
+        provider = table.choice("provider", providers)
+    sampling = table.data.get("sampling", {})
+    if not isinstance(sampling, dict):
+        table.problem("sampling", "{ temperature = 0.6, top_p = 0.95 } 모양으로 적으세요.")
+        sampling = {}
+    return ModelSpec(
+        name=name,
+        provider=providers.get(provider) or Provider(provider, ""),  # the latter only next to a reported problem
+        model_id=table.text("model_id", '서버가 쓰는 모델 이름을 적으세요. 예: "google/gemma-4-26B-A4B-it"'),
+        thinking=table.choice("thinking", THINKING_LEVELS, "default"),
+        context=table.integer("context", 262144, 1),
+        translate=table.flag("translate", False),
+        output=table.integer("output", 16384, 1),
+        thinking_style=table.choice("thinking_style", THINKING_STYLES, "effort"),
+        parallel=table.integer("parallel", parallel, 1, MAX_PARALLEL),
+        sampling=sampling,
+    )
+
+
+def _check_context(root: Table, models: Iterable[ModelSpec]) -> None:
+    models = list(models)
+    if not models or _shared_context(models) > 0:
+        return
+    smallest = min(models, key=lambda spec: spec.context)
+    longest = max(models, key=lambda spec: spec.output)
+    root.problem(
+        "models.%s.context" % smallest.name,
+        "가장 긴 답변 길이인 models.%s.output(%d)보다 커야 합니다. 이 값을 늘리거나 output을 줄이세요."
+        % (longest.name, longest.output),
+    )

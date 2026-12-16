@@ -2,9 +2,9 @@ import json
 import unittest
 from typing import Any
 
-from llmswitch.site import DEFAULT_TRANSLATION
 from llmswitch.translate.answer import AnswerJudge, judge_text, mid_switch
 from llmswitch.translate.common import DONE, NOTICE_TEXT, SseEvent, sse_event
+from llmswitch.translate.defaults import DEFAULT_TRANSLATION
 
 DEFAULT_META: dict[str, Any] = {
     "id": "chatcmpl-test-1",

@@ -27,6 +27,10 @@ select = ["E4", "E7", "E9", "F", "W", "I", "UP", "B"]
 # %-formatting is the house style for messages; rewriting it brings no safety.
 ignore = ["UP031"]
 
+[tool.ruff.format]
+# Code blocks in the documents are sketches with aligned comments, not source files.
+exclude = ["*.md"]
+
 [tool.ty.environment]
 python-version = "3.14"
 

@@ -1,0 +1,455 @@
+"""Tests for reading config.toml and for finding provider keys."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from unittest import mock
+
+from llmswitch import winenv
+from llmswitch.config import ROLES, Config, ModelSpec, TranslationConfig, advertised_context, load_config
+from llmswitch.errors import ConfigError
+from tests.helpers import make_spec
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.toml"
+EXAMPLE_TEXT = EXAMPLE.read_text(encoding="utf-8")
+
+MINIMAL = """\
+provider = "corp"
+[providers.corp]
+base_url = "http://127.0.0.1:9/v1"
+[models.small]
+model_id = "org/small"
+[presets.only]
+lead = "small"
+build = "small"
+quick = "small"
+review = "small"
+[routing]
+default_preset = "only"
+[translation]
+translator = "small"
+"""
+
+
+class ConfigCase(unittest.TestCase):
+    def setUp(self) -> None:
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.path = Path(holder.name) / "config.toml"
+
+    def load(self, text: str) -> Config:
+        self.path.write_text(text, encoding="utf-8")
+        return load_config(self.path)
+
+    def edited(self, *changes: tuple[str, str], text: str = EXAMPLE_TEXT) -> str:
+        """``text`` with the first occurrence of each old part replaced."""
+        for old, new in changes:
+            self.assertIn(old, text)
+            text = text.replace(old, new, 1)
+        return text
+
+    def problems(self, text: str) -> list[str]:
+        with self.assertRaises(ConfigError) as ctx:
+            self.load(text)
+        return ctx.exception.problems
+
+    def problem(self, text: str) -> str:
+        """The only problem of ``text``."""
+        found = self.problems(text)
+        self.assertEqual(len(found), 1, found)
+        return found[0]
+
+
+class LoadTest(ConfigCase):
+    def test_example_loads(self) -> None:
+        cfg = load_config(EXAMPLE)
+        self.assertEqual(cfg.path, EXAMPLE)
+        self.assertEqual(sorted(cfg.models), ["gemma", "inkling", "nemotron"])
+        self.assertEqual(advertised_context(cfg), 233472)
+        inkling = cfg.models["inkling"]
+        self.assertEqual(inkling.provider.name, "deepinfra")
+        self.assertEqual(inkling.base_url, "https://api.deepinfra.com/v1/openai")
+        self.assertEqual(inkling.provider.anthropic_url, "https://api.deepinfra.com/anthropic/v1")
+        self.assertEqual(inkling.provider.anthropic, "native")
+        self.assertEqual(inkling.provider.api_key_env, "DEEPINFRA_API_KEY")
+        self.assertEqual(inkling.model_id, "thinkingmachines/Inkling-2-Small")
+        self.assertEqual((inkling.context, inkling.output, inkling.parallel), (262144, 16384, 24))
+        self.assertEqual({name: spec.thinking for name, spec in cfg.models.items()}["gemma"], "off")
+        self.assertEqual([name for name, spec in cfg.models.items() if spec.translate], ["nemotron"])
+        self.assertEqual(list(cfg.presets), ["inkling", "nemotron", "no-inkling"])
+        self.assertEqual(
+            cfg.presets["nemotron"], {"lead": "nemotron", "build": "nemotron", "quick": "gemma", "review": "inkling"}
+        )
+        self.assertEqual(cfg.default_preset, "nemotron")
+        self.assertEqual(cfg.fallback, ["nemotron", "inkling", "gemma"])
+        self.assertEqual((cfg.first_output_timeout_s, cfg.total_wait_s), (75, 240))
+        self.assertEqual((cfg.parallel, cfg.lead_extra), (24, 2))
+        self.assertEqual(cfg.translation, TranslationConfig("gemma", True))
+
+    def test_switch_provider_only(self) -> None:
+        cfg = self.load(self.edited(('provider = "deepinfra"', 'provider = "company"')))
+        for name in ("gemma", "inkling", "nemotron"):
+            self.assertEqual(cfg.models[name].base_url, "http://CHANGE-ME:8000/v1")
+            self.assertEqual(cfg.models[name].provider.api_key_env, "LLMSWITCH_COMPANY_KEY")
+
+    def test_optional_items_have_defaults(self) -> None:
+        cfg = self.load(MINIMAL)
+        self.assertEqual(cfg.models["small"], ModelSpec("small", cfg.models["small"].provider, "org/small"))
+        self.assertEqual(cfg.fallback, [])
+        self.assertEqual((cfg.first_output_timeout_s, cfg.total_wait_s, cfg.lead_extra), (75, 240, 2))
+        self.assertTrue(cfg.translation.answer_korean)
+
+    def test_model_overrides(self) -> None:
+        text = self.edited(
+            (
+                'model_id = "thinkingmachines/Inkling-2-Small"',
+                'model_id = "x"\nprovider = "company"\noutput = 8000\nparallel = 512\nthinking_style = "template"\n'
+                "sampling = { temperature = 0.6, top_p = 0.95 }",
+            ),
+            ("parallel = 24 ", "parallel = 30 "),
+            ("answer_korean = true", "answer_korean = false"),
+        )
+        cfg = self.load(text)
+        inkling = cfg.models["inkling"]
+        self.assertEqual(inkling.provider.name, "company")
+        self.assertEqual((inkling.output, inkling.parallel, inkling.thinking_style), (8000, 512, "template"))
+        self.assertEqual(inkling.sampling, {"temperature": 0.6, "top_p": 0.95})
+        self.assertEqual((cfg.parallel, cfg.models["gemma"].parallel), (30, 30))
+        self.assertFalse(cfg.translation.answer_korean)
+
+    def test_bom_and_windows_line_ends(self) -> None:
+        self.path.write_bytes(b"\xef\xbb\xbf" + EXAMPLE_TEXT.replace("\n", "\r\n").encode("utf-8"))
+        self.assertEqual(load_config(self.path).default_preset, "nemotron")
+
+    def test_advertised_context_uses_the_worst_model(self) -> None:
+        text = self.edited(
+            ('thinking = "off"\ncontext = 262144', 'thinking = "off"\ncontext = 100001'),
+            ('Inkling-2-Small"', 'Inkling-2-Small"\noutput = 32000'),
+        )
+        self.assertEqual(advertised_context(self.load(text)), 64600)  # 68001 * 0.95, rounded down
+
+
+class AddressTest(ConfigCase):
+    def company(self, address: str, extra: str = "") -> str:
+        return self.edited(('base_url = "http://CHANGE-ME:8000/v1"', 'base_url = "%s"%s' % (address, extra)))
+
+    def test_trailing_slash_is_removed(self) -> None:
+        text = self.company(" http://10.0.0.5:8000/v1/ ", '\nanthropic_url = "http://10.0.0.5:8000/anthropic//"')
+        cfg = self.load(text.replace('provider = "deepinfra"', 'provider = "company"', 1))
+        self.assertEqual(cfg.models["gemma"].base_url, "http://10.0.0.5:8000/v1")
+        self.assertEqual(cfg.models["gemma"].provider.anthropic_url, "http://10.0.0.5:8000/anthropic")
+
+    def test_missing_v1(self) -> None:
+        for address in (
+            "http://10.0.0.5:8000",
+            "http://10.0.0.5:8000/v1/chat/completions",
+            "http://10.0.0.5/v12",
+            "http://v1",
+        ):
+            with self.subTest(address=address):
+                problem = self.problem(self.company(address))
+                self.assertTrue(problem.startswith("providers.company.base_url: "), problem)
+                self.assertIn("/v1", problem)
+
+    def test_v1_is_not_required_with_an_anthropic_address(self) -> None:
+        self.load(self.company("http://10.0.0.5:8000/openai", '\nanthropic_url = "http://10.0.0.5:8000/a"'))
+
+    def test_not_an_address(self) -> None:
+        for address in (
+            "",
+            "10.0.0.5:8000/v1",
+            "ftp://10.0.0.5/v1",
+            "http:///v1",
+            "http://host:port/v1",
+            "http://my host/v1",
+            "http://user:hunter2@host/v1",
+            "http://host/v1?key=hunter2&x=/v1",
+        ):
+            with self.subTest(address=address):
+                problem = self.problem(self.company(address))
+                self.assertTrue(problem.startswith("providers.company.base_url: "), problem)
+                self.assertIn("http://", problem)
+                self.assertNotIn("hunter2", problem)
+
+    def test_bad_anthropic_address(self) -> None:
+        problem = self.problem(self.company("http://h/v1", '\nanthropic_url = "h/anthropic"'))
+        self.assertTrue(problem.startswith("providers.company.anthropic_url: "), problem)
+
+
+class ProblemTest(ConfigCase):
+    def test_all_problems_reported_together(self) -> None:
+        text = self.edited(
+            ('thinking = "high"', 'thinking = "hihg"'),
+            ("context = 262144", "context = 0"),
+            ('review = "nemotron"', 'review = "nemotrom"'),
+        )
+        problems = self.problems(text)
+        self.assertEqual(len(problems), 3, problems)
+        self.assertTrue(problems[0].startswith("models.nemotron.thinking: "), problems)
+        self.assertIn("off, low, medium, high, default", problems[0])
+        self.assertTrue(problems[1].startswith("models.nemotron.context: "), problems)
+        self.assertTrue(problems[2].startswith("presets.no-inkling.review: "), problems)
+        self.assertIn("gemma, inkling, nemotron", problems[2])
+
+    def test_unknown_keys_name_the_closest_valid_key(self) -> None:
+        cases = [
+            (('model_id = "google', 'thinkng = "off"\nmodel_id = "google'), "models.gemma.thinkng", '"thinking"'),
+            (("context = 262144", "Context = 262144"), "models.nemotron.Context", '"context"'),
+            (("lead_extra = 2", "lead_xtra = 2"), "limits.lead_xtra", '"lead_extra"'),
+            (("total_wait_s", "total_wait"), "routing.total_wait", '"total_wait_s"'),
+            (("answer_korean", "answer_korea"), "translation.answer_korea", '"answer_korean"'),
+            (('anthropic = "auto"', 'antropic = "auto"'), "providers.company.antropic", '"anthropic"'),
+            (("[limits]", "[limit]"), "limit", '"limits"'),
+            (('provider = "deepinfra"', 'provider = "deepinfra"\nzzz = 1'), "zzz", "providers"),
+        ]
+        for change, path, hint in cases:
+            with self.subTest(path=path):
+                problem = self.problem(self.edited(change))
+                self.assertTrue(problem.startswith(path + ": "), problem)
+                self.assertIn(hint, problem)
+
+    def test_a_misspelled_role_is_both_unknown_and_missing(self) -> None:
+        problems = self.problems(self.edited(('quick = "gemma"', 'quik = "gemma"')))
+        self.assertEqual(
+            [line.partition(":")[0] for line in problems], ["presets.inkling.quik", "presets.inkling.quick"]
+        )
+        self.assertIn('"quick"', problems[0])
+
+    def test_one_problem_each(self) -> None:
+        cases = [
+            (("context = 262144", 'context = "262144"'), "models.nemotron.context"),
+            (("context = 262144", "context = true"), "models.nemotron.context"),
+            (("context = 262144", "context = 16384"), "models.nemotron.context"),
+            (("context = 262144", "context = 262144\noutput = -1"), "models.nemotron.output"),
+            (("context = 262144", "context = 262144\nparallel = 513"), "models.nemotron.parallel"),
+            (("context = 262144", "context = 262144\nsampling = 1"), "models.nemotron.sampling"),
+            (("context = 262144", 'context = 262144\nthinking_style = "x"'), "models.nemotron.thinking_style"),
+            (("context = 262144", 'context = 262144\nprovider = "x"'), "models.nemotron.provider"),
+            (("translate = true", 'translate = "yes"'), "models.nemotron.translate"),
+            (('model_id = "google/gemma-4-26B-A4B-it"', 'model_id = " "'), "models.gemma.model_id"),
+            (('model_id = "google/gemma-4-26B-A4B-it"\n', ""), "models.gemma.model_id"),
+            (('thinking = "off"', 'thinking = "off"\ntranslate = true'), "models.gemma.translate"),
+            (('provider = "deepinfra"', 'provider = "depinfra"'), "provider"),
+            (('provider = "deepinfra"', ""), "provider"),
+            (('anthropic = "auto"', 'anthropic = "on"'), "providers.company.anthropic"),
+            (('default_preset = "nemotron"', 'default_preset = "x"'), "routing.default_preset"),
+            (('default_preset = "nemotron"', ""), "routing.default_preset"),
+            (('fallback = ["nemotron", ', 'fallback = ["nemotrn", '), "routing.fallback"),
+            (('fallback = ["nemotron", "inkling", "gemma"]', 'fallback = "gemma"'), "routing.fallback"),
+            (("first_output_timeout_s = 75", "first_output_timeout_s = 0"), "routing.first_output_timeout_s"),
+            (("total_wait_s = 240", "total_wait_s = inf"), "routing.total_wait_s"),
+            (("parallel = 24", "parallel = 0"), "limits.parallel"),
+            (("lead_extra = 2", "lead_extra = -1"), "limits.lead_extra"),
+            (('translator = "gemma"', 'translator = "gema"'), "translation.translator"),
+        ]
+        for change, path in cases:
+            with self.subTest(path=path, new=change[1]):
+                problem = self.problem(self.edited(change))
+                self.assertTrue(problem.startswith(path + ": "), problem)
+
+    def test_output_of_one_model_must_fit_the_context_of_every_model(self) -> None:
+        """Tools are told one context length, so the smallest context must hold the largest answer."""
+        text = self.edited(
+            ('thinking = "off"\ncontext = 262144', 'thinking = "off"\ncontext = 20000'),
+            ('Inkling-2-Small"', 'Inkling-2-Small"\noutput = 32000'),
+        )
+        problem = self.problem(text)
+        self.assertTrue(problem.startswith("models.gemma.context: "), problem)
+        self.assertIn("models.inkling.output", problem)
+
+    def test_a_role_name_cannot_be_a_model_name(self) -> None:
+        for role in ROLES:
+            with self.subTest(role=role):
+                problem = self.problem(MINIMAL + '[models.%s]\nmodel_id = "x"\n' % role)
+                self.assertTrue(problem.startswith("models.%s: " % role), problem)
+
+    def test_a_name_with_a_dot_needs_quotes(self) -> None:
+        """TOML reads [models.qwen3.5] as a table "5" inside "qwen3"; the only thing to fix is the name."""
+        block = '[%s]\nmodel_id = "a/b"\ncontext = 262144\n'
+        preset = '[%s]\nlead = "gemma"\nbuild = "gemma"\nquick = "gemma"\nreview = "gemma"\n'
+        cases = [
+            (EXAMPLE_TEXT + "\n" + block % "models.qwen3.5", "models", "qwen3.5"),
+            (EXAMPLE_TEXT + "\n" + block % "models.gemma.4", "models", "gemma.4"),  # next to a real "gemma"
+            (EXAMPLE_TEXT + "\n" + block % "models.gpt.4.1", "models", "gpt.4.1"),
+            (EXAMPLE_TEXT + "\n[models.qwen3.5]\n", "models", "qwen3.5"),
+            (EXAMPLE_TEXT + "\n" + preset % "presets.fast.v2", "presets", "fast.v2"),
+            (EXAMPLE_TEXT + '\n[providers.my.corp]\nbase_url = "http://h/v1"\n', "providers", "my.corp"),
+            (
+                self.edited(("[models.gemma]", "[models.gemma4.1]")).replace('"gemma"', '"gemma4.1"'),
+                "models",
+                "gemma4.1",
+            ),
+        ]
+        for text, kind, name in cases:
+            with self.subTest(name=name):
+                found = self.problems(text)
+                self.assertTrue(found[0].startswith("%s.%s: " % (kind, name)), found)
+                self.assertIn('[%s."%s"]' % (kind, name), found[0])
+                if text.endswith("[models.qwen3.5]\n"):  # an empty block also lacks its model_id
+                    self.assertTrue(found.pop().startswith("models.qwen3.5.model_id: "), found)
+                self.assertEqual(len(found), 1, found)
+
+    def test_the_advice_for_a_name_with_a_dot_works(self) -> None:
+        text = self.edited(("[models.gemma]", '[models."gemma4.1"]'), ("[presets.nemotron]", '[presets."my.set"]'))
+        text = text.replace('"gemma"', '"gemma4.1"').replace('default_preset = "nemotron"', 'default_preset = "my.set"')
+        cfg = self.load(text + '\n[models."gemma4.1".sampling]\ntop_p = 0.9\n')
+        self.assertEqual(cfg.models["gemma4.1"].sampling, {"top_p": 0.9})
+        self.assertEqual(cfg.presets["my.set"]["quick"], "gemma4.1")
+
+    def test_mistakes_inside_a_dotted_block_are_reported_too(self) -> None:
+        problems = self.problems(EXAMPLE_TEXT + '\n[models.qwen3.5]\nthinkng = "off"\ncontext = 262144\n')
+        self.assertEqual(
+            [line.partition(": ")[0] for line in problems],
+            ["models.qwen3.5", "models.qwen3.5.thinkng", "models.qwen3.5.model_id"],
+        )
+
+    def test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model(self) -> None:
+        text = EXAMPLE_TEXT + (
+            '\n[models.qwen3.5.sampling]\ntop_p = 0.9\n[models."qwen3.5"]\nmodel_id = "a/b"\ncontext = 262144\n'
+        )
+        self.assertTrue(self.problem(text).startswith("models.qwen3.5: "))
+
+    def test_a_misspelled_sub_table_is_not_taken_for_a_dotted_name(self) -> None:
+        problem = self.problem(EXAMPLE_TEXT + "\n[models.gemma.samplng]\ntop_p = 0.9\n")
+        self.assertTrue(problem.startswith("models.gemma.samplng: "), problem)
+        self.assertIn('"sampling"', problem)
+
+    def test_missing_or_misplaced_sections(self) -> None:
+        self.assertEqual(
+            [line.partition(":")[0] for line in self.problems("")],
+            ["providers", "provider", "models", "presets", "routing.default_preset", "translation.translator"],
+        )
+        for old, new, path in (
+            ("[providers.corp]", "[[providers.corp]]", "providers.corp"),
+            ("[routing]\n", "[[routing]]\n", "routing"),
+        ):
+            with self.subTest(path=path):
+                found = self.problems(self.edited((old, new), text=MINIMAL))
+                self.assertTrue(found[0].startswith(path + ": "), found)
+
+    def test_a_key_written_in_the_file_is_never_repeated(self) -> None:
+        secret = "Sk0Secret0Value0123456789"
+        for change, path in (
+            (('"LLMSWITCH_COMPANY_KEY"', '"%s"' % secret), "providers.company.api_key_env"),
+            (('anthropic = "auto"', 'anthropic = "%s"' % secret), "providers.company.anthropic"),
+            (('anthropic = "auto"', 'api_key = "%s"' % secret), "providers.company.api_key"),
+            (('provider = "deepinfra"', 'provider = "%s"' % secret), "provider"),
+        ):
+            with self.subTest(path=path):
+                problem = self.problem(self.edited(change))
+                self.assertTrue(problem.startswith(path + ": "), problem)
+                self.assertNotIn(secret, problem)
+
+
+class FileTest(ConfigCase):
+    def test_missing_file(self) -> None:
+        with self.assertRaises(ConfigError) as ctx:
+            load_config(self.path)
+        self.assertIn(str(self.path), str(ctx.exception))
+        self.assertIn("config.example.toml", str(ctx.exception))
+
+    def test_unreadable_file(self) -> None:
+        self.path.mkdir()
+        with self.assertRaises(ConfigError):
+            load_config(self.path)
+
+    def test_syntax_error_names_the_line_but_not_its_text(self) -> None:
+        problem = self.problem('provider = "deepinfra"\nkey = hunter2\n')
+        self.assertIn("2번째 줄", problem)
+        self.assertNotIn("hunter2", problem)
+
+    def test_repeated_key_is_explained(self) -> None:
+        for text in ('provider = "a"\nprovider = "b"\n', "[limits]\n[limits]\n"):
+            with self.subTest(text=text):
+                problem = self.problem(text)
+                self.assertIn("2번째 줄", problem)
+                self.assertIn("두 번", problem)
+
+    def test_other_encodings(self) -> None:
+        for encoding in ("cp949", "utf-16"):
+            with self.subTest(encoding=encoding):
+                self.path.write_bytes("# 회사\n".encode(encoding))
+                with self.assertRaises(ConfigError) as ctx:
+                    load_config(self.path)
+                self.assertIn("UTF-8", str(ctx.exception))
+
+
+class ApiKeyTest(unittest.TestCase):
+    NAME = "LLMSWITCH_TEST_KEY"
+
+    def registry(self, values: dict[str, str]) -> Callable[[str], str]:
+        return lambda name: values.get(name, "")
+
+    def test_process_environment_comes_first(self) -> None:
+        spec = make_spec(api_key_env=self.NAME)
+        stored = self.registry({self.NAME: "from-registry"})
+        self.assertEqual(spec.api_key({self.NAME: "from-env"}, stored), "from-env")
+        self.assertEqual(spec.api_key({}, stored), "from-registry")
+        self.assertEqual(spec.api_key({self.NAME: " "}, stored), "from-registry")
+        self.assertEqual(spec.api_key({}, self.registry({})), "")
+
+    def test_surrounding_blanks_are_removed(self) -> None:
+        """A pasted line end would make the request header invalid."""
+        spec = make_spec(api_key_env=self.NAME)
+        self.assertEqual(spec.api_key({self.NAME: " k1\r\n"}), "k1")
+        self.assertEqual(spec.api_key({}, self.registry({self.NAME: "k2 "})), "k2")
+
+    def test_an_explicit_environment_is_complete(self) -> None:
+        spec = make_spec(api_key_env=self.NAME)
+        with mock.patch.object(winenv, "stored_env", side_effect=AssertionError("registry read")):
+            self.assertEqual(spec.api_key({}), "")
+
+    def test_default_lookup_is_process_then_registry(self) -> None:
+        spec = make_spec(api_key_env=self.NAME)
+        with (
+            mock.patch.dict(os.environ, {self.NAME: "from-env"}),
+            mock.patch.object(winenv, "stored_env", return_value="from-registry") as stored,
+        ):
+            self.assertEqual(spec.api_key(), "from-env")
+            stored.assert_not_called()
+            del os.environ[self.NAME]
+            self.assertEqual(spec.api_key(), "from-registry")
+            stored.assert_called_once_with(self.NAME)
+
+    def test_no_key_configured(self) -> None:
+        with mock.patch.object(winenv, "stored_env", side_effect=AssertionError("registry read")):
+            self.assertEqual(make_spec().api_key(), "")
+
+
+class StoredEnvTest(unittest.TestCase):
+    def test_user_value_wins_over_machine_value(self) -> None:
+        values = {("HKEY_CURRENT_USER", "A"): "user", ("HKEY_LOCAL_MACHINE", "A"): "machine"}
+        asked: list[tuple[str, str]] = []
+
+        def read(hive: str, path: str, name: str) -> str:
+            asked.append((hive, path))
+            return values.get((hive, name), "")
+
+        self.assertEqual(winenv.stored_env("A", read), "user")
+        del values[("HKEY_CURRENT_USER", "A")]
+        asked.clear()
+        self.assertEqual(winenv.stored_env("A", read), "machine")
+        self.assertEqual(
+            asked,
+            [
+                ("HKEY_CURRENT_USER", "Environment"),
+                ("HKEY_LOCAL_MACHINE", r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+            ],
+        )
+        self.assertEqual(winenv.stored_env("B", read), "")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_reads_the_real_machine_environment(self) -> None:
+        """Read only: these two variables exist on every Windows installation."""
+        self.assertEqual(winenv.stored_env("OS"), "Windows_NT")
+        self.assertNotIn("%", winenv.stored_env("windir"))
+        self.assertEqual(winenv.stored_env("LLMSWITCH_NO_SUCH_VARIABLE"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

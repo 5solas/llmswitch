@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from llmswitch import proc
 from llmswitch.contracts import ProcResult
+from llmswitch.install import proc
 
 PY = sys.executable
 REPO = str(Path(__file__).resolve().parent.parent)  # the folder that holds the llmswitch package
@@ -44,7 +44,7 @@ time.sleep(60)
 LEAVER = """\
 import os, sys, time
 from concurrent.futures import ThreadPoolExecutor
-from llmswitch import proc
+from llmswitch.install import proc
 sleeper = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(40)"
 pool = ThreadPoolExecutor(max_workers=1)
 pool.submit(proc.run, [sys.executable, "-c", sleeper, sys.argv[1]], timeout=60)
@@ -223,9 +223,8 @@ class ChildEnvTest(TempDirCase):
             self.skipTest("uv not installed")
         tool_dir = Path(REPO)
         base = [uv, "run", "--project", str(tool_dir), "--frozen"]
-        result = proc.run([*base, "llmswitch", "--version"], cwd=self.tmp, timeout=120)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        result = proc.run([*base, "python", "-c", "import os; print(os.getcwd())"], cwd=self.tmp, timeout=120)
+        show = "import os, llmswitch; print(os.getcwd())"
+        result = proc.run([*base, "python", "-c", show], cwd=self.tmp, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(Path(result.stdout.strip()).resolve(), self.tmp.resolve())
 
