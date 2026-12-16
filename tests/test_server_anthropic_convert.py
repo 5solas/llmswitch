@@ -259,6 +259,28 @@ class TestConvert(ClaudeCase):
                     response = await self.ask(ask("inkling", stream=stream))
                     self.assertEqual((response.status_code, response.json()), (status, error(kind, words)))
 
+    async def test_malformed_request_is_the_tools_mistake(self):
+        await self.start_relay()
+        for content in (
+            [{"type": "tool_result", "content": "done"}],  # no tool_use_id
+            [{"type": "image", "source": {"type": "base64", "media_type": "image/png"}}],
+            [{"type": "image", "source": "picture"}],
+            [None],
+            7,
+        ):
+            for body in (ask("lead", "x", stream=False), ask("lead", "x")):
+                with self.subTest(content=content, stream=body.get("stream")):
+                    body["messages"][-1]["content"] = content
+                    with self.assertNoLogs("llmswitch", "ERROR"):
+                        response = await self.ask(body)
+                    self.assertEqual(response.status_code, 400)
+                    error = response.json()["error"]
+                    self.assertEqual(error["type"], "invalid_request_error")
+                    self.assertIn("Messages API", error["message"])
+                    self.assertNotIn("relay.log", error["message"])
+                    self.assertEqual((await self.record())["status"], 400)
+        self.assertEqual(self.upstream.calls, [])
+
     async def test_count_tokens_is_an_estimate(self):
         await self.start_relay()
         response = await self.count(ask("lead", "x" * 300))

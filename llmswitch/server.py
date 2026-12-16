@@ -54,7 +54,7 @@ def create_app(cfg_path: Path, state: State, *, client: httpx.AsyncClient | None
         routes.append(Route("/%s/v1/chat/completions" % tool, _Chat(relay, OPENAI, tool), methods=["POST"]))
     routes += [
         Route("/claude/v1/messages", _Chat(relay, ANTHROPIC, CLAUDE), methods=["POST"]),
-        Route("/claude/v1/messages/count_tokens", count_tokens, methods=["POST"]),
+        Route("/claude/v1/messages/count_tokens", _count, methods=["POST"]),
         Route("/claude/v1/models", _claude_models),
         Route("/claude/api/hello", _hello, methods=["HEAD"]),
     ]
@@ -105,11 +105,21 @@ class _Chat:
         self._tool = tool
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        kind = Headers(scope=scope).get("content-type", "").partition(";")[0].strip().lower()
-        if kind != "application/json":
-            refusal = _error(scope["path"], 415, "content-type이 application/json인 요청만 받습니다.")
+        refusal = _not_json(scope)
+        if refusal is not None:
             return await refusal(scope, receive, send)
         await Exchange(self._relay, self._dialect, self._tool, scope, receive, send).run()
+
+
+def _not_json(scope: Scope) -> Response | None:
+    kind = Headers(scope=scope).get("content-type", "").partition(";")[0].strip().lower()
+    if kind == "application/json":
+        return None
+    return _error(scope["path"], 415, "content-type이 application/json인 요청만 받습니다.")
+
+
+async def _count(request: Request) -> Response:
+    return _not_json(request.scope) or await count_tokens(request)
 
 
 async def _models(request: Request) -> Response:

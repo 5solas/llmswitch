@@ -22,7 +22,7 @@ from llmswitch import answercheck, network
 from llmswitch.answercheck import AnswerCheck
 from llmswitch.anthropic.dialect import ANTHROPIC, CONVERTING
 from llmswitch.config import Config, ModelSpec
-from llmswitch.dialect import Dialect, UpstreamRequest
+from llmswitch.dialect import BadRequest, Dialect, UpstreamRequest
 from llmswitch.feed import Feed
 from llmswitch.keys import KeyProblem, usable_key
 from llmswitch.limiter import LimitTimeout
@@ -33,6 +33,7 @@ from llmswitch.translate.sse import split_events
 from llmswitch.translation import Question
 
 MAX_BODY = 64 * 2**20
+TOO_LARGE = "요청이 너무 큽니다. 한 번에 %dMB까지 보낼 수 있습니다." % (MAX_BODY // 2**20)
 WHOLE_ANSWER_S = 600.0  # waiting and all attempts together, for an answer that is not streamed
 KEEPALIVE_S = 15.0
 TICK_S = 0.25  # how often the check of an answer looks at the clock
@@ -117,6 +118,8 @@ class Exchange:
             reply = await self._answer(raw)
         except _Refused as exc:
             reply = self._own_reply(exc.status, exc.message)
+        except BadRequest as exc:
+            reply = self._own_reply(400, str(exc))
         except Exception as exc:
             _log_mistake(exc)
             reply = self._own_reply(500, "중계기 안에서 오류가 났습니다. 중계기 기록(relay.log)을 확인하세요.")
@@ -138,7 +141,7 @@ class Exchange:
             parts.append(message.get("body", b""))
             size += len(parts[-1])
             if size > MAX_BODY:
-                raise _Refused(413, "요청이 너무 큽니다. 한 번에 %dMB까지 보낼 수 있습니다." % (MAX_BODY // 2**20))
+                raise _Refused(413, TOO_LARGE)
             if not message.get("more_body"):
                 return b"".join(parts)
 

@@ -480,6 +480,20 @@ class TestOtherAddresses(ClaudeCase):
         self.assertEqual((call.path, call.body), (MESSAGES + "/count_tokens", {**body, "model": "org/nemotron"}))
         self.assertEqual((call.headers["x-api-key"], call.headers["anthropic-beta"]), (KEY, "x-1"))
 
+    async def test_count_tokens_takes_only_json_of_a_usable_size(self):
+        await self.start_relay()
+        path = "/claude/v1/messages/count_tokens"
+        for headers in ({"content-type": "text/plain"}, {}):
+            response = await self.client.post(path, content=b'{"model": "lead"}', headers=headers)
+            self.assertEqual((response.status_code, response.json()["type"]), (415, "error"))
+        json_type = {"content-type": "application/json; charset=utf-8"}
+        with mock.patch("llmswitch.anthropic.count.MAX_BODY", 100):
+            content = b'{"model": "lead", "messages": []}'
+            self.assertEqual((await self.client.post(path, content=content, headers=json_type)).status_code, 200)
+            response = await self.client.post(path, content=content + b" " * 100, headers=json_type)
+        self.assertEqual((response.status_code, response.json()["error"]["type"]), (413, "request_too_large"))
+        self.assertEqual(len(self.upstream.calls), 1)
+
     async def test_count_tokens_without_a_count_is_an_estimate(self):
         async def answer(call: Call) -> None:
             if status is None:

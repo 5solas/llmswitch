@@ -18,7 +18,7 @@ from llmswitch.anthropic.convert import (
 )
 from llmswitch.anthropic.view import apply_view, inject_system, strip_thinking, to_view
 from llmswitch.config import ModelSpec
-from llmswitch.dialect import OPENAI, UpstreamRequest
+from llmswitch.dialect import OPENAI, BadRequest, UpstreamRequest
 from llmswitch.translate.common import SseEvent
 from llmswitch.translate.sse import parse_sse
 
@@ -138,7 +138,12 @@ class ConvertingDialect(AnthropicDialect):
     moves_texts = True
 
     def request(self, body: dict[str, Any], spec: ModelSpec, key: str, sent: Mapping[str, str]) -> UpstreamRequest:
-        return OPENAI.request(request_to_openai(body), spec, key, sent)
+        try:
+            converted = request_to_openai(body)
+        except (KeyError, TypeError, AttributeError) as exc:
+            # A server that speaks the Messages API says 400 itself. A 500 would make the tool try again.
+            raise BadRequest("요청이 Claude Code가 쓰는 Messages API 형식에 맞지 않습니다.") from exc
+        return OPENAI.request(converted, spec, key, sent)
 
     async def events(self, chunks: AsyncIterator[bytes], requested: str) -> AsyncIterator[bytes]:
         converter = StreamConverter(requested)
