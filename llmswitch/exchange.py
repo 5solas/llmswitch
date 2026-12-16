@@ -293,13 +293,41 @@ class Exchange:
                 reply = await self._whole(spec, key, wire, request, deadline)
             if reply is None or wire is not ANTHROPIC:
                 return reply, english
-            if reply.status in (404, 405) and await support.is_missing(spec, key):
+            if reply.status in (404, 405):
+                reply = await self._without_messages(cfg, spec, key, reply, deadline)
+                if reply is not None:
+                    return reply, english
                 wire = CONVERTING
                 continue
             other = ANTHROPIC.without_refused_thinking(body, reply.body) if reply.status == 400 else None
             if other is None:
                 return reply, english
             body = other
+
+    async def _without_messages(
+        self, cfg: Config, spec: ModelSpec, key: str, refusal: Reply, deadline: float
+    ) -> Reply | None:
+        """After a 404 or 405 from /messages: None when only that address is missing, else what to tell the tool.
+
+        ``refusal`` is passed on unless the server failed in a way that may be gone with the next request.
+        A tool tries again after such a failure, but takes a 404 for a model that does not exist.
+        """
+        try:
+            async with asyncio.timeout(deadline - time.monotonic()):
+                probe = await self._relay.messages_support.probe(spec, key, cfg.first_output_timeout_s)
+        except TimeoutError:
+            return self._too_late(deadline)
+        if probe.works:
+            return None
+        if isinstance(probe.failure, TimeoutError):
+            return self._too_slow(cfg, spec)
+        if probe.failure is not None:
+            return self._unreachable(spec, probe.failure)
+        if probe.response is None:
+            return refusal
+        problem, _ = self._read_whole(spec, key, CONVERTING, probe.response)
+        passing = problem is not None and (problem.status == 429 or problem.status >= 500)
+        return problem if passing else refusal
 
     async def _whole(
         self, spec: ModelSpec, key: str, wire: Dialect, request: UpstreamRequest, deadline: float
@@ -313,15 +341,22 @@ class Exchange:
             return self._too_late(deadline)
         except _BROKEN as exc:
             return self._unreachable(spec, exc)
-        if not response.is_success:
-            return self._error_reply(spec, key, response)
-        status, body = wire.answer(response.content, self._rec.requested)
-        if status:
-            return self._server_error(spec, key, status, body, _JSON)
+        problem, body = self._read_whole(spec, key, wire, response)
+        if problem is not None:
+            return problem
         self._relay.health.record(spec.name, True, None, time.monotonic())
         self._rec.first_ms = self._ms()
         self._rec.out_tokens = self._dialect.output_tokens(body)
         return Reply(response.status_code, body, _passed_on(response))
+
+    def _read_whole(
+        self, spec: ModelSpec, key: str, wire: Dialect, response: httpx.Response
+    ) -> tuple[Reply | None, bytes]:
+        """What is wrong with an answer that was not streamed, and the answer in the tool's format."""
+        if not response.is_success:
+            return self._error_reply(spec, key, response), b""
+        status, body = wire.answer(response.content, self._rec.requested)
+        return (self._server_error(spec, key, status, body, _JSON) if status else None), body
 
     async def _stream(
         self,
@@ -356,8 +391,7 @@ class Exchange:
             except TimeoutError:
                 if until == deadline:  # the model did not get its full time
                     return self._too_late(deadline), None
-                message = "%s 모델이 %g초 안에 답을 시작하지 않았습니다." % (spec.name, cfg.first_output_timeout_s)
-                return self._own_reply(503, message, failed=True), None
+                return self._too_slow(cfg, spec), None
             except _BROKEN as exc:
                 return self._unreachable(spec, exc), None
             if problem is not None:
@@ -479,6 +513,10 @@ class Exchange:
         return self._own_reply(
             503, "%g초 안에 답을 시작한 모델이 없습니다. 잠시 뒤 다시 시도하세요." % round(seconds, 1)
         )
+
+    def _too_slow(self, cfg: Config, spec: ModelSpec) -> Reply:
+        message = "%s 모델이 %g초 안에 답을 시작하지 않았습니다." % (spec.name, cfg.first_output_timeout_s)
+        return self._own_reply(503, message, failed=True)
 
     def _no_answer(self, spec: ModelSpec) -> Reply:
         return self._own_reply(502, "%s 모델의 서버가 답 없이 연결을 끝냈습니다." % spec.name, failed=True)

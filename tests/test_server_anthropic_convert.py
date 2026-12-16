@@ -317,18 +317,94 @@ class TestAuto(ClaudeCase):
 
         self.answer = answer
         await self.start_relay()
-        for statuses, expected in (
-            ((404, 404), [MESSAGES, CHAT]),
-            ((404, 500), [MESSAGES, CHAT]),
-            ((400, 200), [MESSAGES]),
-            ((500, 200), [MESSAGES]),
+        for statuses, seen, expected in (
+            ((404, 404), 404, [MESSAGES, CHAT]),
+            ((404, 400), 404, [MESSAGES, CHAT]),
+            ((404, 500), 500, [MESSAGES, CHAT]),
+            ((400, 200), 400, [MESSAGES]),
+            ((500, 200), 500, [MESSAGES]),
         ):
             with self.subTest(statuses=statuses):
                 for _ in range(2):
                     self.asked.clear()
                     response = await self.ask(ask("inkling"))
-                    self.assertEqual(response.status_code, statuses[0])
+                    self.assertEqual(response.status_code, seen)
                     self.assertEqual(self.paths(), expected)
+
+    async def test_overload_during_the_probe_is_not_a_missing_model(self):
+        async def answer(call: Call) -> None:
+            if call.path != CHAT:
+                return await call.reply(404, {"detail": "Not Found"})
+            await call.reply(status, {"error": {"message": "busy", "code": status}}, {"retry-after": "7"})
+
+        await self.start_relay()
+        for status, kind in ((503, "overloaded_error"), (429, "rate_limit_error")):
+            for model, tried in (("lead", 3), ("inkling", 1)):
+                for stream in (True, False):
+                    with self.subTest(status=status, model=model, stream=stream):
+                        self.answer = answer
+                        self.asked.clear()
+                        response = await self.ask(ask(model, stream=stream))
+                        self.assertEqual((response.status_code, response.json()), (status, error(kind, "busy")))
+                        self.assertEqual(response.headers["retry-after"], "7")
+                        self.assertEqual(self.paths(), [MESSAGES, CHAT] * tried)
+                        self.assertIn("%d번" % status, (await self.record())["error"])
+        self.answer = only_chat
+        self.asked.clear()
+        self.assertEqual(text_of((await self.ask(ask("inkling"))).content), "from inkling")
+        self.assertEqual(self.paths(), [MESSAGES, CHAT, CHAT], "the overload was not remembered")
+
+    async def test_overload_reported_with_status_200(self):
+        async def answer(call: Call) -> None:
+            if call.path != CHAT:
+                return await call.reply(404, {"detail": "Not Found"})
+            await call.reply(200, {"error": {"message": "busy", "code": 503}})
+
+        self.answer = answer
+        await self.start_relay()
+        response = await self.ask(ask("inkling"))  # 529 is the overload of the Messages API
+        self.assertEqual((response.status_code, response.json()), (529, error("overloaded_error", "busy")))
+
+    async def test_connection_lost_during_the_probe(self):
+        async def answer(call: Call) -> None:
+            if call.path != CHAT:
+                return await call.reply(404, {"detail": "Not Found"})
+            call.drop()
+
+        self.answer = answer
+        await self.start_relay()
+        response = await self.ask(ask("inkling"))
+        self.assertEqual((response.status_code, response.json()["error"]["type"]), (502, "api_error"))
+        self.assertIn("연결", (await self.record())["error"])
+
+    async def test_probe_has_the_time_of_a_first_output(self):
+        async def answer(call: Call) -> None:
+            if call.path == CHAT and call.model != "gemma":
+                await call.closed.wait()
+            await only_chat(call)
+
+        self.answer = answer
+        await self.start_relay(first_output_timeout_s=0.5)
+        async with asyncio.timeout(4):
+            response = await self.ask(ask("inkling"))
+            self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
+            self.assertIn("inkling 모델이 0.5초", response.json()["error"]["message"])
+            self.assertEqual(text_of((await self.ask(ask("lead"))).content), "from gemma")
+        self.assertEqual((await self.record())["fallback_from"], "nemotron")
+
+    async def test_probe_ends_with_the_time_of_the_request(self):
+        async def answer(call: Call) -> None:
+            if call.path == CHAT:
+                await call.closed.wait()
+            await only_chat(call)
+
+        self.answer = answer
+        await self.start_relay(total_wait_s=0.5)
+        async with asyncio.timeout(4):
+            response = await self.ask(ask("lead"))
+        self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
+        self.assertIn("0.5초 안에", response.json()["error"]["message"])
+        self.assertEqual(self.paths(), [MESSAGES, CHAT])
 
     async def test_requests_at_the_same_time_share_one_probe(self):
         self.answer = only_chat

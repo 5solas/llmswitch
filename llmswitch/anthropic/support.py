@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 import httpx
 
 from llmswitch import network
 from llmswitch.config import ModelSpec, Provider
 
-PROBE_S = 30.0
 _PROBE = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 16, "stream": False}
+
+
+@dataclass(frozen=True)
+class Probe:
+    """What /chat/completions did with a small question. All empty when it was not asked."""
+
+    works: bool = False
+    response: httpx.Response | None = None
+    failure: Exception | None = None  # a TimeoutError, or why there was no connection
 
 
 class MessagesSupport:
@@ -24,52 +33,60 @@ class MessagesSupport:
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
         self._chat_only: set[Provider] = set()
-        self._probes: dict[Provider, tuple[str, asyncio.Task[bool]]] = {}  # with the id of the model that is asked
+        self._probes: dict[Provider, tuple[str, asyncio.Task[Probe]]] = {}  # with the id of the model that is asked
 
     def expected(self, provider: Provider) -> bool:
         """Whether a request should go to /messages, as far as is known."""
         return provider.anthropic == "native" or (provider.anthropic == "auto" and provider not in self._chat_only)
 
-    async def is_missing(self, spec: ModelSpec, key: str) -> bool:
-        """After a 404 or 405 from /messages: whether that address is missing, and not the model.
+    async def probe(self, spec: ModelSpec, key: str, limit_s: float) -> Probe:
+        """After a 404 or 405 from /messages: if /chat/completions works, that address is missing, and not the model.
 
-        Requests that ask this at the same time share one call to the server.
+        Requests that ask this at the same time share one call to the server, which gets ``limit_s`` seconds.
         """
         provider = spec.provider
         if provider.anthropic != "auto":
-            return False
+            return Probe()
         while provider not in self._chat_only:
-            model_id, probe = self._probes.get(provider) or self._start(spec, key)
+            model_id, task = self._probes.get(provider) or self._start(spec, key, limit_s)
             # Shielded, because the tool that came first may hang up while others wait too.
-            if not await asyncio.shield(probe) and model_id == spec.model_id:
-                return False
-        return True
+            probe = await asyncio.shield(task)
+            if model_id == spec.model_id:
+                return probe
+        return Probe(works=True)
 
     def keep(self, providers: Iterable[Provider]) -> None:
         """Forget every provider that is not among these, also one whose settings changed."""
         self._chat_only.intersection_update(providers)
 
     def stop(self) -> None:
-        for _, probe in self._probes.values():
-            probe.cancel()
+        for _, task in self._probes.values():
+            task.cancel()
 
-    def _start(self, spec: ModelSpec, key: str) -> tuple[str, asyncio.Task[bool]]:
-        entry = (spec.model_id, asyncio.create_task(self._probe(spec, key)))
+    def _start(self, spec: ModelSpec, key: str, limit_s: float) -> tuple[str, asyncio.Task[Probe]]:
+        entry = (spec.model_id, asyncio.create_task(self._ask(spec, key, limit_s)))
         self._probes[spec.provider] = entry
         return entry
 
-    async def _probe(self, spec: ModelSpec, key: str) -> bool:
+    async def _ask(self, spec: ModelSpec, key: str, limit_s: float) -> Probe:
         headers = {"authorization": "Bearer " + key} if key else {}
         url = spec.provider.base_url + "/chat/completions"
         request = self._client.build_request("POST", url, json={"model": spec.model_id, **_PROBE}, headers=headers)
         try:
-            async with asyncio.timeout(PROBE_S):
+            async with asyncio.timeout(limit_s):
                 response = await network.send(self._client, request)
-            works = response.is_success and bool(response.json().get("choices"))
-        except httpx.HTTPError, OSError, ValueError, AttributeError:  # a TimeoutError is an OSError
-            works = False
+        except (httpx.HTTPError, OSError) as exc:  # a TimeoutError is an OSError
+            return Probe(failure=exc)
         finally:
             del self._probes[spec.provider]
+        works = response.is_success and _has_choices(response)
         if works:
             self._chat_only.add(spec.provider)
-        return works
+        return Probe(works, response)
+
+
+def _has_choices(response: httpx.Response) -> bool:
+    try:
+        return bool(response.json().get("choices"))
+    except ValueError, AttributeError:
+        return False

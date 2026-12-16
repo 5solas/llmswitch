@@ -53,9 +53,11 @@ plus `strip_thinking(body)`, `error_to_anthropic(status, text)` and `error_statu
 - `response_to_anthropic` returns an error body (`"type": "error"`) when the server sent no whole answer.
   `StreamConverter.finish()` returns nothing when the stream was cut off; the exchange then sends the error event.
 - `support.MessagesSupport` is `relay.messages_support`: `expected(provider) -> bool` (go to /messages?) and
-  `await is_missing(spec, key) -> bool` after a 404 or 405 from there. With `anthropic = "auto"` the tool's request is
-  the test of /messages. Only "/messages gives 404 or 405 while /chat/completions works for the same model" is
-  remembered, per provider, until the settings of the provider change or the relay stops.
+  `await probe(spec, key, limit_s) -> Probe(works, response, failure)` after a 404 or 405 from there. With
+  `anthropic = "auto"` the tool's request is the test of /messages, and the probe asks /chat/completions. Works: ask
+  again, converted. 429, 5xx, timeout (`first_output_timeout_s`) or no connection: the tool gets that failure. Any other
+  refusal: the tool gets the 404 or 405 of /messages. Only "/messages gives 404 or 405 while /chat/completions works
+  for the same model" is remembered, per provider, until the settings of the provider change or the relay stops.
 - `count.py` serves /messages/count_tokens: the server's count, else an estimate (UTF-8 bytes / 3). It is not recorded.
 - `Record.requested` is the name as Claude Code sent it; a suffix such as `[1m]` is ignored when the model is chosen.
 
