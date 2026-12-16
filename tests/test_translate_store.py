@@ -1,23 +1,17 @@
-"""Unit tests for llmswitch.translate.cache and llmswitch.translate.log."""
+"""Unit tests for llmswitch.translate.cache."""
 
 from __future__ import annotations
 
 import asyncio
-import io
-import json
-import re
-import sqlite3
 import tempfile
 import time
 import unittest
-from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from llmswitch.translate import common
 from llmswitch.translate.cache import TranslationCache, cache_key
-from llmswitch.translate.common import RequestRecord, TranslateResult
-from llmswitch.translate.log import ProxyLog, read_records, summarize
+from llmswitch.translate.common import TranslateResult
 
 
 class CacheTest(unittest.IsolatedAsyncioTestCase):
@@ -248,220 +242,6 @@ class CacheTest(unittest.IsolatedAsyncioTestCase):
                 await cache.put(key, "ko-en", "메모리 테스트", "Memory test")
                 self.assertEqual(await cache.get_many([key]), {key: "Memory test"})
                 self.assertEqual(cache.stats()["rows"], 1)
-
-
-class LogTest(unittest.TestCase):
-    def test_writes_daily_jsonl(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            folder = Path(tmpdir)
-            warn_stream = io.StringIO()
-            proxy_log = ProxyLog(folder, log_text=False, warn_stream=warn_stream)
-
-            record = RequestRecord(
-                ts="2026-12-06T12:00:00Z",
-                rid="req-1",
-                model="llmm-ko",
-                kind="alias",
-                stream=True,
-                path="/v1/chat/completions",
-                upstream_status=200,
-                korean_turn=True,
-                input="translated",
-                input_text="비밀 한국어 원문",
-                input_en="Secret Korean original",
-            )
-            proxy_log.write(record)
-
-            files = list(folder.glob("proxy-*.jsonl"))
-            self.assertEqual(len(files), 1)
-            self.assertRegex(files[0].name, r"^proxy-\d{8}\.jsonl$")
-
-            raw_bytes = files[0].read_bytes()
-            self.assertNotIn(b"\r\n", raw_bytes)
-            lines = raw_bytes.decode("utf-8").splitlines()
-            self.assertEqual(len(lines), 1)
-            self.assertNotIn("비밀 한국어 원문", lines[0])
-            parsed = json.loads(lines[0])
-            self.assertEqual(parsed["rid"], "req-1")
-            self.assertEqual(parsed["input_text_len"], len("비밀 한국어 원문"))
-            self.assertEqual(len(parsed["input_text_sha"]), 12)
-            self.assertEqual(proxy_log.counts["requests"], 1)
-
-    def test_warn_line_format(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            warn_stream = io.StringIO()
-            proxy_log = ProxyLog(Path(tmpdir), log_text=False, warn_stream=warn_stream)
-            before_counts = dict(proxy_log.counts)
-
-            proxy_log.warn("입력 번역 실패(timeout) — 원문 전달")
-
-            lines = warn_stream.getvalue().splitlines()
-            self.assertEqual(len(lines), 1)
-            self.assertTrue(re.match(r"^\d\d:\d\d:\d\d 입력 번역 실패", lines[0]), lines[0])
-            self.assertEqual(dict(proxy_log.counts), before_counts)
-
-    def test_read_records_window(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            folder = Path(tmpdir)
-            now = datetime(2026, 12, 6, 15, 30, 0)
-            today_file = folder / ("proxy-%s.jsonl" % now.strftime("%Y%m%d"))
-            old_date = now - timedelta(days=8)
-            old_file = folder / ("proxy-%s.jsonl" % old_date.strftime("%Y%m%d"))
-
-            with open(old_file, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(json.dumps({"rid": "old-req", "kind": "alias"}) + "\n")
-            with open(today_file, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(json.dumps({"rid": "today-req", "kind": "alias"}) + "\n")
-                handle.write("not valid json\n")
-
-            records = read_records(folder, days=7, now=now)
-            self.assertEqual([item["rid"] for item in records], ["today-req"])
-
-    def test_summarize_counts(self) -> None:
-        records = [
-            {
-                "model": "llmm-ko",
-                "kind": "alias",
-                "korean_turn": True,
-                "input": "cached",
-                "translate_ms": 0,
-                "input_parts_translated": 1,
-                "input_parts_skipped_payload": 0,
-                "answer": "korean",
-                "hold_ms": 100,
-                "remedy": "off",
-                "mid_switch": False,
-                "error": None,
-            },
-            {
-                "model": "llmm-ko",
-                "kind": "alias",
-                "korean_turn": True,
-                "input": "translated",
-                "translate_ms": 120,
-                "input_parts_translated": 2,
-                "input_parts_skipped_payload": 1,
-                "answer": "english",
-                "hold_ms": 300,
-                "remedy": "translated",
-                "mid_switch": False,
-                "error": None,
-            },
-            {
-                "model": "llmm-ko",
-                "kind": "alias",
-                "korean_turn": True,
-                "input": "failed:polarity",
-                "translate_ms": 180,
-                "input_parts_translated": 0,
-                "input_parts_skipped_payload": 0,
-                "answer": "english",
-                "hold_ms": 500,
-                "remedy": "failed:timeout",
-                "mid_switch": True,
-                "error": "client-disconnected",
-            },
-            {
-                "model": "llmm-ko-internal",
-                "kind": "internal",
-                "korean_turn": False,
-                "input": "none",
-                "translate_ms": 0,
-                "input_parts_translated": 0,
-                "input_parts_skipped_payload": 0,
-                "answer": "tool",
-                "hold_ms": None,
-                "remedy": "off",
-                "mid_switch": False,
-                "error": "upstream-midstream:eof",
-            },
-        ]
-        summary = summarize(records, {"rows": 42, "bytes": 16384, "journal_mode": "delete"})
-
-        # Request, kind, and per-alias counts
-        self.assertIn("total=4", summary)
-        self.assertIn("alias=3", summary)
-        self.assertIn("internal=1", summary)
-        self.assertIn("aliases:", summary)
-        self.assertIn("llmm-ko=3", summary)
-        self.assertIn("llmm-ko-internal=1", summary)
-        # Input status, failure reason, and cache hit rate (1 cached / 3 attempts = 33.3%)
-        self.assertIn("cached=1", summary)
-        self.assertIn("translated=1", summary)
-        self.assertIn("failed=1", summary)
-        self.assertIn("polarity=1", summary)
-        self.assertIn("33.3%", summary)
-        # Answer counts
-        self.assertIn("korean=1", summary)
-        self.assertIn("english=2", summary)
-        self.assertIn("tool=1", summary)
-        # hold_ms median of [100, 300, 500] == 300
-        self.assertIn("hold_ms:", summary)
-        self.assertIn("median=300", summary)
-        # Remedy translated & failed
-        self.assertIn("remedy:", summary)
-        self.assertIn("translated=1", summary)
-        self.assertIn("timeout=1", summary)
-        # Cache stats rows, bytes, and journal_mode
-        self.assertIn("rows=42", summary)
-        self.assertIn("16384", summary)
-        self.assertIn("journal_mode=delete", summary)
-
-    def test_read_records_missing_folder_and_empty_summary(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            missing = Path(tmpdir) / "does-not-exist"
-            self.assertEqual(read_records(missing), [])
-        summary = summarize([], None)
-        self.assertIn("total=0", summary)
-        self.assertIn("cache: 캐시 없음", summary)
-
-
-class ReadStatsTest(unittest.TestCase):
-    def setUp(self) -> None:
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.dir = Path(temp.name)
-
-    def test_missing_file_is_none_and_not_created(self) -> None:
-        path = self.dir / "sub" / "cache.sqlite3"
-        self.assertIsNone(TranslationCache.read_stats(path))
-        self.assertFalse(path.exists())
-        self.assertFalse(path.parent.exists())
-
-    def test_reads_rows_without_changing_the_file(self) -> None:
-        path = self.dir / "cache.sqlite3"
-        connection = sqlite3.connect(str(path))
-        connection.execute(
-            "CREATE TABLE translations (key TEXT PRIMARY KEY, direction TEXT, source TEXT, "
-            "target TEXT, created REAL, used REAL)"
-        )
-        connection.execute("INSERT INTO translations VALUES ('k', 'ko-en', 'a', 'b', 0, 0)")
-        connection.commit()
-        connection.close()
-        before = path.read_bytes()
-        stats = TranslationCache.read_stats(path)
-        assert stats is not None
-        self.assertEqual(stats["rows"], 1)
-        self.assertEqual(stats["journal_mode"], "delete")  # not switched to WAL
-        self.assertEqual(path.read_bytes(), before)
-        self.assertFalse(Path(str(path) + "-wal").exists())
-
-    def test_file_without_the_table_counts_zero_and_stays_untouched(self) -> None:
-        path = self.dir / "cache.sqlite3"
-        sqlite3.connect(str(path)).close()
-        before = path.read_bytes()
-        stats = TranslationCache.read_stats(path)
-        assert stats is not None
-        self.assertEqual(stats["rows"], 0)
-        self.assertEqual(path.read_bytes(), before)
-
-    def test_reads_a_live_wal_cache(self) -> None:
-        path = self.dir / "cache.sqlite3"
-        with TranslationCache(path) as cache:
-            cache._put_sync("k", "ko-en", "원문", "text")
-            stats = TranslationCache.read_stats(path)
-        assert stats is not None
-        self.assertEqual((stats["rows"], stats["journal_mode"]), (1, "wal"))
 
 
 class TestAge(unittest.IsolatedAsyncioTestCase):

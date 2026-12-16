@@ -31,17 +31,6 @@ def format_value(value: Any) -> str:
     return str(value)
 
 
-def is_available(
-    run: RunCommand,
-    hermes_cmd: str = "hermes",
-    *,
-    env: dict[str, str] | None = None,
-) -> bool:
-    """Return True when the ``hermes`` CLI can be started (``ProcResult.error`` empty)."""
-    result = run([hermes_cmd, "--version"], timeout=15, env=env)
-    return not result.error and not result.timed_out
-
-
 def _outcome(key: str, result: ProcResult) -> SetResult:
     if result.ok:
         return SetResult(key=key, ok=True, message=result.stdout.strip())
@@ -80,13 +69,3 @@ def unset_keys(
     for key in keys:
         outcomes.append(_outcome(key, run([hermes_cmd, "config", "unset", key], timeout=30, env=env)))
     return outcomes
-
-
-def run_config_check(
-    run: RunCommand,
-    *,
-    hermes_cmd: str = "hermes",
-    env: dict[str, str] | None = None,
-) -> ProcResult:
-    """Run ``hermes config check`` and return its process result."""
-    return run([hermes_cmd, "config", "check"], timeout=30, env=env)
