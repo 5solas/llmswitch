@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from llmswitch.errors import InstallError
+from llmswitch.install import files
 
 INDEX_FILENAME = "index.json"
 BACKUP_VERSION = 1
@@ -51,7 +52,7 @@ def _allocate_backup_dir(backups_root: Path, label: str, now: datetime | None = 
     return candidate
 
 
-def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> Path:
+def create_backup(paths: Sequence[Path], backups_root: Path, *, label: str) -> Path:
     """Copy existing files into a timestamped backup folder and record an index for restore."""
     now = datetime.now(UTC)
     try:
@@ -62,7 +63,7 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
     entries: list[dict[str, Any]] = []
     seen: set = set()
 
-    for item in files:
+    for item in paths:
         resolved = Path(item).resolve()
         key = str(resolved)
         if key in seen:
@@ -113,6 +114,16 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
     except OSError as exc:
         raise InstallError("cannot write backup index in %s: %s" % (backup_dir, exc)) from exc
     return backup_dir
+
+
+def add_version(backup_dir: Path, path: Path, data: bytes) -> None:
+    """Keep ``data``, what ``path`` held before, next to the files that ``create_backup`` copied."""
+    files.write_atomic(copy_in(backup_dir, path), data)
+
+
+def copy_in(backup_dir: Path, path: Path) -> Path:
+    """Where a backup holds its copy of the resolved ``path``."""
+    return backup_dir / _root_anchored_relpath(path)
 
 
 def list_backups(backups_root: Path) -> list[str]:

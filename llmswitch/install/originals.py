@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -12,9 +13,12 @@ from pathlib import Path
 from llmswitch.config import data_dir
 from llmswitch.errors import InstallError
 from llmswitch.install import files
+from llmswitch.install.backup import copy_in
 from llmswitch.install.manifest import sha256_bytes
 
 INDEX = "index.json"
+_INSTALL_BACKUP = re.compile(r"\d{8}-\d{6}-install(-\d+)?")
+_KEPT = "kept"
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,24 @@ def backups_dir() -> Path:
 
 def originals_dir() -> Path:
     return backups_dir() / "originals"
+
+
+def install_backups() -> list[Path]:
+    """The folders with what each install replaced."""
+    return [path for path in backups_dir().glob("*-install*") if _INSTALL_BACKUP.fullmatch(path.name)]
+
+
+def keep(folder: Path) -> None:
+    """Mark a backup that the user was told about, because it holds an edit that is nowhere else."""
+    (folder / _KEPT).touch()
+
+
+def remove_install_backups() -> list[Path]:
+    """Delete what the installs copied, which may hold keys, except for the marked ones. Returns what is left."""
+    folders = [folder for folder in install_backups() if not (folder / _KEPT).exists()]
+    for folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
+    return [folder for folder in folders if folder.exists()]
 
 
 def key(path: Path) -> str:
@@ -104,7 +126,7 @@ class Originals:
         self._save()
 
     def forget(self, paths: Iterable[Path]) -> None:
-        """Drop files that a failed install added to the record and has put back."""
+        """Drop files from the record, with their copies: an install that failed has put them back."""
         dropped = [self.entries.pop(key(path)) for path in paths]
         if not self.entries:
             self.clear()
@@ -113,6 +135,24 @@ class Originals:
             for entry in dropped:
                 if entry.stored:
                     (originals_dir() / entry.stored).unlink(missing_ok=True)
+
+    def drop_untouched(self, paths: Iterable[Path]) -> None:
+        """Delete the copies of files that no install has changed. Older versions copied Hermes' .env every time."""
+        dropped = []
+        for path in paths:
+            entry = self.entries.get(key(path))
+            if entry is None:
+                continue
+            current = files.read(path)
+            unchanged = ("" if current is None else sha256_bytes(current)) == entry.sha256
+            finished = any(other.installed for other in self.entries.values() if other.tool == entry.tool)
+            if unchanged or (finished and entry.installed == entry.sha256):
+                dropped.append(path)
+                for folder in install_backups():
+                    copy = copy_in(folder, path)
+                    if str(folder) not in entry.edited and copy.is_file():
+                        copy.unlink()
+        self.forget(dropped)
 
     def content(self, entry: Original) -> bytes | None:
         """The original bytes, or None when the file did not exist."""

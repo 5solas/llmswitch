@@ -22,6 +22,7 @@ class FakeCommands:
         self.refuse: set[str] = set()  # `config set` of these keys exits 1
         self.ignore: set[str] = set()  # `config set` of these keys says yes and changes nothing
         self.interrupt: set[str] = set()  # Ctrl+C while these keys are being set
+        self.writes_env: bytes | None = None  # what `config set` leaves in .env, as Hermes does with a key
         self.get_answers: dict[str, list[ProcResult]] = {}  # what the next `config get` calls of a section return
         self.opencode_status: str | None = None  # printed by `opencode service status`; None: not installed
 
@@ -79,6 +80,8 @@ class FakeCommands:
                 node = node.setdefault(parent, {})
             node[last] = int(value) if value.isdigit() else value
             self._write()
+            if self.writes_env is not None:
+                (self.folder / ".env").write_bytes(self.writes_env)
         return ProcResult(argv, 0, "Set %s = %s" % (key, value), "", 0.0)
 
     def _unset(self, argv: list[str]) -> ProcResult:

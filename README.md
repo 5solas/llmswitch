@@ -92,7 +92,7 @@ llm stop
 llm restore
 ```
 
-설치한 뒤에 직접 고친 내용이 있으면 따로 보관하고 그 폴더를 알려줍니다. 끝나면 도구를 닫았다가 여세요. 다시 쓰려면 `llmswitch` 폴더에서 `uv run llm install`과 `uv run llm start`를 실행합니다.
+설치한 뒤에 직접 고친 내용이 있으면 따로 보관하고 그 폴더를 알려줍니다. 설치할 때마다 만든 백업은 되돌리기가 끝나면 지웁니다. 끝나면 도구를 닫았다가 여세요. 다시 쓰려면 `llmswitch` 폴더에서 `uv run llm install`과 `uv run llm start`를 실행합니다.
 
 ## 파일이 있는 곳
 
@@ -102,10 +102,10 @@ llm restore
 | `%USERPROFILE%\.llmswitch\state.json` | `llm use`, `llm set` 등으로 바꾼 값. `config.toml`보다 우선합니다 |
 | `%USERPROFILE%\.llmswitch\logs` | 요청 기록 30일치와 중계기 기록. 질문과 답변 내용은 남기지 않습니다 |
 | `%USERPROFILE%\.llmswitch\cache.sqlite3` | 번역한 문장과 그 원문. `llm cache clear`로 지웁니다 |
-| `%USERPROFILE%\.llmswitch\backups` | 도구들의 원래 설정. `llm restore`가 쓰므로 지우지 마세요 |
+| `%USERPROFILE%\.llmswitch\backups` | 도구들의 원래 설정. 그 안에 적혀 있던 키도 그대로 들어 있으니 **다른 사람에게 보내지 마세요.** `llm restore`가 쓰므로 지우지도 마세요 |
 | `%USERPROFILE%\.local\bin` | `llm`과 `claude-local` 명령 |
 
-키는 어느 파일에도 적지 않습니다. 환경 변수에만 둡니다(집은 `DEEPINFRA_API_KEY`, 회사는 `LLMSWITCH_COMPANY_KEY`). 도구마다 바뀌는 설정 파일은 `llm install --dry-run`이 모두 보여줍니다.
+llmswitch는 키를 어느 설정 파일에도 적지 않고 환경 변수에서 읽습니다(집은 `DEEPINFRA_API_KEY`, 회사는 `LLMSWITCH_COMPANY_KEY`). 다만 설치 전의 도구 설정에 키가 적혀 있었다면 그 키는 위의 `backups` 폴더에 남습니다. Hermes의 `.env`는 설치가 실제로 바꿨을 때만 복사합니다. 도구마다 바뀌는 설정 파일은 `llm install --dry-run`이 모두 보여줍니다.
 
 ## 알아 둘 한계
 
