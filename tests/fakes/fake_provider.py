@@ -7,14 +7,18 @@ set per model, which is what the guided checks look at.
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from llmswitch.translate.common import SYSTEM_PROMPTS
+
+CERTIFICATE = Path(__file__).with_name("localhost.pem")
 
 
 @dataclass
@@ -36,6 +40,7 @@ class FakeModel:
 class FakeProvider:
     models: dict[str, FakeModel]
     key: str = ""  # "" accepts anyone
+    tls: bool = False  # https with CERTIFICATE, which nobody trusts by default
     public_list: bool = False  # /models answers without a key, as DeepInfra does
     list_status: int = 200
     list_body: str | None = None  # sent instead of the model list
@@ -57,7 +62,11 @@ class FakeProvider:
             daemon_threads = True
 
         self._server = Server(("127.0.0.1", 0), _handler(self))
-        self.base_url = "http://127.0.0.1:%d/v1" % self._server.server_address[1]
+        if self.tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(CERTIFICATE)
+            self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
+        self.base_url = "%s://127.0.0.1:%d/v1" % ("https" if self.tls else "http", self._server.server_address[1])
         threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         return self
 

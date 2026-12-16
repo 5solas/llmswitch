@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from llmswitch.config import Config, ModelSpec
 from llmswitch.contracts import Finding
-from llmswitch.probe import open_client
+from llmswitch.network import open_client
 from llmswitch.translate.common import Direction, TranslateResult
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
 from llmswitch.translate.translator import Translator

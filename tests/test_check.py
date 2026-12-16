@@ -230,6 +230,7 @@ class TestAddressKeyAndConnection(CheckCase):
                 findings = self.run_checks(env={KEY_ENV: value})
                 finding = self.only(findings, 2, FAIL, unknown=(3, 4, 5, 6, 7, 8, 9, 13))
                 self.assertIn("setx", finding.fix)
+                self.assertIn("\n  llm stop\n  llm start", finding.fix)
                 self.assertNotIn(value, finding.detail)
 
     def test_wrong_key_and_no_connection_are_explained_differently(self) -> None:
@@ -245,6 +246,8 @@ class TestAddressKeyAndConnection(CheckCase):
                 self.assertIn("401", rejected.detail)
                 self.assertIn('setx %s "' % KEY_ENV, rejected.fix)
                 self.assertIn("새 터미널", rejected.fix)
+                # A running relay keeps the old key, so it has to be started again from the new terminal.
+                self.assertIn("\n  llm stop\n  llm start", rejected.fix.partition("새 터미널")[2])
                 self.assertNotIn("base_url", rejected.fix)
                 self.assertNotIn(wrong, format_findings(findings))
 
@@ -334,6 +337,19 @@ class TestModels(CheckCase):
                 self.assertIn("\n  context = 131072", finding.fix)
                 self.follow(finding)
                 self.assert_fine(self.run_checks())
+
+    def test_context_that_shortens_every_tool_says_so(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=65536)))
+        self.assertIn("46694", self.only(self.run_checks(), 5, FAIL).detail)  # (65536 - 16384) * 95 %
+
+    def test_context_too_short_for_any_tool_gives_no_line(self) -> None:
+        # config.toml with "context = 16384" would be refused, because the longest answer is as long.
+        self.serve(healthy(inkling=FakeModel(context=16384)))
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("16384", finding.detail)
+        self.assertNotIn("context =", finding.fix)
+        self.assertIn("%s 모델의 최대 입력 길이를 262144까지" % INKLING, finding.fix)
+        self.assertIn("\n  llm use no-inkling", finding.fix)
 
     def test_context_the_server_does_not_tell(self) -> None:
         self.serve(healthy(gemma=FakeModel(context=None)))
@@ -438,6 +454,31 @@ class TestFeatures(CheckCase):
         finding = self.only(self.run_checks(), 13, FAIL, unknown=(6, 7, 8))
         self.assertIn("503", finding.detail)
         self.assertIn("\n  llm use no-inkling", finding.fix)
+
+    def test_waiting_is_only_advised_when_it_helps(self) -> None:
+        for status, expected in (
+            (429, "llm check"),
+            (502, "llm check"),
+            (400, "오류 400번"),
+            (402, "결제"),
+            (401, "권한"),
+            (403, "권한"),
+        ):
+            with self.subTest(status=status):
+                self.serve(healthy(inkling=FakeModel(chat_status=status)))
+                finding = self.only(self.run_checks(), 13, FAIL, unknown=(6, 7, 8))
+                self.assertIn(expected, finding.fix)
+                self.assertEqual("잠시 뒤" in finding.fix, status in (429, 502))
+                if status not in (402, 429, 502):
+                    self.assertIn(INKLING, finding.fix)
+                self.assertIn("\n  llm use no-inkling", finding.fix)
+
+    def test_refused_sampling_names_the_line(self) -> None:
+        self.serve(healthy(inkling=FakeModel(rejects=("top_k",))))
+        self.edit('model_id = "%s"' % INKLING, 'model_id = "%s"\nsampling = { top_k = 5 }' % INKLING)
+        finding = self.only(self.run_checks(), 13, FAIL, unknown=(6, 7, 8))
+        self.assertIn("[models.inkling] 묶음에서 sampling 줄", finding.fix)
+        self.assertNotIn("잠시 뒤", finding.fix)
 
     def test_model_name_that_only_a_chat_shows_to_be_wrong(self) -> None:
         provider = healthy(inkling=FakeModel(chat_status=404))
@@ -558,13 +599,18 @@ class TestRelayToolsAndEnvironment(CheckCase):
         address = "https://user:url-password@api.example/v1"
         env = {KEY_ENV: KEY, "OPENAI_BASE_URL": address}
         finding = self.only(self.run_checks(env=env), 14, WARN)
-        self.assertNotIn("reg delete", finding.fix)  # it is set in this terminal only
+        self.assertNotIn("SetEnvironmentVariable", finding.fix)  # it is set in this terminal only
         self.assertIn("새로 여세요", finding.fix)
+        self.assertIn("로그아웃", finding.fix)
 
         findings = self.run_checks(stored=lambda name: address if name == "OPENAI_BASE_URL" else "")
         finding = self.only(findings, 14, WARN)
         self.assertIn("OPENAI_BASE_URL", finding.title)
-        self.assertIn(r'reg delete "HKCU\Environment" /v OPENAI_BASE_URL /f', finding.fix)
+        # reg.exe does not tell Windows about the change, so new terminals would keep the old value.
+        self.assertNotIn("reg delete", finding.fix)
+        command = """SetEnvironmentVariable('OPENAI_BASE_URL', [NullString]::Value, '%s')"""
+        self.assertIn(command % "User", finding.fix)
+        self.assertIn(command % "Machine", finding.fix.partition("PC 전체")[2])
         self.assertNotIn("url-password", format_findings(findings))
 
         self.assert_fine(self.run_checks(env={KEY_ENV: KEY, "ANTHROPIC_BASE_URL": "http://127.0.0.1:8791/claude"}))

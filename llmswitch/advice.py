@@ -7,15 +7,19 @@ import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 
-from llmswitch.config import ROLES, Config, ModelSpec, Provider
+from llmswitch.config import HOST, ROLES, Config, ModelSpec, Provider
 from llmswitch.contracts import Finding
 from llmswitch.modelnames import closest
-from llmswitch.probe import ModelList
 
 OK, WARN, FAIL, UNKNOWN = "정상", "주의", "실패", "확인 못 함"
 PLACEHOLDER = "CHANGE-ME"
 LISTED_IDS = 10
+SETX_LIMIT = 1024  # setx cuts a longer value and saves what is left
 NEW_TERMINAL = "그다음 터미널(명령 창)을 모두 닫고 새 터미널을 여세요."
+RESTART_RELAY = (
+    "새 터미널에서 이 명령을 차례로 실행해 중계기를 다시 켜세요. 켜져 있던 중계기는 예전 값을 계속 씁니다:\n"
+    "  llm stop\n  llm start"
+)
 CHECK_AGAIN = "잠시 뒤 다시 확인하세요:\n  llm check"
 
 
@@ -64,6 +68,37 @@ def set_key(name: str) -> str:
     """How to save a key in the environment variable ``name``."""
     text = '아래 명령에서 "여기에-키"를 서버 담당자에게 받은 키로 바꿔 실행하세요:\n  setx %s "여기에-키"\n%s'
     return text % (name, NEW_TERMINAL)
+
+
+def replace_key(name: str) -> str:
+    """``set_key`` for a key that was there before: a running relay holds on to the old one."""
+    return paragraphs(set_key(name), RESTART_RELAY)
+
+
+def forget(name: str) -> str:
+    """How to delete an environment variable so that new terminals no longer have it.
+
+    Not with reg.exe: it does not tell Windows, which then hands the old value to new terminals until the next
+    sign-in. And not with $null, which newer PowerShell versions turn into an empty text.
+    """
+    command = "  powershell -Command \"[Environment]::SetEnvironmentVariable('%s', [NullString]::Value, '%s')\""
+    return paragraphs(
+        "다른 프로그램에서 쓰지 않는 값이면 이 명령으로 지우세요:",
+        command % (name, "User"),
+        NEW_TERMINAL,
+        "새 터미널에서도 llm check에 같은 문제가 나오면 PC 전체에 저장된 값입니다. 시작 단추를 오른쪽 클릭해 "
+        "관리자용 터미널을 열고 이 명령을 실행한 뒤, 터미널을 모두 닫고 새로 여세요:",
+        command % (name, "Machine"),
+    )
+
+
+def set_no_proxy(entries: Iterable[str]) -> str:
+    """The command that makes calls to ``entries`` and to this computer go around the proxy."""
+    value = ",".join(dict.fromkeys([*entries, HOST, "localhost"]))
+    if len(value) <= SETX_LIMIT:
+        return '이 명령을 실행하세요:\n  setx NO_PROXY "%s"' % value
+    command = '  [Environment]::SetEnvironmentVariable("NO_PROXY", "%s", "User")' % value
+    return "PowerShell 창에서 이 명령을 실행하세요:\n" + command
 
 
 def meanwhile(cfg: Config, model: str, bad: Collection[str]) -> str:
@@ -115,37 +150,9 @@ def key_state(cfg: Config, provider: Provider, key: str) -> Result:
         return Result(provider.name, OK, "환경 변수 %s에 키가 있습니다." % name)
     if key:
         detail = "환경 변수 %s에 키로 쓸 수 없는 글자(한글이나 빈칸)가 들어 있습니다." % name
-        return Result(provider.name, FAIL, detail, set_key(name))
+        return Result(provider.name, FAIL, detail, replace_key(name))
     keyless = "키가 필요 없는 서버라면 " + line(cfg, "providers", provider.name, 'api_key_env = ""')
     return Result(provider.name, FAIL, "환경 변수 %s에 키가 없습니다." % name, paragraphs(set_key(name), keyless))
-
-
-def server_trouble(cfg: Config, provider: Provider, found: ModelList) -> Result:
-    """Why the server of ``provider`` cannot be used. ``found`` has a problem."""
-    number = " (서버 오류 %d번)" % found.status if found.status else ""
-    if found.status in (401, 403):
-        detail = "서버에는 연결됐지만 키를 받아 주지 않습니다.%s" % number
-        if provider.api_key_env:
-            fix = "키가 틀렸거나 만료됐습니다. " + set_key(provider.api_key_env)
-        else:
-            stem = re.sub(r"[^A-Z0-9]+", "_", provider.name.upper()).strip("_") or "SERVER"
-            name = "LLMSWITCH_%s_KEY" % stem
-            change = line(cfg, "providers", provider.name, 'api_key_env = "%s"' % name)
-            fix = paragraphs("키가 필요한 서버입니다. " + change, set_key(name))
-        return Result(provider.name, FAIL, detail, fix)
-    if found.status >= 500 or found.status == 429:
-        detail = "서버가 지금 요청을 처리하지 못합니다.%s" % number
-        return Result(provider.name, FAIL, detail, "계속되면 서버 담당자에게 알리세요. " + CHECK_AGAIN)
-    change = line(cfg, "providers", provider.name, 'base_url = "http://서버주소:8000/v1"')
-    if found.problem in ("connect", "timeout"):
-        what = "연결할 수 없습니다" if found.problem == "connect" else "제한 시간 안에 답이 없습니다"
-        fix = paragraphs(
-            "회사 망(VPN)에 연결됐는지 먼저 보고, 주소가 맞는지 서버 담당자에게 확인하세요. 주소가 다르면 " + change,
-            "이 명령으로 연결만 따로 시험할 수 있습니다:\n  curl.exe %s/models" % provider.base_url,
-        )
-        return Result(provider.name, FAIL, "%s: %s." % (provider.base_url, what), fix)
-    detail = "%s: 이 주소에는 모델 서버가 없습니다.%s" % (provider.base_url, number)
-    return Result(provider.name, FAIL, detail, "서버 주소를 /v1까지 정확히 적어야 합니다. " + change)
 
 
 def unknown_id(cfg: Config, spec: ModelSpec, offered: Collection[str]) -> Result:

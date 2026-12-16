@@ -6,18 +6,18 @@ Key values are sent and nothing else: no result holds one, nor any text of the s
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import re
+import ssl
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
 from llmswitch.config import ModelSpec, Provider
+from llmswitch.network import UnusableSetting, open_client, proxy_setting
 from llmswitch.thinking import apply_anthropic, apply_openai
 from llmswitch.translate.common import TranslateResult
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
@@ -54,11 +54,14 @@ class TimeLimits:
 class Result:
     """``problem`` is "" when the call worked, else "http", "connect", "timeout", "format" or "empty".
 
-    A tool call can also fail as "no-call" or "cut" (the answer length ran out first).
+    The way to the server has its own problems: "proxy" (the proxy refused), "certificate" (the server's is not
+    trusted) and "setting" (an environment variable cannot be used). A tool call can also fail as "no-call" or "cut"
+    (the answer length ran out first).
     """
 
     problem: str = ""
-    status: int = 0  # the HTTP status when ``problem`` is "http"
+    status: int = 0  # the HTTP status when ``problem`` is "http" or "proxy"
+    setting: str = ""  # for "setting" the variable to repair, otherwise the one that names the proxy in use, if any
     data: dict[str, Any] = field(default_factory=dict, repr=False)
 
 
@@ -88,16 +91,6 @@ class Facts:
     thinking: dict[str, ThinkingOff] = field(default_factory=dict)
     messages: dict[str, Result] = field(default_factory=dict)
     translation: TranslateResult | None = None
-
-
-def open_client(provider: Provider) -> httpx.AsyncClient:
-    """A client for one provider. The computer's proxy settings apply, but never to a server on this computer."""
-    host = urlsplit(provider.base_url).hostname or ""
-    try:
-        local = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        local = host == "localhost"
-    return httpx.AsyncClient(trust_env=not local, timeout=None)
 
 
 async def probe(
@@ -167,25 +160,41 @@ class _Server:
         try:
             async with asyncio.timeout(seconds):
                 response = await self.client.request(method, url, json=body, headers=self._headers | headers)
-        except TimeoutError, httpx.TimeoutException:
-            return Result("timeout")
-        except httpx.HTTPError:
-            return Result("connect")
+        except (TimeoutError, httpx.HTTPError) as exc:
+            return self._unanswered(exc)
         if response.status_code != 200:
-            return Result("http", response.status_code)
+            return self._refused(response.status_code)
         try:
             data = response.json()
         except ValueError:
-            return Result("format")
-        return Result(data=data) if isinstance(data, dict) else Result("format")
+            data = None
+        if not isinstance(data, dict):
+            return Result("format", setting=proxy_setting(self._provider.base_url))
+        return Result(data=data)
+
+    def _refused(self, status: int) -> Result:
+        # Only a proxy asks for a sign-in with 407; anything else may come from the server or the proxy.
+        return Result("proxy" if status == 407 else "http", status, proxy_setting(self._provider.base_url))
+
+    def _unanswered(self, exc: Exception) -> Result:
+        """Why no answer came. The text of ``exc`` is not kept, because it may hold an address with a password."""
+        if isinstance(exc, UnusableSetting):
+            return Result("setting", setting=exc.setting)
+        setting = proxy_setting(self._provider.base_url)
+        if isinstance(exc, TimeoutError | httpx.TimeoutException):
+            return Result("timeout", setting=setting)
+        if isinstance(exc, httpx.ProxyError):  # it did not open the way to an https server: "403 Forbidden"
+            status = re.match(r"\d{3}\b", str(exc))
+            return Result("proxy", int(status[0]) if status else 0, setting)
+        return Result("certificate" if _distrusted(exc) else "connect", setting=setting)
 
     async def models(self, seconds: float) -> ModelList:
         found = await self._ask("GET", self._provider.base_url + "/models", seconds)
         if found.problem:
-            return ModelList(found.problem, found.status)
+            return ModelList(found.problem, found.status, found.setting)
         entries = found.data.get("data")
         if not isinstance(entries, list):
-            return ModelList("format")
+            return ModelList("format", setting=proxy_setting(self._provider.base_url))
         named = [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
         contexts = {entry["id"]: _context(entry) for entry in named}
         return ModelList(contexts=contexts)
@@ -206,17 +215,17 @@ class _Server:
                     if not plain.problem:
                         return replace(plain, level_refused=True)
                 return chat
-        except TimeoutError, httpx.TimeoutException:
-            return Chat("timeout")
-        except httpx.HTTPError:
-            return Chat("connect")
+        except (TimeoutError, httpx.HTTPError) as exc:
+            found = self._unanswered(exc)
+            return Chat(found.problem, found.status, found.setting)
 
     async def _stream(self, spec: ModelSpec, level: str | None) -> Chat:
         body = self._body(spec, "Reply with the single word OK.", 64, level, stream=True)
         started = time.monotonic()
         async with self.client.stream("POST", self._chat_url(), json=body, headers=self._headers) as response:
             if response.status_code != 200:
-                return Chat("http", response.status_code)
+                found = self._refused(response.status_code)
+                return Chat(found.problem, found.status, found.setting)
             async for event in parse_sse(response.aiter_bytes()):
                 message = _message(event.data or {}, "delta")
                 used_up = _finish(event.data or {}) == "length"  # thought out of sight until the limit
@@ -265,6 +274,15 @@ class _Server:
     async def translate(self, spec: ModelSpec, seconds: float) -> TranslateResult:
         translator = Translator(spec, DEFAULT_TRANSLATION, self.client, self._key)
         return await translator.translate(TRANSLATION_SAMPLE, "ko-en", time.monotonic() + seconds)
+
+
+def _distrusted(exc: BaseException | None) -> bool:
+    """Whether the certificate of the server was refused; httpx reports that as any other failed connection."""
+    while exc is not None:
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def _context(entry: dict[str, Any]) -> int | None:

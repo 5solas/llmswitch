@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 from typing import Any
+from unittest.mock import patch
 
 from llmswitch.config import Config, Provider
 from llmswitch.contracts import Finding
@@ -191,6 +192,15 @@ class TestQuality(unittest.TestCase):
                 findings = self.run_quality(seconds=1, **broken)
                 self.assertEqual([f.status for f in findings], ["실패"])
                 self.assertIn("llm check", findings[0].fix)
+
+    def test_proxy_setting_that_cannot_be_used_is_one_finding(self) -> None:
+        cfg = make_config()
+        address = Provider("company", "http://llm.corp.example:8000/v1")
+        cfg = replace(cfg, models={name: replace(spec, provider=address) for name, spec in cfg.models.items()})
+        with patch.dict("os.environ", {"ALL_PROXY": "socks5://127.0.0.1:9", "NO_PROXY": ""}):
+            findings = quality.run(cfg, env={}, seconds=5)
+        self.assertEqual([f.status for f in findings], ["실패"])
+        self.assertIn("llm check", findings[0].fix)
 
     def test_without_a_model_that_reads_english(self) -> None:
         with FakeProvider({"org/gemma": FakeModel()}, translate=self.translate) as provider:

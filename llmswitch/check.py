@@ -21,6 +21,7 @@ from llmswitch.advice import (
     WARN,
     Result,
     bare,
+    forget,
     has_placeholder,
     joined,
     key_state,
@@ -30,7 +31,7 @@ from llmswitch.advice import (
     provider_placeholders,
     quoted,
     sendable,
-    server_trouble,
+    set_no_proxy,
     some,
     unknown_id,
 )
@@ -40,12 +41,12 @@ from llmswitch.daemon import RelayStatus
 from llmswitch.errors import LlmSwitchError
 from llmswitch.modelnames import resembling, short_name
 from llmswitch.probe import Facts, ModelList, TimeLimits
+from llmswitch.serveradvice import chat_trouble, server_trouble
 from llmswitch.translate import quality
 
 SLOW_MS = 8000
 MANY_MODELS = 20  # a longer list is a public catalogue: only relatives of the configured models are shown
 SHOWN_MODELS = 10
-SETX_LIMIT = 1024  # setx cuts a longer value and saves what is left
 NO_ANSWER = "서버가 바쁘거나 시간 안에 답하지 않아 확인하지 못했습니다. 잠시 뒤 llm check를 다시 실행하세요."
 
 Routes = list[tuple[str, bool]]
@@ -140,7 +141,7 @@ def compare_models(
         else:
             key = key_state(cfg, provider, keys[name])
             needs_key = found.status in (401, 403) and key.status == FAIL
-            trouble = [key if needs_key else server_trouble(cfg, provider, found)]
+            trouble = [key if needs_key else server_trouble(cfg, provider, found, machine.no_proxy())]
         findings += joined("서버의 모델 목록", trouble)
     return findings
 
@@ -161,6 +162,10 @@ class _Machine:
 
     def saved(self, name: str) -> str:
         return self._stored(name).strip()
+
+    def no_proxy(self) -> list[str]:
+        """The hosts that go around the proxy, in this terminal or as saved in Windows."""
+        return list(dict.fromkeys(_entries(self.here("NO_PROXY")) + _entries(self.saved("NO_PROXY"))))
 
     def key(self, cfg: Config, provider: str) -> str:
         spec = next(spec for spec in cfg.models.values() if spec.provider.name == provider)
@@ -252,9 +257,10 @@ class _Checker:
             if spec.provider.name == provider.name and spec.name in self.facts.chats
         ]
         if chats and all(chat.status in (401, 403) for chat in chats):  # a public model list does not show a bad key
-            return server_trouble(self.cfg, provider, ModelList("http", chats[0].status))
+            refused = ModelList("http", chats[0].status, chats[0].setting)
+            return server_trouble(self.cfg, provider, refused, self.machine.no_proxy())
         if found.problem and not any(not chat.problem for chat in chats):
-            return server_trouble(self.cfg, provider, found)
+            return server_trouble(self.cfg, provider, found, self.machine.no_proxy())
         return Result(provider.name, OK, "%s에 연결했습니다." % provider.base_url)
 
     def _contexts(self, spec: ModelSpec) -> dict[str, int | None]:
@@ -274,6 +280,10 @@ class _Checker:
 
     def contexts(self) -> list[Result]:
         results = []
+        # Models without an answer count as bad here: they are no replacement.
+        bad = [
+            name for name, spec in self.cfg.models.items() if self._no_chat(spec) or self._shared_at_limit(spec) <= 0
+        ]
         for spec in self.cfg.models.values():
             reason = self._no_list(spec)
             if not reason and spec.model_id not in self._contexts(spec):
@@ -287,12 +297,28 @@ class _Checker:
                 results.append(Result(spec.name, UNKNOWN, detail % spec.context))
             elif spec.context > limit:
                 detail = "설정한 값은 %d인데 서버는 %d까지만 받습니다." % (spec.context, limit)
-                change = line(self.cfg, "models", spec.name, "context = %d" % limit)
-                fix = paragraphs(change, "그다음 도구 설정도 새 값으로 바꾸세요:\n  llm install")
+                shared = self._shared_at_limit(spec)
+                if shared <= 0:  # a config.toml with this number is refused as a whole
+                    detail += " 에이전트 도구에 쓰기에는 너무 짧은 길이입니다."
+                    request = "서버 담당자에게 이 문장을 보내세요:\n  %s 모델의 최대 입력 길이를 %d까지 늘려 주세요."
+                    request %= (spec.model_id, spec.context)
+                    fix = paragraphs(request, meanwhile(self.cfg, spec.name, bad))
+                else:
+                    if shared < advertised_context(self.cfg):
+                        detail += " 맞추면 모든 도구의 최대 입력 길이가 %d(으)로 줄어듭니다." % shared
+                    change = line(self.cfg, "models", spec.name, "context = %d" % limit)
+                    fix = paragraphs(change, "그다음 도구 설정도 새 값으로 바꾸세요:\n  llm install")
                 results.append(Result(spec.name, FAIL, detail, fix))
             else:
                 results.append(Result(spec.name, OK, "서버가 받는 길이 안에 있습니다."))
         return results
+
+    def _shared_at_limit(self, spec: ModelSpec) -> int:
+        """The length all tools would be told if ``spec`` were set to what its server accepts."""
+        found = self.facts.lists.get(spec.provider.name, ModelList())
+        limit = (found.contexts or {}).get(spec.model_id) or spec.context
+        changed = replace(spec, context=min(spec.context, limit))
+        return advertised_context(replace(self.cfg, models=self.cfg.models | {spec.name: changed}))
 
     def tool_calls(self) -> list[Result]:
         facts = self.facts.tools
@@ -415,22 +441,17 @@ class _Checker:
         used = [name for name in names if self.machine.here(name) or self.machine.saved(name)]
         if not used:
             return [Result("", OK, "프록시 환경 변수를 쓰지 않습니다.")]
-        here, saved = _entries(self.machine.here("NO_PROXY")), _entries(self.machine.saved("NO_PROXY"))
-        if _spares_relay(here):
+        if _spares_relay(_entries(self.machine.here("NO_PROXY"))):
             return [Result("", OK, "프록시를 쓰지만 중계기 주소는 예외로 되어 있습니다.")]
         detail = "%s 설정 때문에, 도구가 이 PC 안의 중계기(%s)로 보낼 요청까지 프록시로 보낼 수 있습니다."
         detail %= (", ".join(used), HOST)
-        if _spares_relay(saved):
+        if _spares_relay(_entries(self.machine.saved("NO_PROXY"))):
             fix = "예외는 이미 저장되어 있습니다. 터미널(명령 창)을 모두 닫고 새로 여세요."
             return [Result("", WARN, detail, fix)]
-        value = ",".join(dict.fromkeys([*here, *saved, HOST, "localhost"]))
-        command = '이 명령을 실행하세요:\n  setx NO_PROXY "%s"' % value
-        if len(value) > SETX_LIMIT:
-            command = (
-                "PowerShell 창에서 이 명령을 실행하세요:\n"
-                '  [Environment]::SetEnvironmentVariable("NO_PROXY", "%s", "User")' % value
-            )
-        return [Result("", WARN, detail, paragraphs(command, NEW_TERMINAL))]
+        fix = paragraphs(set_no_proxy(self.machine.no_proxy()), NEW_TERMINAL)
+        if any("setx NO_PROXY" in result.fix for result in self.connections()):  # one would overwrite the other
+            fix = "3번(서버 연결)에 나온 NO_PROXY 명령을 실행하면 이 문제도 해결됩니다. 그 명령을 쓰지 않을 때만 " + fix
+        return [Result("", WARN, detail, fix)]
 
     def speed(self) -> list[Result]:
         chats = self.facts.chats
@@ -450,18 +471,8 @@ class _Checker:
                 if chat.first_ms <= SLOW_MS:
                     return Result(spec.name, OK, detail)
                 return Result(spec.name, WARN, detail + " 느립니다.", other or CHECK_AGAIN)
-            details = {
-                "timeout": "모델이 제한 시간 안에 답을 시작하지 않았습니다.",
-                "connect": "모델이 답하기 전에 연결이 끊겼습니다.",
-                "http": "서버가 요청을 거절했습니다." + _error_number(chat.status),
-            }
-            detail = details.get(chat.problem, "모델이 빈 답을 보냈습니다.")
-            if chat.status == 404:
-                change = line(self.cfg, "models", spec.name, 'model_id = "서버가 쓰는 모델 이름"')
-                fix = "모델 이름이 맞는지 서버 담당자에게 물어보세요. " + change
-            else:
-                fix = CHECK_AGAIN
-            return Result(spec.name, FAIL, detail, paragraphs(fix, other))
+            trouble = chat_trouble(self.cfg, spec, chat, self.machine.no_proxy())
+            return replace(trouble, fix=paragraphs(trouble.fix, other))
 
         return [check(spec) for spec in self.cfg.models.values()]
 
@@ -485,12 +496,11 @@ class _Checker:
                 results.append(Result(name, OK, "이 환경 변수는 중계기를 피해 가지 않습니다."))
                 continue
             detail = "이 환경 변수에 다른 주소가 들어 있어, 도구가 중계기를 거치지 않을 수 있습니다."
-            fix = "지금 터미널에만 있는 값입니다. 터미널(명령 창)을 모두 닫고 새로 여세요."
-            if saved:
-                fix = "다른 프로그램에서 쓰지 않는 값이면 이 명령으로 지우세요:\n"
-                fix += r'  reg delete "HKCU\Environment" /v %s /f' % name
-                fix = paragraphs(fix, NEW_TERMINAL)
-            results.append(Result(name, WARN, detail, fix))
+            fix = (
+                "지금 터미널에만 있는 값입니다. 터미널(명령 창)을 모두 닫고 새로 여세요. "
+                "그래도 남아 있으면 Windows에서 로그아웃했다가 다시 로그인하세요."
+            )
+            results.append(Result(name, WARN, detail, forget(name) if saved else fix))
         return results
 
 
@@ -500,7 +510,7 @@ def _first(number: int, title: str) -> str:
 
 def _passing(found: probe.Result) -> bool:
     """Trouble that says nothing about what the model can do, such as a busy server."""
-    return found.problem in ("timeout", "connect") or found.status == 429
+    return found.problem in ("timeout", "connect", "proxy", "certificate", "setting") or found.status == 429
 
 
 def _error_number(status: int) -> str:
