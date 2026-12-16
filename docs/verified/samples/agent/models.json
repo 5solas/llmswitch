@@ -1,0 +1,18 @@
+{
+  "providers": {
+    "llmswitch": {
+      "name": "llmswitch",
+      "baseUrl": "http://127.0.0.1:8791/omo/v1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "compat": { "supportsDeveloperRole": false, "supportsReasoningEffort": false, "maxTokensField": "max_tokens" },
+      "models": [
+        { "id": "lead", "reasoning": false, "input": ["text", "image"], "contextWindow": 232653, "maxTokens": 16384, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "build", "reasoning": false, "input": ["text", "image"], "contextWindow": 232653, "maxTokens": 16384, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "quick", "reasoning": false, "input": ["text", "image"], "contextWindow": 232653, "maxTokens": 16384, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "review", "reasoning": false, "input": ["text", "image"], "contextWindow": 232653, "maxTokens": 16384, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } }
+      ]
+    },
+    "deepinfra": { "name": "DeepInfra", "baseUrl": "https://api.deepinfra.com/v1/openai", "apiKey": "$DEEPINFRA_API_KEY", "api": "openai-completions", "disabled": true, "models": [ { "id": "zai-org/GLM-5.3" } ] }
+  }
+}

@@ -1,0 +1,45 @@
+# Ordered calls, checked with Hermes 0.19.0. Set the provider before the address. Never set an api_key here.
+# The three unset calls exit 1 with "Config key not set" when the key is already gone; that is fine.
+# main model
+hermes config set model.provider custom
+hermes config set model.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set model.default lead
+hermes config set model.context_length 232653
+hermes config unset model.key_env
+# subagents
+hermes config set delegation.provider custom
+hermes config set delegation.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set delegation.model build
+hermes config set delegation.max_concurrent_children 12
+# auxiliary tasks
+hermes config unset auxiliary.web_extract
+hermes config unset auxiliary.session_search
+hermes config set auxiliary.vision.provider custom
+hermes config set auxiliary.vision.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set auxiliary.vision.model build
+hermes config set auxiliary.compression.provider custom
+hermes config set auxiliary.compression.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set auxiliary.compression.model quick
+hermes config set auxiliary.approval.provider custom
+hermes config set auxiliary.approval.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set auxiliary.approval.model quick
+hermes config set auxiliary.review.provider custom
+hermes config set auxiliary.review.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set auxiliary.review.model review
+hermes config set auxiliary.mcp.provider custom
+hermes config set auxiliary.mcp.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set auxiliary.mcp.model quick
+hermes config set auxiliary.title_generation.provider custom
+hermes config set auxiliary.title_generation.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set auxiliary.title_generation.model quick
+hermes config set auxiliary.memory_query_rewrite.provider custom
+hermes config set auxiliary.memory_query_rewrite.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set auxiliary.memory_query_rewrite.model quick
+hermes config set auxiliary.group_router.provider custom
+hermes config set auxiliary.group_router.base_url http://127.0.0.1:8791/hermes/v1
+hermes config set auxiliary.group_router.model quick
+# context of every role; model.context_length covers only the main model
+hermes config set model_overrides.custom.lead.context_window 232653
+hermes config set model_overrides.custom.build.context_window 232653
+hermes config set model_overrides.custom.quick.context_window 232653
+hermes config set model_overrides.custom.review.context_window 232653

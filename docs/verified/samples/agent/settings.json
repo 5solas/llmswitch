@@ -1,0 +1,5 @@
+{
+  "defaultProvider": "llmswitch",
+  "defaultModel": "build",
+  "defaultThinkingLevel": "off"
+}
