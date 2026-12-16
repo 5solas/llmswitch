@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import unittest
 from typing import Any
 
 from llmswitch.tools import miniyaml
-from llmswitch.tools.omp import build, routes
+from llmswitch.tools.omp import MODEL_ROLES, build, routes
 from tests.tool_settings import SAMPLES, ToolSettingsCase
 
 MODELS = ".omp/agent/models.yml"
@@ -125,7 +126,12 @@ class YamlTests(unittest.TestCase):
             "a: &x 1",
             "a: *x",
             "a: !tag 1",
-            "a: |\n  text",
+            "a: |x\n  text",
+            "a: |0\n  text",
+            "a: |\n     \n  text",
+            "a: |\n  text\n b: 1",
+            "a: [|\n  text\n]",
+            "|\n  text",
             "a: one\n  two",
             "a: 'open",
             "a: [1, 2",
@@ -141,12 +147,93 @@ class YamlTests(unittest.TestCase):
             "a: 1\n- b",
             "<<: {a: 1}",
             "? a",
-            'a: "\\x41"',
+            'a: "\\q"',
+            'a: "\\x4"',
+            'a: "\\x4g"',
+            'a: "\\U00110000"',
+            'a: "\\\'"',
             "a: [,]",
         ):
             with self.subTest(text=text), self.assertRaises(miniyaml.YamlError) as caught:
                 miniyaml.loads(text)
             self.assertGreaterEqual(caught.exception.lineno, 1)
+
+
+class QuotedTextTests(unittest.TestCase):
+    def test_every_escape_of_yaml(self) -> None:
+        for written, meant in (
+            (r"\x41\xe9", "A\u00e9"),
+            (r"\e[1m", "\x1b[1m"),
+            (r"\0\a\b\t\n\v\f\r", "\0\a\b\t\n\v\f\r"),
+            ("\\\t", "\t"),
+            (r"\ \"\/\\", ' "/\\'),
+            (r"\N\_\L\P", "\x85\xa0\u2028\u2029"),
+            (r"\uD55c\U0001F600", "\ud55c\U0001f600"),
+            (r"\ud83d\ude00", "\U0001f600"),  # how JSON writes it, and what this program wrote before
+            (r"\\x41", r"\x41"),
+        ):
+            with self.subTest(written=written):
+                self.assertEqual(miniyaml.loads('a: "%s"\nb: ["%s"]' % (written, written)), {"a": meant, "b": [meant]})
+
+    def test_what_was_read_is_written_so_that_it_means_the_same(self) -> None:
+        data = {"a": "".join(map(chr, range(0x100))) + "\u2028\u2029\ufeff\U0001f600"}
+        text = miniyaml.dumps(data)
+        self.assertEqual(miniyaml.loads(text), data)
+        # Control characters and line breaks other than \n must not stand in the file themselves.
+        self.assertNotRegex(text, "[\\x00-\\x09\\x0b-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ufeff]")
+
+
+class BlockTextTests(unittest.TestCase):
+    def test_meaning(self) -> None:
+        for text, meant in (
+            ("a: |\n  x\n  y\n", "x\ny\n"),
+            ("a: |-\n  x\n\n", "x"),
+            ("a: |+\n  x\n\n", "x\n\n"),
+            ("a: |\n  x", "x"),
+            ("a: |\n\n  x\n    y \n\n  z\n", "\nx\n  y \n\nz\n"),
+            ("a: |2-\n    x\n  y\n", "  x\ny"),
+            ("a: |\n", ""),
+            ("a: | # comment\n  x # no comment\n", "x # no comment\n"),
+            ("a: >\n  one\n  two\n\n  three\n", "one two\nthree\n"),
+            ("a: >-\n  one\n    - more\n    - more\n  two\n", "one\n  - more\n  - more\ntwo"),
+            ("a: >+\n\n  one\n\n\n", "\none\n\n\n"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(miniyaml.loads(text), {"a": meant})
+                again = miniyaml.dumps(miniyaml.loads(text))
+                self.assertEqual(miniyaml.loads(again), {"a": meant}, again)
+
+    def test_the_text_is_kept_byte_for_byte(self) -> None:
+        text = (
+            "hook: |\n"
+            "  # not a comment\n"
+            "  it's \"open: [\n"
+            "\n"
+            "  \tindented \\x41  \n"
+            "    key: value\n"
+            "notes:\n"
+            "  - >-\n"
+            "    folded\n"
+            "    here\n"
+            "\n"
+            "  - name: |2+\n"
+            "        two more spaces\n"
+            "      none\n"
+            "\n"
+            "    last: 1\n"
+        )
+        data = miniyaml.loads(text)
+        self.assertEqual(data["notes"][1], {"name": "  two more spaces\nnone\n\n", "last": 1})
+        self.assertEqual(miniyaml.dumps(data), text)
+        self.assertEqual(miniyaml.dumps(copy.deepcopy(data)), text)
+        self.assertFalse(miniyaml.has_comments(text))
+        self.assertTrue(miniyaml.has_comments(text.replace("last: 1", "last: 1 # yes")))
+
+    def test_another_indentation_around_it(self) -> None:
+        text = "a:\n b:\n  c: |\n    x  \n     y\n  d:\n  - |1\n     z\n"
+        wanted = "a:\n  b:\n    c: |\n      x  \n       y\n    d:\n      - |2\n          z\n"
+        self.assertEqual(miniyaml.dumps(miniyaml.loads(text)), wanted)
+        self.assertEqual(miniyaml.loads(wanted), miniyaml.loads(text))
 
 
 class BuildTests(OmpCase):
@@ -212,6 +299,16 @@ class BuildTests(OmpCase):
         self.assertEqual(self.installed(CONFIG)["mnemopi"], {"llmApiKey": "$MY_KEY"})
         self.assertIn("live.apiKey", " ".join(change.notes))
         self.assertNotIn("FAKE-KEY", " ".join(change.notes + change.keys))
+
+    def test_block_text_and_escapes_of_the_user_survive(self) -> None:
+        block = 'systemPromptAppend: |-\n  # rules\n  Don\'t "guess".  \n\n    - keep\n'
+        self.put(CONFIG, block + 'prompt: "\\e[1m\\x3e "\n')
+        change = self.install(build)["config.yml"]
+        assert change.content is not None
+        self.assertIn(block.encode(), change.content)
+        self.assertEqual(self.installed(CONFIG)["prompt"], "\x1b[1m> ")
+        self.assertFalse([note for note in change.notes if "주석" in note])
+        self.assert_idempotent(build)
 
     def test_settings_that_only_look_like_models_are_kept(self) -> None:
         text = (
@@ -286,6 +383,9 @@ class RoutesTests(OmpCase):
                 "providers.openrouter.baseUrl",
                 "modelRoles.default",
                 "modelRoles.web",
+                *("modelRoles." + role for role in MODEL_ROLES if role != "default"),
+                "enabledModels",
+                "disabledProviders",
                 "task.agentModelOverrides.reviewer",
                 "task.agentModelOverrides.scout",
                 "compaction.remoteEndpoint",
@@ -300,10 +400,47 @@ class RoutesTests(OmpCase):
         self.assertIn("providers.llmswitch.baseUrl", self.bypasses())
         self.assertIn("modelRoles.default", self.bypasses())
 
-    def test_without_a_default_role_omp_chooses_by_itself(self) -> None:
+    def edit_config(self, **changes: Any) -> None:
+        """Changes top-level settings of the installed file; None removes one."""
+        data = {**self.installed(CONFIG), **changes}
+        self.put(CONFIG, miniyaml.dumps({key: value for key, value in data.items() if value is not None}))
+
+    def test_without_a_role_omp_chooses_by_itself(self) -> None:
         self.install(build)
-        self.put(CONFIG, "modelRoles:\n  slow: llmswitch/lead:high\n")
-        self.assertEqual(self.bypasses(), ["modelRoles.default"])
+        roles = self.installed(CONFIG)["modelRoles"]
+        for role in MODEL_ROLES:
+            with self.subTest(role=role):
+                self.edit_config(modelRoles={name: model for name, model in roles.items() if name != role})
+                self.assertEqual(self.bypasses(), ["modelRoles." + role])
+        self.edit_config(modelRoles=None)
+        self.assertEqual(self.bypasses(), ["modelRoles." + role for role in MODEL_ROLES])
+
+    def test_without_the_limits_omp_could_use_another_provider(self) -> None:
+        self.install(build)
+        providers = self.installed(CONFIG)["disabledProviders"]
+        for setting, value in (
+            ("enabledModels", None),
+            ("enabledModels", []),  # omp reads an empty list as "all models"
+            ("disabledProviders", None),
+            ("disabledProviders", []),
+            ("disabledProviders", [name for name in providers if name != "openai"]),
+            ("disabledProviders", "openai"),
+        ):
+            with self.subTest(setting=setting, value=value):
+                self.install(build)
+                self.edit_config(**{setting: value})
+                self.assertEqual(self.bypasses(), [setting])
+
+    def test_a_project_file_can_undo_the_limits(self) -> None:
+        self.install(build)
+        for text, expected in (
+            ("disabledProviders: [groq]\n", ["disabledProviders"]),  # a project list replaces the user's
+            ("enabledModels: []\n", ["enabledModels"]),
+            ("modelRoles: {slow: llmswitch/lead}\n", []),
+        ):
+            with self.subTest(text=text):
+                path = self.put("work/project/.omp/config.yml", text)
+                self.assertEqual(self.bypasses(), ["%s (%s)" % (name, path) for name in expected])
 
     def test_both_project_files_in_this_folder(self) -> None:
         self.install(build)
@@ -338,14 +475,17 @@ class RoutesTests(OmpCase):
         self.assertEqual(self.installed(CONFIG)["new"], kept)
         self.assertIn("new.draftModels, new.helperModels", " ".join(change.notes))
         self.assertEqual(self.bypasses(), ["new.fastModel"])
-        self.put(CONFIG, text + "modelRoles: {default: llmswitch/build}\n")
+        roles = self.installed(CONFIG)["modelRoles"]
+        self.edit_config(new=miniyaml.loads(text)["new"], modelRoles=roles | {"smol": "openai/x"})
         self.assertCountEqual(
-            self.bypasses(), ["new.fastModel", "new.draftModels.0", "new.helperModels.a", "new.roleModel"]
+            self.bypasses(),
+            ["modelRoles.smol", "new.fastModel", "new.draftModels.0", "new.helperModels.a", "new.roleModel"],
         )
 
     def test_a_role_that_leads_elsewhere_takes_its_references_with_it(self) -> None:
         self.install(build)
-        self.put(CONFIG, 'modelRoles: {default: llmswitch/build, slow: openai/x}\nprewalk: {into: "@slow"}\n')
+        roles = self.installed(CONFIG)["modelRoles"]
+        self.edit_config(modelRoles=roles | {"slow": "openai/x"}, prewalk={"into": "@slow"})
         self.assertEqual(self.bypasses(), ["modelRoles.slow", "prewalk.into"])
 
     def test_own_address_for_shortening_conversations(self) -> None:

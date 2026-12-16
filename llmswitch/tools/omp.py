@@ -188,8 +188,10 @@ def routes(cfg: Config, home: Path) -> list[Route]:
         ours = find(providers.get(PROVIDER), KEYS, "providers.%s." % PROVIDER)
         found += [(item.name, relay.takes(item)) for item in ours if item.is_model]
     roles = config.get("modelRoles")
-    if not isinstance(roles, dict) or "default" not in roles:
-        found.append(("modelRoles.default", False))  # omp would pick a model by itself
+    # Without a role omp picks a model by itself, and without the limits it can be one of any provider.
+    missing = [role for role in MODEL_ROLES if not isinstance(roles, dict) or role not in roles]
+    found += [("modelRoles.%s" % role, False) for role in missing]
+    found += [(name, False) for name in _open_limits(config, ("enabledModels", "disabledProviders"))]
     if isinstance(roles, dict):
         ours = [role for role, model in roles.items() if relay.takes(Found(role, True, model))]
         relay = replace(relay, aliases=_aliases(ours))
@@ -199,8 +201,19 @@ def routes(cfg: Config, home: Path) -> list[Route]:
         for name, read in (("settings.json", read_json), ("config.yml", read_yaml)):
             path = folder / ".omp" / name
             data = installed_data(path, read, str(path), found)
-            found += [("%s (%s)" % (item, path), ok) for item, ok in _model_routes(data, relay)]
+            undone = [(name, False) for name in _open_limits(data, data)]  # a list here replaces the user's
+            found += [("%s (%s)" % (item, path), ok) for item, ok in [*undone, *_model_routes(data, relay)]]
     return found
+
+
+def _open_limits(data: dict[str, Any], names: Iterable[str]) -> list[str]:
+    """Those of the settings ``names`` that let omp use another provider."""
+    disabled = data.get("disabledProviders")
+    closed = {
+        "enabledModels": bool(data.get("enabledModels")),  # an empty list means all models
+        "disabledProviders": isinstance(disabled, list) and all(name in disabled for name in DISABLED_PROVIDERS),
+    }
+    return [name for name in names if not closed.get(name, True)]
 
 
 def _model_routes(data: dict[str, Any], relay: Relay) -> list[Route]:
