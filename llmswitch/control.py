@@ -22,7 +22,6 @@ from llmswitch.config import ROLES, TOOLS, Config, ModelSpec
 from llmswitch.errors import ConfigError
 from llmswitch.install import drift
 from llmswitch.install.drift import Drift
-from llmswitch.records import KEEP_RECENT
 from llmswitch.relay import Relay
 from llmswitch.serveradvice import chat_trouble
 
@@ -91,7 +90,6 @@ class _Control:
         relay.reload_if_changed()
         found = await self._drift(relay.cfg)
         cfg, state, now = relay.cfg, relay.state, time.monotonic()  # not before the wait: another request may reload
-        recent = relay.records.recent(KEEP_RECENT)
         seen = relay.records.last_used()
         running = relay.limiter.snapshot()
         models = []
@@ -132,13 +130,17 @@ class _Control:
                 "models": models,
                 "roles_last_hour": relay.records.by_role(HOUR_S),
                 "suggested_preset": suggested_preset(cfg.presets, state.roles, slow, cooling),
-                "warnings": [*relay.config_problems, *_translation_warnings(recent), *found.warnings],
+                "warnings": [
+                    *relay.config_problems,
+                    *_translation_warnings(relay.records.translation_trouble(HOUR_S)),
+                    *found.warnings,
+                ],
                 "routes": found.routes,
                 "seen": [
                     {"tool": tool, "role": role, "last_ts": seen.get((tool, role))}
                     for tool, role in dict.fromkeys([*PATHS, *seen])
                 ],
-                "recent": recent[:SHOWN_RECENT],
+                "recent": relay.records.recent(SHOWN_RECENT),
             }
         )
 
@@ -240,25 +242,21 @@ def _value[T: (str, bool)](values: dict[str, Any], name: str, kind: type[T]) -> 
     return value
 
 
-def _translation_warnings(recent: list[dict[str, Any]]) -> list[str]:
-    """What went wrong with translations in the last hour."""
-    start = time.time() - HOUR_S
-    recent = [record for record in recent if record["ts"] >= start]
-    failed = sum(record["input"] == "failed" for record in recent)
-    left = sum(
-        record["input"] != "failed" and (record["hangul_left"] or record["input"] == "hangul-left") for record in recent
-    )
-    answers = sum(record["answer"] == "failed" for record in recent)
+def _translation_warnings(trouble: dict[str, int]) -> list[str]:
+    """What went wrong with translations in the last hour, see ``Records.translation_trouble``."""
     texts = (
         (
-            failed,
+            trouble["failed"],
             "최근 1시간에 영어로 바꾸지 못해 한국어 그대로 보낸 요청이 %d건 있습니다. llm check로 원인을 확인하세요.",
         ),
         (
-            left,
+            trouble["left"],
             "최근 1시간에 영어로 바꾼 뒤에도 한국어가 남은 요청이 %d건 있습니다. llm translate --check로 번역을 확인하세요.",
         ),
-        (answers, "최근 1시간에 답변을 한국어로 바꾸지 못한 요청이 %d건 있습니다. llm check로 원인을 확인하세요."),
+        (
+            trouble["answer"],
+            "최근 1시간에 답변을 한국어로 바꾸지 못한 요청이 %d건 있습니다. llm check로 원인을 확인하세요.",
+        ),
     )
     return [text % count for count, text in texts if count]
 

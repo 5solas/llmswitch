@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -461,6 +462,22 @@ class ReadStatsTest(unittest.TestCase):
             stats = TranslationCache.read_stats(path)
         assert stats is not None
         self.assertEqual((stats["rows"], stats["journal_mode"]), (1, "wal"))
+
+
+class TestAge(unittest.IsolatedAsyncioTestCase):
+    async def test_translations_nobody_used_for_30_days_are_deleted(self) -> None:
+        day, now = 86400.0, time.time()
+        with TranslationCache(None) as cache:
+            for key, age in (("old", 31), ("recent", 29), ("in-use", 29)):
+                with patch("time.time", return_value=now - age * day):
+                    await cache.put(key, "ko-en", "질문", key)
+            keys = ["old", "recent", "in-use"]
+            with patch("time.time", return_value=now):
+                self.assertEqual(await cache.get_many(keys), {"recent": "recent", "in-use": "in-use"})
+            for later, left in ((20, ["recent", "in-use"]), (40, ["in-use"]), (80, [])):
+                with patch("time.time", return_value=now + later * day):
+                    self.assertEqual(sorted(await cache.get_many(["in-use"])), [key for key in left if key == "in-use"])
+                    self.assertEqual(cache.stats()["rows"], len(left))
 
 
 if __name__ == "__main__":

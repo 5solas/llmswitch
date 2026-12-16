@@ -59,6 +59,7 @@ class Records:
         self._folder = folder
         self._recent: deque[Record] = deque(maxlen=KEEP_RECENT)
         self._uses: deque[tuple[float, str]] = deque(maxlen=KEEP_USES)
+        self._trouble: deque[tuple[float, str]] = deque(maxlen=KEEP_USES)  # see translation_trouble
         self._last_used: dict[tuple[str, str], float] = {}
         self._writer = ThreadPoolExecutor(1, "records")  # one thread keeps the order
         self._cleaned = ""
@@ -67,6 +68,7 @@ class Records:
     def add(self, rec: Record) -> None:
         """Keep a finished request. Returns at once; a thread writes the file."""
         self._recent.appendleft(rec)
+        self._trouble.extend((rec.ts, kind) for kind in _trouble(rec))
         if rec.role is not None:
             self._uses.append((rec.ts, rec.role))
             path = (rec.tool, rec.role)
@@ -86,6 +88,16 @@ class Records:
         start = time.time() - since_s
         counts = Counter(role for ts, role in self._uses if ts >= start)
         return {role: counts[role] for role in ROLES}
+
+    def translation_trouble(self, since_s: float) -> dict[str, int]:
+        """Requests of the last ``since_s`` seconds whose translation went wrong.
+
+        ``failed``: the question stayed Korean; ``left``: the translation has Korean in it; ``answer``: the answer
+        could not be turned into Korean.
+        """
+        start = time.time() - since_s
+        counts = Counter(kind for ts, kind in self._trouble if ts >= start)
+        return {kind: counts[kind] for kind in ("failed", "left", "answer")}
 
     def close(self) -> None:
         """Wait until everything is written."""
@@ -110,6 +122,17 @@ class Records:
         for path in self._folder.iterdir():
             if _DAILY_RE.fullmatch(path.name) and path.name < oldest:
                 path.unlink()
+
+
+def _trouble(rec: Record) -> list[str]:
+    found = []
+    if rec.input == "failed":
+        found.append("failed")
+    elif rec.hangul_left or rec.input == "hangul-left":
+        found.append("left")
+    if rec.answer == "failed":
+        found.append("answer")
+    return found
 
 
 class Pairs:

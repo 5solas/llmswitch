@@ -101,7 +101,7 @@ llm restore
 | `llmswitch` 폴더의 `config.toml` | 직접 고치는 유일한 설정 파일. 저장하면 다음 요청부터 적용됩니다. `context`나 모델 목록을 바꿨으면 `llm install`도 다시 실행합니다 |
 | `%USERPROFILE%\.llmswitch\state.json` | `llm use`, `llm set` 등으로 바꾼 값. `config.toml`보다 우선합니다 |
 | `%USERPROFILE%\.llmswitch\logs` | 요청 기록 30일치와 중계기 기록. 질문과 답변 내용은 남기지 않습니다 |
-| `%USERPROFILE%\.llmswitch\cache.sqlite3` | 번역한 문장과 그 원문. `llm cache clear`로 지웁니다 |
+| `%USERPROFILE%\.llmswitch\cache.sqlite3` | 번역한 문장과 그 원문. 30일 동안 쓰이지 않으면 저절로 지워집니다. 바로 모두 지우려면 `llm cache clear` |
 | `%USERPROFILE%\.llmswitch\backups` | 도구들의 원래 설정. 그 안에 적혀 있던 키도 그대로 들어 있으니 **다른 사람에게 보내지 마세요.** `llm restore`가 쓰므로 지우지도 마세요 |
 | `%USERPROFILE%\.local\bin` | `llm`과 `claude-local` 명령 |
 
