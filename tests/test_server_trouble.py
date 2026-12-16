@@ -10,10 +10,13 @@ import urllib.request
 from typing import Any
 from unittest.mock import patch
 
+import httpx
+
 from llmswitch import probe
 from llmswitch.check import compare_models, format_findings
 from llmswitch.config import Provider, load_config
 from llmswitch.contracts import Finding
+from llmswitch.network import shared_client
 from tests.fakes.fake_provider import CERTIFICATE
 from tests.fakes.fake_proxy import FakeProxy
 from tests.test_check import CONFIG, FAIL, KEY, KEY_ENV, OK, CheckCase, healthy, number
@@ -212,6 +215,12 @@ class TestWindowsProxy(NetworkCase):
             self.assertEqual(after["company"].status, OK)
             self.assertEqual(set(proxy.requests), {"CONNECT %s:443" % OUTSIDE})
 
+    def test_a_server_that_goes_around_an_unusable_proxy_works(self) -> None:
+        self.serve(healthy())
+        self.edit("//127.0.0.1:", "//%s:" % HOST)
+        socks, around = "socks5://user:proxy-password@127.0.0.1:9", ".corp.example,127.0.0.1,localhost"
+        self.assert_fine(self.run_checks(env=self.computer(ALL_PROXY=socks, NO_PROXY=around)))
+
     def test_model_list_command_gives_the_same_advice(self) -> None:
         self.two_servers()
         env = self.computer(windows="http://127.0.0.1:9", NO_PROXY=".corp.example")
@@ -254,6 +263,40 @@ class TestCertificates(NetworkCase):
 
 
 class TestClient(unittest.IsolatedAsyncioTestCase):
+    async def test_the_shared_client_outlives_a_proxy_it_cannot_use(self) -> None:
+        """Made as the relay makes its one client. Only the servers behind that proxy are out of reach."""
+        options: dict[str, Any] = {
+            "limits": httpx.Limits(max_connections=None),
+            "timeout": httpx.Timeout(None, connect=5),
+            "trust_env": True,
+            "verify": httpx.create_ssl_context(),
+            "mounts": {"all://127.0.0.1": None},
+        }
+        for name, value, no_proxy in (
+            ("ALL_PROXY", "socks5://user:proxy-password@127.0.0.1:9", ""),
+            ("NO_PROXY", "a:b:c", "a:b:c"),
+        ):
+            settings = {"HTTP_PROXY": "", "HTTPS_PROXY": "", name: value, "NO_PROXY": no_proxy}
+            with self.subTest(name=name), healthy() as provider, patch.dict(os.environ, settings):
+                async with shared_client(**options) as client:
+                    self.assertEqual(client.timeout.connect, 5)
+                    headers = {"Authorization": "Bearer %s" % KEY}
+                    answer = await client.get(provider.base_url + "/models", headers=headers)
+                    self.assertEqual(answer.status_code, 200)
+                    with self.assertRaises(httpx.TransportError) as caught:
+                        await client.get(ADDRESS + "/models")
+                self.assertIn(name, str(caught.exception))
+                self.assertNotIn("proxy-password", str(caught.exception))
+
+    async def test_the_shared_client_is_an_ordinary_one_otherwise(self) -> None:
+        with (
+            FakeProxy(403) as proxy,
+            patch.dict(os.environ, {"HTTP_PROXY": proxy.url, "ALL_PROXY": "", "NO_PROXY": ""}),
+        ):
+            async with shared_client(trust_env=True) as client:
+                self.assertEqual((await client.get(ADDRESS + "/models")).status_code, 403)
+        self.assertEqual(proxy.requests, ["GET %s/models" % ADDRESS])
+
     async def test_error_names_the_variable_but_never_its_value(self) -> None:
         with patch.dict(os.environ, {"ALL_PROXY": "socks5://user:proxy-password@127.0.0.1:9", "NO_PROXY": ""}):
             found = await probe.list_models(Provider("company", ADDRESS), "")
