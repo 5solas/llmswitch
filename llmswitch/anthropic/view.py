@@ -12,9 +12,9 @@ from typing import Any
 
 from llmswitch.translate.common import OPT_OUT_MARKER
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
-from llmswitch.translate.hangul import hangul_share
 from llmswitch.translate.messages import inject_instruction, plan_segments, strip_opt_out
 
+_MIN_SHARE: float = DEFAULT_TRANSLATION["input"]["min_hangul_share"]
 _REMINDER_OPEN = "<system-reminder>"
 _REMINDER_CLOSE = "</system-reminder>"
 _REMINDER_TAG_RE = re.compile("%s|%s" % (_REMINDER_OPEN, _REMINDER_CLOSE))
@@ -48,6 +48,11 @@ def _is_reminder(text: Any) -> bool:
     return True
 
 
+def _has_korean(message: dict[str, Any]) -> bool:
+    """Whether anything in a user message of a view would be translated."""
+    return plan_segments({"messages": [message]}, _MIN_SHARE).korean_turn
+
+
 def _is_command_record(text: str, keep_korean_args: bool) -> bool:
     """Whether ``text`` holds command tags only. Korean command arguments can be the question itself: see the flag."""
     text = text.strip()
@@ -61,7 +66,7 @@ def _is_command_record(text: str, keep_korean_args: bool) -> bool:
         if close_at < 0:
             return False
         if keep_korean_args and opened.group(1) == _COMMAND_ARGS:
-            if hangul_share(text[opened.end() : close_at], "ko-en")[0] > 0:
+            if _has_korean({"role": "user", "content": text[opened.end() : close_at]}):
                 return False
         pos = close_at + len(closer)
     return pos > 0
@@ -85,8 +90,7 @@ def _starts_with_opt_out(block: Any) -> bool:
 
 def _written_by_user(message: dict[str, Any]) -> bool:
     """Whether a view message holds Korean text or an opt-out marker of its own."""
-    alone = {"messages": [message]}
-    return strip_opt_out(alone)[1] or plan_segments(alone, DEFAULT_TRANSLATION["input"]["min_hangul_share"]).korean_turn
+    return strip_opt_out({"messages": [message]})[1] or _has_korean(message)
 
 
 def _view_message(message: Any) -> Any:

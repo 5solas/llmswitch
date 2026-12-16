@@ -7,6 +7,7 @@ OpenAI server may reject (``metadata``, ``thinking``, ``context_management``, ``
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -15,7 +16,8 @@ from typing import Any, Literal
 from llmswitch.translate.common import SseEvent
 
 _SAME_FIELDS = ("model", "max_tokens", "temperature", "top_p", "stream")
-_STOP_REASONS = {"length": "max_tokens", "content_filter": "refusal"}
+_CUT_SHORT = {"length": "max_tokens", "content_filter": "refusal"}
+_FINISHED = (None, "stop", "tool_calls", "function_call")  # None: some servers never say why they stopped
 _ERROR_TYPES = {
     401: "authentication_error",
     402: "billing_error",
@@ -28,6 +30,8 @@ _ERROR_TYPES = {
     504: "timeout_error",
     529: "overloaded_error",
 }
+# 529 and not 503 for an overload: that is what the Messages API uses.
+_STATUSES = {"invalid_request_error": 400} | {kind: status for status, kind in _ERROR_TYPES.items()}
 
 
 # ---------------------------------------------------------------- request
@@ -46,6 +50,8 @@ def request_to_openai(body: dict[str, Any]) -> dict[str, Any]:
         choice = _tool_choice(body.get("tool_choice") or {}, {tool["function"]["name"] for tool in tools})
         if choice is not None:
             result["tool_choice"] = choice
+        if (body.get("tool_choice") or {}).get("disable_parallel_tool_use"):
+            result["parallel_tool_calls"] = False
 
     messages: list[dict[str, Any]] = []
     system = _join(_texts(_blocks(body.get("system"))))
@@ -178,8 +184,16 @@ def _join(texts: list[str]) -> str:
 
 
 def response_to_anthropic(data: dict[str, Any], requested: str) -> dict[str, Any]:
-    """The Messages API answer for a whole chat completion. ``requested`` is the model name the client asked for."""
+    """The Messages API answer for a whole chat completion. ``requested`` is the model name the client asked for.
+
+    An error body when ``data`` is one, or when the answer in it is not whole.
+    """
+    if not data.get("choices"):
+        return _upstream_error(data) or error_to_anthropic(502, "모델 서버가 답 없이 응답했습니다.")
     choice = _first_choice(data)
+    reason = choice.get("finish_reason") or None
+    if not _is_answer(reason):
+        return _given_up(reason)
     message = choice.get("message") or {}
     content: list[dict[str, Any]] = []
     reasoning = _reasoning(message)
@@ -190,18 +204,16 @@ def response_to_anthropic(data: dict[str, Any], requested: str) -> dict[str, Any
     calls = message.get("tool_calls") or []
     for call in calls:
         function = call.get("function") or {}
-        arguments = _json_object(function.get("arguments"))
-        content.append(
-            {
-                "type": "tool_use",
-                "id": call.get("id") or _new_id("toolu"),
-                "name": function.get("name") or "",
-                "input": arguments or {},  # the client's own check of the input reports what is missing
-            }
-        )
+        name = function.get("name") or ""
+        arguments = _arguments(function.get("arguments"))
+        if arguments is None:
+            if reason == "length":
+                continue  # the token limit cut it off, and the stop reason says so
+            return error_to_anthropic(502, "모델이 %s 도구를 잘못된 형식으로 불렀습니다." % name)
+        content.append({"type": "tool_use", "id": call.get("id") or _new_id("toolu"), "name": name, "input": arguments})
     result = _message(data.get("id"), requested, data.get("usage"))
     result["content"] = content
-    result["stop_reason"] = _stop_reason(choice.get("finish_reason"), bool(calls))
+    result["stop_reason"] = _stop_reason(reason, bool(calls))
     return result
 
 
@@ -213,6 +225,27 @@ def error_to_anthropic(status: int, text: str) -> dict[str, Any]:
         message = None
     kind = _ERROR_TYPES.get(status, "api_error" if status >= 500 else "invalid_request_error")
     return {"type": "error", "error": {"type": kind, "message": text if message is None else message}}
+
+
+def error_status(data: dict[str, Any]) -> int | None:
+    """The HTTP status that an error body or event of either format stands for, None when it is no error."""
+    if not data.get("error") and data.get("object") != "error":
+        return None
+    error = data.get("error") or data
+    if not isinstance(error, dict):
+        return 500
+    code = str(error.get("code"))
+    return int(code) if re.fullmatch("[45][0-9][0-9]", code) else _STATUSES.get(str(error.get("type")), 500)
+
+
+def _upstream_error(data: dict[str, Any]) -> dict[str, Any] | None:
+    """The Messages API error body for an error a server sent with status 200, None for anything else."""
+    status = error_status(data)
+    return None if status is None else error_to_anthropic(status, _error_message(data) or json.dumps(data))
+
+
+def _given_up(reason: str | None) -> dict[str, Any]:
+    return error_to_anthropic(502, "모델 서버가 답을 끝까지 만들지 못했습니다(finish_reason: %s)." % reason)
 
 
 def _error_message(data: Any) -> str | None:
@@ -246,9 +279,14 @@ def _usage(usage: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
+def _is_answer(finish_reason: str | None) -> bool:
+    """False for reasons such as "abort": what came before is only a part of the answer."""
+    return finish_reason in _FINISHED or finish_reason in _CUT_SHORT
+
+
 def _stop_reason(finish_reason: str | None, has_calls: bool) -> str:
     """Trusts the answer over ``finish_reason``: servers report "stop" after tool calls, or nothing at all."""
-    return _STOP_REASONS.get(finish_reason or "") or ("tool_use" if has_calls else "end_turn")
+    return _CUT_SHORT.get(finish_reason or "") or ("tool_use" if has_calls else "end_turn")
 
 
 def _first_choice(data: dict[str, Any]) -> dict[str, Any]:
@@ -259,6 +297,11 @@ def _first_choice(data: dict[str, Any]) -> dict[str, Any]:
 def _reasoning(message: dict[str, Any]) -> str:
     """Some servers send the same text under both names."""
     return message.get("reasoning_content") or message.get("reasoning") or ""
+
+
+def _arguments(text: str | None) -> dict[str, Any] | None:
+    """The input of a tool call, None when it cannot be read. A tool that needs no input may come without one."""
+    return {} if (text or "").strip() in ("", "null") else _json_object(text)
 
 
 def _json_object(text: str | None) -> dict[str, Any] | None:
@@ -321,7 +364,7 @@ class StreamConverter:
         self._calls: list[_Block] = []
         self._next_index = 0
         self._started = False
-        self._finished = False
+        self._finished = False  # nothing may follow: the message has ended, or an error was sent
         self._done = False  # the upstream said [DONE]
         self._finish_reason: str | None = None
         self._usage: dict[str, Any] | None = None
@@ -333,8 +376,10 @@ class StreamConverter:
         data = event.data
         if self._finished or data is None:
             return []
-        if data.get("error"):
-            return [_error_frame(data)]
+        error = _upstream_error(data)
+        if error is not None:
+            self._finished = True
+            return [frame("error", error=error["error"])]
         self._usage = data.get("usage") or self._usage
         choice = _first_choice(data)
         self._finish_reason = choice.get("finish_reason") or self._finish_reason
@@ -346,20 +391,21 @@ class StreamConverter:
         return self._start(data.get("id")) + self._advance()
 
     def finish(self) -> list[bytes]:
-        """Close what is open and end the message. Further calls return nothing.
+        """Close what is open and end the message, or send the error that ended it. Further calls return nothing.
 
-        An upstream that stopped without a finish reason or [DONE] was cut off. That is reported as ``max_tokens``, so
-        the client does not take half an answer, or half a command, for a complete one.
+        An upstream that stopped without a finish reason or [DONE] was cut off. Nothing is sent then: an ending would
+        make half an answer, or half a command, look complete. The caller reports the broken connection.
         """
-        if self._finished:
+        if self._finished or (self._finish_reason is None and not self._done):
             return []
-        frames = self._start(None) + self._advance(final=True)
         self._finished = True
-        cut_off = self._finish_reason is None and not self._done
-        stop_reason = "max_tokens" if cut_off else _stop_reason(self._finish_reason, self._has_calls)
+        if not _is_answer(self._finish_reason):
+            return [frame("error", error=_given_up(self._finish_reason)["error"])]
+        frames = self._start(None) + self._advance(final=True)
+        stop_reason = _stop_reason(self._finish_reason, self._has_calls)
         delta = {"stop_reason": stop_reason, "stop_sequence": None}
-        frames.append(_frame("message_delta", delta=delta, usage=_usage(self._usage)))
-        frames.append(_frame("message_stop"))
+        frames.append(frame("message_delta", delta=delta, usage=_usage(self._usage)))
+        frames.append(frame("message_stop"))
         return frames
 
     def _add_text(self, kind: _Kind, text: str) -> None:
@@ -372,7 +418,7 @@ class StreamConverter:
     def _add_call(self, part: dict[str, Any]) -> None:
         function = part.get("function") or {}
         call_id, name = part.get("id") or "", function.get("name") or ""
-        call = self._find_call(part.get("index"), call_id, name)
+        call = self._find_call(part.get("index"), call_id, name, bool(function.get("arguments")))
         if call is None:
             call = _Block("tool_use", index=part.get("index"))
             self._calls.append(call)
@@ -382,11 +428,11 @@ class StreamConverter:
         if function.get("arguments"):
             call.parts.append(function["arguments"])
 
-    def _find_call(self, index: int | None, call_id: str, name: str) -> _Block | None:
+    def _find_call(self, index: int | None, call_id: str, name: str, has_arguments: bool) -> _Block | None:
         """The call a part belongs to, None for a new one.
 
         Parts normally carry the index. Some servers leave it out, or use 0 for every call; then a new id together
-        with a name marks the next call.
+        with a name marks the next call. Without ids it is another name, or arguments after those that are complete.
         """
         if index is None and not call_id:
             return self._calls[-1] if self._calls and not name else None
@@ -395,15 +441,18 @@ class StreamConverter:
                 if call.id == call_id:
                     return call
             elif call.index == index:
-                is_new = bool(name and call_id and call.id and call.id != call_id)
-                return None if is_new else call
+                if not name or not call.name:
+                    return call
+                if call_id and call.id:
+                    return call if call_id == call.id else None
+                return None if name != call.name or (has_arguments and call.complete()) else call
         return None
 
     def _start(self, message_id: str | None) -> list[bytes]:
         if self._started:
             return []
         self._started = True
-        return [_frame("message_start", message=_message(message_id, self._requested, self._usage))]
+        return [frame("message_start", message=_message(message_id, self._requested, self._usage))]
 
     def _advance(self, final: bool = False) -> list[bytes]:
         """Send everything that may go out now."""
@@ -418,27 +467,20 @@ class StreamConverter:
             if not block.opened:
                 block.opened = True
                 self._has_calls = self._has_calls or block.kind == "tool_use"
-                frames.append(_frame("content_block_start", index=self._next_index, content_block=block.start()))
+                frames.append(frame("content_block_start", index=self._next_index, content_block=block.start()))
             delta_type, key = _DELTAS[block.kind]
             for part in block.parts[block.sent :]:
                 delta = {"type": delta_type, key: part}
-                frames.append(_frame("content_block_delta", index=self._next_index, delta=delta))
+                frames.append(frame("content_block_delta", index=self._next_index, delta=delta))
             block.sent = len(block.parts)
             if not final and (len(self._queue) == 1 or not block.complete()):
                 break
-            frames.append(_frame("content_block_stop", index=self._next_index))
+            frames.append(frame("content_block_stop", index=self._next_index))
             self._next_index += 1
             self._queue.popleft()
         return frames
 
 
-def _error_frame(data: dict[str, Any]) -> bytes:
-    error = data["error"]
-    code = error.get("code") if isinstance(error, dict) else None
-    status = code if isinstance(code, int) and code >= 400 else 500
-    return _frame("error", error=error_to_anthropic(status, _error_message(data) or json.dumps(error))["error"])
-
-
-def _frame(kind: str, **fields: Any) -> bytes:
+def frame(kind: str, **fields: Any) -> bytes:
     # ASCII escapes: a character cut in half by the upstream (a lone surrogate) must not break the encoding.
     return ("event: %s\ndata: %s\n\n" % (kind, json.dumps({"type": kind, **fields}))).encode("ascii")
