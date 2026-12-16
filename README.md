@@ -84,10 +84,9 @@ Hermes, omo, opencode2, omp, Claude Code
 
 ## 원래 설정으로 되돌리기
 
-아래 명령을 차례로 실행합니다. `restore`는 도구 설정을 `llm install`을 처음 실행하기 전으로 되돌립니다. `llm` 명령도 함께 지워지므로 마지막에 실행합니다.
+아래 명령을 차례로 실행합니다. `restore`는 도구 설정을 `llm install`을 처음 실행하기 전으로 되돌립니다. `llm` 명령과 자동 시작도 함께 없어지므로 마지막에 실행합니다.
 
 ```
-llm autostart off
 llm stop
 llm restore
 ```

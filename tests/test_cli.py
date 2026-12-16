@@ -506,6 +506,29 @@ class TestInstall(CliCase):
         self.assertNotIn("아직 중계기", out)
         self.assertIn("설치 기록이 없어 아무 파일도 바꾸지 않았습니다", out.splitlines()[-1])
 
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_restore_ends_the_automatic_start(self) -> None:
+        path = daemon.startup_folder() / daemon.AUTOSTART_NAME
+        self.works("autostart", "on")
+        self.works("restore")  # without a record nothing is put back, and tools may still need the relay
+        self.assertTrue(path.exists())
+        self.works("install")
+        out = self.works("restore")
+        self.assertFalse(path.exists())
+        self.assertIn("자동으로 켜지지 않습니다", out)
+        self.assertIn("첫 설치 전으로 되돌렸습니다", out.splitlines()[-1])
+        self.works("install")
+        self.assertNotIn("자동으로", self.works("restore"))  # it was off
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_restore_leaves_a_foreign_file_in_the_startup_folder(self) -> None:
+        path = daemon.startup_folder() / daemon.AUTOSTART_NAME
+        path.parent.mkdir(parents=True)
+        path.write_text("rem mine")
+        self.works("install")
+        self.assertNotIn("자동으로", self.works("restore"))
+        self.assertTrue(path.exists())
+
     def test_restore_without_the_record_does_not_claim_the_settings_are_back(self) -> None:
         self.works("install")
         shutil.rmtree(data_dir())

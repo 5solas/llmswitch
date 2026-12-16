@@ -378,6 +378,8 @@ def _restore(args: argparse.Namespace) -> int:
 
     recorded = bool(Originals.load().entries)  # restoring clears the record
     restored = installer.restore(run=proc.run)
+    if recorded:
+        _end_autostart()
     if not recorded:
         print("설치 기록이 없어 아무 파일도 바꾸지 않았습니다.")
     elif restored:
@@ -386,6 +388,20 @@ def _restore(args: argparse.Namespace) -> int:
         print("바꾼 파일이 없습니다. 도구 설정은 이미 첫 설치 전과 같습니다.")
     _warn_of_relay_users(recorded)
     return 0
+
+
+def _end_autostart() -> None:
+    """No tool uses the relay any more, so nothing should start it at sign-in."""
+    if sys.platform != "win32":
+        return
+    try:
+        if (daemon.startup_folder() / daemon.AUTOSTART_NAME).exists():
+            path = daemon.set_autostart(False)
+            print("이제 Windows에 로그인해도 중계기가 자동으로 켜지지 않습니다. 지운 파일: %s" % path)
+    except LlmSwitchError:
+        pass  # a file of the user with the same name
+    except OSError:
+        print("중계기의 자동 시작은 끄지 못했습니다. 이 명령으로 끄세요: uv run llm autostart off")
 
 
 def _list_restored(restored: Sequence[Path]) -> None:
