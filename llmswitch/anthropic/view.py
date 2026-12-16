@@ -10,14 +10,22 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from llmswitch.translate.common import OPT_OUT_MARKER
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
+from llmswitch.translate.hangul import hangul_share
 from llmswitch.translate.messages import inject_instruction, plan_segments, strip_opt_out
 
 _REMINDER_OPEN = "<system-reminder>"
 _REMINDER_CLOSE = "</system-reminder>"
 _REMINDER_TAG_RE = re.compile("%s|%s" % (_REMINDER_OPEN, _REMINDER_CLOSE))
-# Stands in for a reminder block so that it is neither translated nor taken for the first words of the user.
-_REMINDER_PART = {"type": "system_reminder"}
+_INTERRUPT_NOTES = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
+_COMMAND_ARGS = "command-args"
+# What Claude Code writes into the user's message for a slash command or a "!" shell command.
+_COMMAND_OPEN_RE = re.compile(
+    r"\s*<(local-command-(?:caveat|stdout|stderr)|command-(?:name|message|args)|bash-(?:input|stdout|stderr))>"
+)
+# Stands in for a block Claude Code wrote, so that it is neither translated nor taken for the first words of the user.
+_CLIENT_PART = {"type": "client_text"}
 _THINKING_TYPES = ("thinking", "redacted_thinking")
 # The API rejects an empty message, and dropping it would put two user messages in a row.
 _NO_CONTENT = {"type": "text", "text": "(no content)"}
@@ -40,8 +48,39 @@ def _is_reminder(text: Any) -> bool:
     return True
 
 
+def _is_command_record(text: str, keep_korean_args: bool) -> bool:
+    """Whether ``text`` holds command tags only. Korean command arguments can be the question itself: see the flag."""
+    text = text.strip()
+    pos = 0
+    while pos < len(text):
+        opened = _COMMAND_OPEN_RE.match(text, pos)
+        if opened is None:
+            return False
+        closer = "</%s>" % opened.group(1)
+        close_at = text.find(closer, opened.end())
+        if close_at < 0:
+            return False
+        if keep_korean_args and opened.group(1) == _COMMAND_ARGS:
+            if hangul_share(text[opened.end() : close_at], "ko-en")[0] > 0:
+                return False
+        pos = close_at + len(closer)
+    return pos > 0
+
+
+def _is_client_text(text: Any, keep_korean_args: bool = True) -> bool:
+    """Whether Claude Code, not the user, wrote all of ``text``."""
+    if not isinstance(text, str):
+        return False
+    return _is_reminder(text) or text.strip() in _INTERRUPT_NOTES or _is_command_record(text, keep_korean_args)
+
+
 def _is_block(block: Any, *types: str) -> bool:
     return isinstance(block, Mapping) and block.get("type") in types
+
+
+def _starts_with_opt_out(block: Any) -> bool:
+    text = block.get("text") if _is_block(block, "text") else None
+    return isinstance(text, str) and text.startswith(OPT_OUT_MARKER)
 
 
 def _written_by_user(message: dict[str, Any]) -> bool:
@@ -55,14 +94,19 @@ def _view_message(message: Any) -> Any:
         return message
     content = message.get("content")
     if not isinstance(content, list):
-        return {**message, "role": "system"} if _is_reminder(content) else message
+        return {**message, "role": "system"} if _is_client_text(content) else message
 
-    parts = [_REMINDER_PART if _is_block(b, "text") and _is_reminder(b.get("text")) else b for b in content]
+    # A block with the opt-out marker is the question, so a command before it is only a record, whatever its arguments.
+    keep_korean_args = not any(_starts_with_opt_out(block) for block in content)
+    parts = [
+        _CLIENT_PART if _is_block(b, "text") and _is_client_text(b.get("text"), keep_korean_args) else b
+        for b in content
+    ]
     view = {**message, "content": parts}
     if any(_is_block(part, "tool_result") for part in parts):
         if not _written_by_user(view):
             view["role"] = "tool"
-    elif parts and all(part is _REMINDER_PART for part in parts):
+    elif parts and all(part is _CLIENT_PART for part in parts):
         view["role"] = "system"
     return view
 
@@ -71,7 +115,8 @@ def to_view(body: dict[str, Any]) -> dict[str, Any]:
     """Return ``{"messages": [...]}`` in OpenAI shape; message and block indexes equal those of ``body``.
 
     - A user message that only carries tool results becomes ``tool``, so a tool loop stays in the user's turn.
-    - ``<system-reminder>`` blocks become parts of an unknown type; a message of nothing else becomes ``system``.
+    - Blocks written by Claude Code (``<system-reminder>``, interrupt notes, command records) become parts of an
+      unknown type; a message of nothing else becomes ``system``.
     - ``system`` messages at the end are left out, so the question before them is the last message.
     """
     messages = body.get("messages")
