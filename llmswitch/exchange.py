@@ -14,10 +14,12 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
 
 from llmswitch import answercheck, network
 from llmswitch.answercheck import AnswerCheck
+from llmswitch.anthropic.dialect import ANTHROPIC, CONVERTING
 from llmswitch.config import Config, ModelSpec
 from llmswitch.dialect import Dialect, UpstreamRequest
 from llmswitch.feed import Feed
@@ -26,7 +28,6 @@ from llmswitch.limiter import LimitTimeout
 from llmswitch.records import Record
 from llmswitch.relay import Relay
 from llmswitch.router import UnknownModel, resolve
-from llmswitch.translate.common import KEEPALIVE
 from llmswitch.translate.sse import split_events
 from llmswitch.translation import Question
 
@@ -76,9 +77,10 @@ class _Refused(Exception):
 class Exchange:
     def __init__(self, relay: Relay, dialect: Dialect, tool: str, scope: Scope, receive: Receive, send: Send) -> None:
         self._relay = relay
-        self._dialect = dialect
+        self._dialect = dialect  # the tool's; see _ask for the server's
         self._receive = receive
         self._send = send
+        self._headers = Headers(scope=scope)
         self._arrived = time.monotonic()
         self._started = False  # the tool has got a status line
         self._complete = False  # it has got a whole stream; whoever hangs up now does no harm
@@ -206,8 +208,9 @@ class Exchange:
         relay = self._relay
         relay.reload_if_changed()
         cfg = relay.cfg  # a config saved from here on is for the next request
-        if requested not in cfg.models:
+        if self._dialect.model_name(requested) not in cfg.models:
             requested = self._rec.requested  # a name this long cannot be right, and the answer repeats it
+        requested = self._dialect.model_name(requested)
         try:
             route = resolve(requested, cfg, relay.state, relay.health, time.monotonic())
         except UnknownModel as exc:
@@ -233,8 +236,6 @@ class Exchange:
             self._asking(spec, assigned if name != assigned else None)
             # A model's slot is for its own work only, so the question is translated first.
             prepared, check = await question.prepare(cfg, self._rec, relay.state.translate[name], deadline)
-            request = self._dialect.request(prepared, spec, key)
-            question.inspect(request.content, self._rec)
             queued = time.monotonic()
             try:
                 ticket = await relay.limiter.acquire(name, route.role, deadline)
@@ -242,12 +243,8 @@ class Exchange:
                 return self._own_reply(503, "%s 잠시 뒤 다시 시도하세요." % exc)
             finally:
                 self._rec.wait_ms += int((time.monotonic() - queued) * 1000)
-            english = None
             try:
-                if streaming:
-                    reply, english = await self._stream(cfg, spec, key, request, deadline, check)
-                else:
-                    reply = await self._whole(spec, key, request, deadline)
+                reply, english = await self._ask(cfg, spec, key, question, prepared, deadline, check)
             finally:
                 ticket.release()  # before the next model's slot is asked for
             if english is not None:
@@ -268,7 +265,45 @@ class Exchange:
 
     # ---- one attempt
 
-    async def _whole(self, spec: ModelSpec, key: str, request: UpstreamRequest, deadline: float) -> Reply:
+    async def _ask(
+        self,
+        cfg: Config,
+        spec: ModelSpec,
+        key: str,
+        question: Question,
+        body: dict[str, Any],
+        deadline: float,
+        check: bool,
+    ) -> tuple[Reply | None, AnswerCheck | None]:
+        """Ask one model. For Claude Code again in another form, when the server refused only the form of the request.
+
+        Returns the same as ``_stream``.
+        """
+        support = self._relay.messages_support
+        wire = self._dialect  # the one this server understands
+        if wire is ANTHROPIC and not support.expected(spec.provider):
+            wire = CONVERTING
+        while True:
+            request = wire.request(body, spec, key, self._headers)
+            question.inspect(request.content, self._rec, moved=wire.moves_texts)
+            english = None
+            if body.get("stream") is True:
+                reply, english = await self._stream(cfg, spec, key, wire, request, deadline, check)
+            else:
+                reply = await self._whole(spec, key, wire, request, deadline)
+            if reply is None or wire is not ANTHROPIC:
+                return reply, english
+            if reply.status in (404, 405) and await support.is_missing(spec, key):
+                wire = CONVERTING
+                continue
+            other = ANTHROPIC.without_refused_thinking(body, reply.body) if reply.status == 400 else None
+            if other is None:
+                return reply, english
+            body = other
+
+    async def _whole(
+        self, spec: ModelSpec, key: str, wire: Dialect, request: UpstreamRequest, deadline: float
+    ) -> Reply:
         client = self._relay.client
         outgoing = client.build_request("POST", request.url, content=request.content, headers=request.headers)
         try:
@@ -280,13 +315,23 @@ class Exchange:
             return self._unreachable(spec, exc)
         if not response.is_success:
             return self._error_reply(spec, key, response)
+        status, body = wire.answer(response.content, self._rec.requested)
+        if status:
+            return self._server_error(spec, key, status, body, _JSON)
         self._relay.health.record(spec.name, True, None, time.monotonic())
         self._rec.first_ms = self._ms()
-        self._rec.out_tokens = self._dialect.output_tokens(response.content)
-        return Reply(response.status_code, response.content, _passed_on(response))
+        self._rec.out_tokens = self._dialect.output_tokens(body)
+        return Reply(response.status_code, body, _passed_on(response))
 
     async def _stream(
-        self, cfg: Config, spec: ModelSpec, key: str, request: UpstreamRequest, deadline: float, check: bool
+        self,
+        cfg: Config,
+        spec: ModelSpec,
+        key: str,
+        wire: Dialect,
+        request: UpstreamRequest,
+        deadline: float,
+        check: bool,
     ) -> tuple[Reply | None, AnswerCheck | None]:
         """Wait for the first output, then pass everything on. Only before that may another model take over.
 
@@ -305,7 +350,7 @@ class Exchange:
                     response = await network.send(client, outgoing, stream=True)
                     if not response.is_success:
                         return self._error_reply(spec, key, response), None
-                    feed = Feed(response.aiter_bytes())
+                    feed = Feed(wire.events(response.aiter_bytes(), self._rec.requested))
                     reading = asyncio.create_task(feed.fill())
                     head, problem = await self._first_output(spec, key, feed)
             except TimeoutError:
@@ -360,7 +405,7 @@ class Exchange:
                 if events:
                     end = events if len(events) > TAIL else (end + events)[-TAIL:]
                     closed = self._dialect.is_complete(events)
-                out = events or KEEPALIVE.raw
+                out = events or self._dialect.keepalive
                 if check is not None:
                     now = time.monotonic()
                     out = check.feed(events, now)
@@ -368,7 +413,7 @@ class Exchange:
                         self._rec.answer = check.verdict
                         check = None
                     if not out and now - written >= KEEPALIVE_S:
-                        out = KEEPALIVE.raw
+                        out = self._dialect.keepalive
                     if out:
                         written = now
                 self._complete = closed and check is None
@@ -408,7 +453,7 @@ class Exchange:
         work = asyncio.create_task(self._relay.translation.to_korean(cfg, english.text))
         try:
             while not (await asyncio.wait({work}, timeout=KEEPALIVE_S))[0]:
-                await self._write(KEEPALIVE.raw)
+                await self._write(self._dialect.keepalive)
         finally:
             work.cancel()
         korean = work.result()
@@ -451,13 +496,17 @@ class Exchange:
     def _server_error(
         self, spec: ModelSpec, key: str, status: int, body: bytes, headers: list[tuple[bytes, bytes]]
     ) -> Reply:
-        """The server's own error, unchanged unless it is about the key."""
+        """The server's own error. Its words stay, because tools look for hints in them."""
         if key:  # some servers repeat the key they refuse
             body = body.replace(key.encode("ascii"), b"***")
         if status in (401, 403):
             hint = _key_hint(spec, status)
             text = body[:2000].decode("utf-8", "replace")
             return self._own_reply(status, "%s 서버의 답: %s" % (hint, text), error=hint)
+        in_format = self._dialect.error_body(status, body)
+        if in_format is not body:
+            body = in_format
+            headers = [header for header in headers if header[0] != b"content-type"] + _JSON
         error = "%s 모델의 서버가 오류 %d번으로 답했습니다." % (spec.name, status)
         return Reply(status, body, headers, error, failed=status in (404, 429) or status >= 500)
 

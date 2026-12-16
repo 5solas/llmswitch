@@ -30,10 +30,13 @@ Signatures as in the plan, plus:
 
 ## Server (Tasks 3-6)
 - `python -m llmswitch.server --config <path>` runs the relay in the foreground; `llmswitch/daemon.py` launches it.
-- Pass the `[DONE]` event to `StreamConverter.feed()`; translate (to_view/apply_view) before converting.
 - `server.create_app(cfg_path, state, *, client=None) -> Starlette`; `app.state.relay` is the `Relay` with attributes
-  `cfg_path, cfg, config_problems: list[str], state, health, limiter, records, pairs` and method
-  `reload_if_changed()`.
+  `cfg_path, cfg, config_problems: list[str], state, health, limiter, records, pairs, client, translation,
+  messages_support` and method `reload_if_changed()`.
+- `Dialect` (`llmswitch/dialect.py`) is everything that differs between the API formats; `Exchange(relay, dialect, tool,
+  scope, receive, send)` treats all alike. Objects: `dialect.OPENAI`, `anthropic.dialect.ANTHROPIC` (server knows
+  /messages) and `anthropic.dialect.CONVERTING` (server only knows /chat/completions). The tool side of the last two is
+  the same: events, errors and pings are always in the format of the tool.
 - Tool name = first path segment, one of `config.TOOLS`. OpenAI tools: `/<tool>/v1/chat/completions`, `/<tool>/v1/models`.
   Claude: `/claude/v1/messages`, `/claude/v1/messages/count_tokens`, `/claude/v1/models`, `HEAD /claude/api/hello`.
 - `GET /health` -> `{"app": "llmswitch", "version": str, "pid": int, "config_path": str}`.
@@ -44,7 +47,17 @@ Signatures as in the plan, plus:
 - `relay.pairs.recent(50) -> list[{"ts","tool","model","source","english"}]`, memory only.
 
 ## Anthropic (Tasks 5-6)
-Pure functions on dicts, no I/O, inputs never mutated. Module names and signatures as in the plan.
+`view.py` and `convert.py`: pure functions on dicts, no I/O, inputs never mutated. Names and signatures as in the plan,
+plus `strip_thinking(body)`, `error_to_anthropic(status, text)` and `error_status(data) -> int | None`.
+- Translate on the Messages API body (to_view/apply_view) before converting. Pass `[DONE]` to `StreamConverter.feed()`.
+- `response_to_anthropic` returns an error body (`"type": "error"`) when the server sent no whole answer.
+  `StreamConverter.finish()` returns nothing when the stream was cut off; the exchange then sends the error event.
+- `support.MessagesSupport` is `relay.messages_support`: `expected(provider) -> bool` (go to /messages?) and
+  `await is_missing(spec, key) -> bool` after a 404 or 405 from there. With `anthropic = "auto"` the tool's request is
+  the test of /messages. Only "/messages gives 404 or 405 while /chat/completions works for the same model" is
+  remembered, per provider, until the settings of the provider change or the relay stops.
+- `count.py` serves /messages/count_tokens: the server's count, else an estimate (UTF-8 bytes / 3). It is not recorded.
+- `Record.requested` is the name as Claude Code sent it; a suffix such as `[1m]` is ignored when the model is chosen.
 
 ## Control API (Task 7)
 `control.routes(relay) -> list[BaseRoute]` is mounted by `create_app`; `cli.main(argv=None) -> int`. The CLI talks to a
