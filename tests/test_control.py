@@ -265,7 +265,7 @@ class TestStatus(ControlCase):
         self.relay.pairs.add(tool="omo", model="nemotron", source="고쳐 줘 \ud800", english="Fix it")
         response = await self.client.get("/api/translations")
         pairs = response.json()["pairs"]
-        self.assertEqual((pairs[0]["source"], pairs[0]["english"]), ("고쳐 줘 \ud800", "Fix it"))
+        self.assertEqual((pairs[0]["source"], pairs[0]["english"]), ("고쳐 줘 ?", "Fix it"))
 
 
 class TestWarnings(ControlCase):

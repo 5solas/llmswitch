@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from llmswitch import winenv
 from llmswitch.advice import some
-from llmswitch.check import installed_routes
+from llmswitch.bypass import installed_routes
 from llmswitch.config import HOST, PORT, TOOLS, Config, home_dir
 from llmswitch.errors import LlmSwitchError
 from llmswitch.install import files
