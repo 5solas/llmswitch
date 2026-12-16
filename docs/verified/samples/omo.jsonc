@@ -1,0 +1,36 @@
+{
+  "$schema": "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
+  // Keeps the built-in "daily-normal" profile from overriding defaultProvider/defaultModel in agent/settings.json.
+  "model_profile": "llmswitch",
+  "model_profiles": { "llmswitch": { "models": ["llmswitch/build"] } },
+  // All 7 built-in agents. An agent or category without a usable model fails; it does not inherit.
+  "agents": {
+    "explore": {"models": ["llmswitch/quick"]},
+    "librarian": {"models": ["llmswitch/quick"]},
+    "plan-consultant": {"models": ["llmswitch/lead"]},
+    "plan-reviewer": {"models": ["llmswitch/review"]},
+    "omo-native-code-reviewer": {"models": ["llmswitch/review"]},
+    "omo-native-gate-reviewer": {"models": ["llmswitch/review"]},
+    "omo-native-qa-executor": {"models": ["llmswitch/build"]}
+  },
+  // All 10 built-in categories plus "git", which is our own and therefore needs a description.
+  "categories": {
+    "architect": {"models": ["llmswitch/lead"]},
+    "ultrabrain": {"models": ["llmswitch/lead"]},
+    "deep-high": {"models": ["llmswitch/lead"]},
+    "artistry": {"models": ["llmswitch/lead"]},
+    "quick": {"models": ["llmswitch/quick"]},
+    "writing": {"models": ["llmswitch/quick"]},
+    "git": {"models": ["llmswitch/quick"], "description": "Git commit messages and PR summaries"},
+    "deep-low": {"models": ["llmswitch/build"]},
+    "unspecified-low": {"models": ["llmswitch/build"]},
+    "unspecified-high": {"models": ["llmswitch/build"]},
+    "visual-engineering": {"models": ["llmswitch/build"]}
+  },
+  // global_concurrency defaults to max(8, cores * 2), so it has to be raised explicitly.
+  "task": { "default_concurrency": 24, "global_concurrency": 24, "provider_concurrency": { "llmswitch": 24 } },
+  // User setting, kept as is.
+  "memory": { "recall": { "category": "quick" } },
+  // Written by omo. Keep it: without it omo rewrites this file and adds a .bak copy.
+  "_migrations": ["2026-08-reasoning-unification"]
+}
