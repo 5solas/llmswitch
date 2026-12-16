@@ -1,0 +1,717 @@
+"""Tests for the guided checks: one broken setting at a time, against a fake provider."""
+
+from __future__ import annotations
+
+import re
+import tempfile
+import time
+import tomllib
+import unittest
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from llmswitch import check
+from llmswitch.check import compare_models, format_findings, installed_routes, run_checks
+from llmswitch.config import ROLES, TOOLS, Config, load_config
+from llmswitch.contracts import Finding
+from llmswitch.daemon import RelayStatus
+from llmswitch.errors import InstallError
+from llmswitch.modelnames import closest, resembling, short_name
+from llmswitch.probe import TimeLimits
+from tests.fakes.fake_provider import FakeModel, FakeProvider
+
+KEY = "sk-very-secret-value"
+KEY_ENV = "LLMSWITCH_COMPANY_KEY"
+NEMOTRON = "nvidia/NVIDIA-Nemotron-3.5-Super-VL"
+GEMMA = "google/gemma-4-26B-A4B-it"
+INKLING = "thinkingmachines/Inkling-2-Small"
+IDS = {"nemotron": NEMOTRON, "gemma": GEMMA, "inkling": INKLING}
+OK, WARN, FAIL, UNKNOWN = "정상", "주의", "실패", "확인 못 함"
+
+CONFIG = """\
+provider = "company"
+
+[providers.company]
+base_url = "%(url)s"
+api_key_env = "LLMSWITCH_COMPANY_KEY"
+anthropic = "auto"
+
+[models.nemotron]
+model_id = "nvidia/NVIDIA-Nemotron-3.5-Super-VL"
+thinking = "high"
+context = 262144
+translate = true
+
+[models.gemma]
+model_id = "google/gemma-4-26B-A4B-it"
+thinking = "off"
+context = 262144
+
+[models.inkling]
+model_id = "thinkingmachines/Inkling-2-Small"
+thinking = "high"
+context = 262144
+
+[presets.nemotron]
+lead = "nemotron"
+build = "nemotron"
+quick = "gemma"
+review = "inkling"
+
+[presets.no-inkling]
+lead = "nemotron"
+build = "nemotron"
+quick = "gemma"
+review = "nemotron"
+
+[routing]
+default_preset = "nemotron"
+fallback = ["nemotron", "inkling", "gemma"]
+
+[translation]
+translator = "gemma"
+"""
+
+
+def english(text: str, direction: str) -> str:
+    return "Modify only this file and do not touch any other file."
+
+
+def healthy(**models: FakeModel) -> FakeProvider:
+    """A provider where everything works, except for the models given here."""
+    known = {IDS[name]: models.get(name, FakeModel()) for name in IDS}
+    return FakeProvider(known, key=KEY, translate=english)
+
+
+def follow(text: str, fix: str) -> str:
+    """config.toml after doing literally what ``fix`` says: the shown line replaces its key in the shown table."""
+    table = re.search(r"\[([^\]]+)\] 묶음", fix)
+    line = re.search(r"^  ((\w+) = .+)$", fix, re.MULTILINE)
+    assert table and line, fix
+    head, _, rest = text.partition("[%s]\n" % table[1])
+    body, gap, tail = rest.partition("\n\n")
+    kept = [old for old in body.splitlines() if old.partition(" = ")[0] != line[2]]
+    return head + "[%s]\n" % table[1] + "\n".join([*kept, line[1]]) + gap + tail
+
+
+def number(finding: Finding) -> int:
+    return int(finding.title.partition(".")[0])
+
+
+def all_relayed(cfg: Config, tool: str) -> list[tuple[str, bool]]:
+    return [("%s.model" % tool, True), ("%s.url" % tool, True)]
+
+
+class CheckCase(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "config.toml"
+
+    def serve(self, provider: FakeProvider) -> FakeProvider:
+        provider.__enter__()
+        self.addCleanup(provider.__exit__)
+        self.write(CONFIG % {"url": provider.base_url})
+        return provider
+
+    def write(self, text: str) -> None:
+        self.path.write_text(text, encoding="utf-8")
+
+    def edit(self, old: str, new: str) -> None:
+        text = self.path.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        self.write(text.replace(old, new))
+
+    def follow(self, finding: Finding) -> None:
+        self.write(follow(self.path.read_text(encoding="utf-8"), finding.fix))
+
+    def run_checks(self, **changes: Any) -> list[Finding]:
+        """The findings; every one of them must hold the key back and tell what to do or why it is unknown."""
+        options: dict[str, Any] = {
+            "env": {KEY_ENV: KEY},
+            "relay": lambda: RelayStatus(True, "중계기가 실행 중입니다.", 1, "0.1.0", str(self.path)),
+            "routes": all_relayed,
+        }
+        findings = run_checks(load_config(self.path), **(options | changes))
+        self.assertNotIn(KEY, format_findings(findings))
+        for finding in findings:
+            if finding.status in (WARN, FAIL):
+                self.assertTrue(finding.fix, finding)
+            if finding.status == UNKNOWN:
+                self.assertTrue(finding.detail, finding)
+        return findings
+
+    def only(self, findings: Sequence[Finding], item: int, status: str, unknown: Sequence[int] = ()) -> Finding:
+        """The one finding that is wrong. The items ``unknown`` could not be checked; everything else is fine."""
+        wrong = [finding for finding in findings if finding.status not in (OK, UNKNOWN)]
+        self.assertEqual([(number(f), f.status) for f in wrong], [(item, status)], findings)
+        self.assertEqual({number(f) for f in findings if f.status == UNKNOWN}, set(unknown), findings)
+        return wrong[0]
+
+    def assert_fine(self, findings: Sequence[Finding]) -> None:
+        self.assertEqual([f for f in findings if f.status != OK], [])
+
+    def assert_unknown(self, findings: Sequence[Finding], *items: int) -> None:
+        """Nothing is wrong; exactly ``items`` could not be checked."""
+        self.assertEqual({(number(f), f.status) for f in findings if f.status != OK}, {(n, UNKNOWN) for n in items})
+
+
+class TestHealthySetup(CheckCase):
+    def test_fourteen_items_in_order_and_all_fine(self) -> None:
+        provider = self.serve(healthy())
+        findings = self.run_checks()
+        self.assert_fine(findings)
+        self.assertEqual(list(dict.fromkeys(number(f) for f in findings)), list(range(1, 15)))
+        self.assertGreater(provider.most_at_once, 1)
+
+    def test_calls_are_small_and_carry_the_configured_thinking(self) -> None:
+        provider = self.serve(healthy())
+        self.run_checks()
+        chats = [body for body in provider.bodies("/v1/chat/completions") if "temperature" not in body]
+        self.assertTrue(all(body["max_tokens"] <= 1024 for body in chats))
+        streamed = {body["model"]: body["reasoning_effort"] for body in chats if body.get("stream")}
+        self.assertEqual(streamed, {NEMOTRON: "high", GEMMA: "none", INKLING: "high"})
+
+    def test_default_limits_end_within_90_seconds(self) -> None:
+        limits = TimeLimits()
+        self.assertLessEqual(limits.models + limits.chat + limits.features, 86)  # and 3.5 s for the relay
+
+    def test_server_without_key(self) -> None:
+        provider = healthy()
+        provider.key = ""
+        self.serve(provider)
+        self.edit('api_key_env = "%s"' % KEY_ENV, 'api_key_env = ""')
+        self.assert_fine(self.run_checks(env={}))
+
+
+class TestAddressKeyAndConnection(CheckCase):
+    def test_placeholder_left_in_the_address(self) -> None:
+        self.write(CONFIG % {"url": "http://CHANGE-ME:8000/v1"})
+        finding = self.only(self.run_checks(), 1, FAIL, unknown=(3, 4, 5, 6, 7, 8, 9, 13))
+        self.assertIn("[providers.company]", finding.fix)
+        self.assertRegex(finding.fix, r'\n  base_url = "http://\S+:8000/v1"')
+
+    def test_unused_provider_may_keep_its_placeholder(self) -> None:
+        self.serve(healthy())
+        self.edit("[models.nemotron]", '[providers.other]\nbase_url = "http://CHANGE-ME:8000/v1"\n\n[models.nemotron]')
+        self.assert_fine(self.run_checks())
+
+    def test_placeholder_in_the_claude_address(self) -> None:
+        self.serve(healthy())
+        self.edit('anthropic = "auto"', 'anthropic = "native"\nanthropic_url = "http://CHANGE-ME:8000/v1"')
+        finding = self.only(self.run_checks(), 1, FAIL, unknown=(3, 4, 5, 6, 7, 8, 9, 13))
+        self.assertIn("\n  anthropic_url = ", finding.fix)
+
+    def test_placeholder_in_a_model_id(self) -> None:
+        self.serve(healthy())
+        self.edit(INKLING, "CHANGE-ME")
+        finding = self.only(self.run_checks(), 1, FAIL, unknown=(4, 5, 6, 7, 8, 13))
+        self.assertIn("[models.inkling]", finding.fix)
+        self.assertIn("\n  model_id = ", finding.fix)
+
+    def test_missing_key(self) -> None:
+        provider = self.serve(healthy())
+        finding = self.only(self.run_checks(env={}), 2, FAIL, unknown=(3, 4, 5, 6, 7, 8, 9, 13))
+        self.assertIn('setx %s "' % KEY_ENV, finding.fix)
+        self.assertIn("새 터미널", finding.fix)
+        self.assertIn('api_key_env = ""', finding.fix)
+        self.assertEqual(provider.requests, [])
+
+    def test_key_saved_in_windows_after_this_terminal_was_opened(self) -> None:
+        self.serve(healthy())
+        self.assert_fine(self.run_checks(env={}, stored=lambda name: {KEY_ENV: KEY}.get(name, "")))
+
+    def test_key_that_cannot_be_a_key(self) -> None:
+        self.serve(healthy())
+        for value in ("여기에-키", "sk with space"):
+            with self.subTest(value=value):
+                findings = self.run_checks(env={KEY_ENV: value})
+                finding = self.only(findings, 2, FAIL, unknown=(3, 4, 5, 6, 7, 8, 9, 13))
+                self.assertIn("setx", finding.fix)
+                self.assertNotIn(value, finding.detail)
+
+    def test_wrong_key_and_no_connection_are_explained_differently(self) -> None:
+        wrong = "sk-some-wrong-value"
+        for public_list in (False, True):  # DeepInfra lists its models to anyone, so only a chat shows the bad key
+            with self.subTest(public_list=public_list):
+                provider = healthy()
+                provider.public_list = public_list
+                self.serve(provider)
+                findings = self.run_checks(env={KEY_ENV: wrong})
+                unknown = (6, 7, 8, 9, 13) if public_list else (4, 5, 6, 7, 8, 9, 13)
+                rejected = self.only(findings, 3, FAIL, unknown=unknown)
+                self.assertIn("401", rejected.detail)
+                self.assertIn('setx %s "' % KEY_ENV, rejected.fix)
+                self.assertIn("새 터미널", rejected.fix)
+                self.assertNotIn("base_url", rejected.fix)
+                self.assertNotIn(wrong, format_findings(findings))
+
+        self.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
+        offline = self.only(self.run_checks(), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
+        self.assertIn("http://127.0.0.1:9/v1", offline.detail)
+        self.assertRegex(offline.fix, r'\n  base_url = "')
+        self.assertNotIn("setx", offline.fix)
+
+    def test_rejected_without_any_key_configured(self) -> None:
+        self.serve(healthy())
+        self.edit('api_key_env = "%s"' % KEY_ENV, 'api_key_env = ""')
+        finding = self.only(self.run_checks(env={}), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
+        self.assertIn('\n  api_key_env = "%s"' % KEY_ENV, finding.fix)
+        self.assertIn('setx %s "' % KEY_ENV, finding.fix)
+
+    def test_address_of_something_else(self) -> None:
+        provider = healthy()
+        provider.list_body = "<html>login</html>"
+        self.serve(provider)
+        finding = self.only(self.run_checks(), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
+        self.assertIn("\n  base_url = ", finding.fix)
+
+    def test_address_with_a_wrong_path(self) -> None:
+        provider = self.serve(healthy())
+        self.edit(provider.base_url, provider.base_url.replace("/v1", "/llm/v1"))
+        finding = self.only(self.run_checks(), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
+        self.assertIn("404", finding.detail)
+        self.assertIn("\n  base_url = ", finding.fix)
+
+    def test_server_in_trouble(self) -> None:
+        provider = healthy()
+        provider.list_status = 503
+        self.serve(provider)
+        finding = self.only(self.run_checks(), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
+        self.assertIn("503", finding.detail)
+        self.assertIn("llm check", finding.fix)
+
+    def test_gateway_without_a_model_list_still_gets_the_other_checks(self) -> None:
+        provider = healthy()
+        provider.list_status = 404
+        self.serve(provider)
+        self.assert_unknown(self.run_checks(), 4, 5)
+
+    def test_hanging_server_ends_in_time(self) -> None:
+        for part, item, unknown in (("models", 3, (4, 5, 6, 7, 8, 9, 13)), ("chat", 13, (6, 7, 8, 9))):
+            with self.subTest(part=part):
+                provider = healthy()
+                provider.hang = (part,)
+                self.serve(provider)
+                started = time.monotonic()
+                findings = self.run_checks(limits=TimeLimits(models=1, chat=1, features=1))
+                self.assertLess(time.monotonic() - started, 5)
+                self.only(findings, item, FAIL, unknown=unknown)
+
+    def test_slow_feature_is_not_called_broken(self) -> None:
+        provider = healthy()
+        provider.hang = ("tools", "messages")
+        self.serve(provider)
+        self.assert_unknown(self.run_checks(limits=TimeLimits(models=5, chat=5, features=1)), 6, 8)
+
+
+class TestModels(CheckCase):
+    def test_wrong_model_id_offers_the_closest_and_the_line_works(self) -> None:
+        self.serve(healthy())
+        self.edit(GEMMA, "google/gemma-4-26b-it")
+        finding = self.only(self.run_checks(), 4, FAIL, unknown=(5, 6, 7, 8, 9, 13))
+        self.assertIn("gemma", finding.title)
+        self.assertIn("[models.gemma]", finding.fix)
+        self.assertIn('\n  model_id = "%s"' % GEMMA, finding.fix)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_model_unlike_anything_on_the_server_lists_what_there_is(self) -> None:
+        self.serve(healthy())
+        self.edit(INKLING, "zzz/qqq")
+        finding = self.only(self.run_checks(), 4, FAIL, unknown=(5, 6, 7, 8, 13))
+        self.assertIn(NEMOTRON, finding.fix)
+        self.assertIn("\n  llm use no-inkling", finding.fix)
+
+    def test_context_above_the_server_gives_the_servers_number(self) -> None:
+        for key in ("max_model_len", "context_length", "metadata.context_length"):
+            with self.subTest(key=key):
+                self.serve(healthy(gemma=FakeModel(context=131072, context_key=key)))
+                finding = self.only(self.run_checks(), 5, FAIL)
+                self.assertIn("[models.gemma]", finding.fix)
+                self.assertIn("\n  context = 131072", finding.fix)
+                self.follow(finding)
+                self.assert_fine(self.run_checks())
+
+    def test_context_the_server_does_not_tell(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=None)))
+        self.assert_unknown(self.run_checks(), 5)
+
+
+class TestFeatures(CheckCase):
+    def test_tool_calls(self) -> None:
+        for mode in ("text", "none"):
+            with self.subTest(mode=mode):
+                self.serve(healthy(inkling=FakeModel(tools=mode)))
+                finding = self.only(self.run_checks(), 6, FAIL)
+                self.assertIn("inkling", finding.title)
+                self.assertIn("\n  llm use no-inkling", finding.fix)
+                self.assertIn("--enable-auto-tool-choice", finding.fix)
+
+    def test_tool_failure_without_a_fitting_preset_names_roles(self) -> None:
+        self.serve(healthy(gemma=FakeModel(tools="none")))
+        finding = self.only(self.run_checks(), 6, FAIL)
+        self.assertIn("\n  llm set quick nemotron", finding.fix)
+
+    def test_answer_cut_while_thinking_is_not_a_tool_failure(self) -> None:
+        self.serve(healthy(inkling=FakeModel(tools="cut")))
+        self.assert_unknown(self.run_checks(), 6)
+
+    def test_thinking_switch_of_the_other_style(self) -> None:
+        self.serve(healthy(gemma=FakeModel(off_switch="template")))
+        finding = self.only(self.run_checks(), 7, FAIL)
+        self.assertIn("[models.gemma]", finding.fix)
+        self.assertIn('\n  thinking_style = "template"', finding.fix)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_model_that_always_thinks_is_only_a_warning(self) -> None:
+        self.serve(healthy(inkling=FakeModel(off_switch="")))
+        finding = self.only(self.run_checks(), 7, WARN)
+        self.assertIn("inkling", finding.title)
+
+    def test_model_set_to_off_that_always_thinks_gets_a_line(self) -> None:
+        self.serve(healthy(gemma=FakeModel(off_switch="")))
+        finding = self.only(self.run_checks(), 7, WARN)
+        self.assertIn('\n  thinking = "low"', finding.fix)
+
+    def test_server_that_refuses_the_thinking_field(self) -> None:
+        for off_switch, rejects, line in (
+            ("template", ("reasoning_effort",), 'thinking_style = "template"'),
+            ("", ("reasoning_effort", "chat_template_kwargs"), 'thinking = "default"'),
+        ):
+            with self.subTest(line=line):
+                self.serve(healthy(inkling=FakeModel(off_switch=off_switch, rejects=rejects)))
+                finding = self.only(self.run_checks(), 7, FAIL)
+                self.assertIn("\n  " + line, finding.fix)
+                self.follow(finding)
+                self.assertNotIn(FAIL, {f.status for f in self.run_checks()})
+
+    def test_busy_server_is_not_called_unable(self) -> None:
+        self.serve(healthy(inkling=FakeModel(tools_status=429, messages_status=429)))
+        self.assert_unknown(self.run_checks(), 6, 8)
+
+    def test_openai_only_server(self) -> None:
+        self.serve(healthy(**{name: FakeModel(messages_status=404) for name in IDS}))
+        findings = self.run_checks()
+        self.assert_fine(findings)
+        self.assertIn("바꿔서", next(f.detail for f in findings if number(f) == 8))
+
+        self.edit('anthropic = "auto"', 'anthropic = "native"')
+        finding = self.only(self.run_checks(), 8, FAIL)
+        self.assertIn("[providers.company]", finding.fix)
+        self.assertIn('\n  anthropic = "convert"', finding.fix)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_broken_anthropic_support_is_not_hidden_by_auto(self) -> None:
+        self.serve(healthy(nemotron=FakeModel(messages_status=500)))
+        finding = self.only(self.run_checks(), 8, FAIL)
+        self.assertIn('\n  anthropic = "convert"', finding.fix)
+
+    def test_translation_that_lost_the_negation(self) -> None:
+        provider = healthy()
+        provider.translate = lambda text, direction: "Modify this file and touch the other files."
+        self.serve(provider)
+        finding = self.only(self.run_checks(), 9, FAIL)
+        self.assertIn("\n  llm translation nemotron off", finding.fix)
+        self.assertIn('\n  translator = "inkling"', finding.fix)
+
+    def test_no_model_wants_english(self) -> None:
+        provider = healthy()
+        provider.translate = lambda text, direction: "broken"
+        self.serve(provider)
+        self.edit("translate = true", "translate = false")
+        self.assert_fine(self.run_checks())
+
+    def test_first_output_speed(self) -> None:
+        self.serve(healthy(inkling=FakeModel(first_delay_s=1.2)))
+        with patch.object(check, "SLOW_MS", 1000):
+            finding = self.only(self.run_checks(), 13, WARN)
+        self.assertIn("inkling", finding.title)
+        self.assertIn("\n  llm use no-inkling", finding.fix)
+
+    def test_model_that_answers_with_an_error(self) -> None:
+        self.serve(healthy(inkling=FakeModel(chat_status=503)))
+        finding = self.only(self.run_checks(), 13, FAIL, unknown=(6, 7, 8))
+        self.assertIn("503", finding.detail)
+        self.assertIn("\n  llm use no-inkling", finding.fix)
+
+    def test_model_name_that_only_a_chat_shows_to_be_wrong(self) -> None:
+        provider = healthy(inkling=FakeModel(chat_status=404))
+        provider.list_status = 404  # a gateway without a model list
+        self.serve(provider)
+        finding = self.only(self.run_checks(), 13, FAIL, unknown=(4, 5, 6, 7, 8))
+        self.assertIn("[models.inkling]", finding.fix)
+        self.assertIn("\n  model_id = ", finding.fix)
+
+
+class TestRelayToolsAndEnvironment(CheckCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.serve(healthy())
+
+    def test_relay_off(self) -> None:
+        finding = self.only(self.run_checks(relay=lambda: RelayStatus(False, "꺼져 있습니다.")), 10, FAIL)
+        self.assertIn("\n  llm start", finding.fix)
+
+    def test_relay_with_another_config(self) -> None:
+        other = str(self.path.with_name("old.toml"))
+        finding = self.only(self.run_checks(relay=lambda: RelayStatus(True, "", 1, "", other)), 10, WARN)
+        self.assertIn(other, finding.detail)
+        self.assertIn("\n  llm stop", finding.fix)
+
+    def test_tool_without_settings(self) -> None:
+        def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
+            return [] if tool == "omp" else all_relayed(cfg, tool)
+
+        finding = self.only(self.run_checks(routes=routes), 11, FAIL, unknown=(14,))
+        self.assertIn("omp", finding.title)
+        self.assertIn("\n  llm install", finding.fix)
+
+    def test_tool_set_up_for_something_else(self) -> None:
+        def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
+            return [("model", False)] if tool == "omp" else all_relayed(cfg, tool)
+
+        findings = self.run_checks(routes=routes)
+        self.assertEqual([(number(f), f.status) for f in findings if f.status != OK], [(11, FAIL), (14, FAIL)])
+
+    def test_tool_that_cannot_be_looked_at(self) -> None:
+        self.assertIsNone(installed_routes(load_config(self.path), "no_such_tool"))
+
+        def routes(cfg: Config, tool: str) -> list[tuple[str, bool]] | None:
+            if tool == "hermes":
+                raise RuntimeError("text with %s" % KEY)
+            return None if tool == "omp" else all_relayed(cfg, tool)
+
+        self.assert_unknown(self.run_checks(routes=routes), 11, 14)
+
+    def test_tool_with_unreadable_settings(self) -> None:
+        def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
+            if tool == "omo":
+                raise InstallError("omo.jsonc를 읽을 수 없습니다.")
+            return all_relayed(cfg, tool)
+
+        finding = self.only(self.run_checks(routes=routes), 11, FAIL, unknown=(14,))
+        self.assertIn("omo.jsonc", finding.detail)
+
+    def test_address_changed_after_install(self) -> None:
+        def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
+            return [("agents.build.model", tool != "omo"), ("agents.plan.model", True)]
+
+        finding = self.only(self.run_checks(routes=routes), 14, FAIL)
+        self.assertIn("omo", finding.title)
+        self.assertIn("agents.build.model", finding.detail)
+        self.assertNotIn("agents.plan.model", finding.detail)
+        self.assertIn("\n  llm install", finding.fix)
+
+    def test_every_tool_module_is_asked_with_the_home_folder(self) -> None:
+        seen: list[tuple[str, Path]] = []
+
+        class Module:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def routes(self, cfg: Config, home: Path) -> list[tuple[str, bool]]:
+                seen.append((self.name, home))
+                return [("model", True)]
+
+        with (
+            patch.dict("os.environ", {"LLMSWITCH_HOME": str(self.path.parent)}),
+            patch("llmswitch.check.importlib.import_module", Module),
+        ):
+            self.assert_fine(self.run_checks(routes=installed_routes))
+        self.assertEqual(seen, [("llmswitch.tools.%s" % tool, self.path.parent) for tool in TOOLS])
+
+    def test_proxy_without_an_exception_for_the_relay(self) -> None:
+        env = {KEY_ENV: KEY, "HTTP_PROXY": "http://user:proxy-password@proxy:3128"}
+        findings = self.run_checks(env=env)
+        finding = self.only(findings, 12, WARN)
+        self.assertIn('\n  setx NO_PROXY "127.0.0.1,localhost"', finding.fix)
+        self.assertNotIn("proxy-password", format_findings(findings))
+
+        finding = self.only(self.run_checks(env=env | {"NO_PROXY": ".corp.example, 10.0.0.1"}), 12, WARN)
+        self.assertIn('\n  setx NO_PROXY ".corp.example,10.0.0.1,127.0.0.1,localhost"', finding.fix)
+
+        for value in ("127.0.0.1,localhost", "*", "a, 127.0.0.1"):
+            with self.subTest(no_proxy=value):
+                self.assert_fine(self.run_checks(env=env | {"NO_PROXY": value}))
+
+    def test_no_proxy_saved_but_this_terminal_is_older(self) -> None:
+        env = {KEY_ENV: KEY, "https_proxy": "http://proxy:3128"}
+        saved = {"NO_PROXY": "127.0.0.1,localhost"}
+        finding = self.only(self.run_checks(env=env, stored=lambda name: saved.get(name, "")), 12, WARN)
+        self.assertNotIn("setx", finding.fix)
+        self.assertIn("새로", finding.fix)
+
+    def test_no_proxy_too_long_for_setx(self) -> None:
+        # setx cuts a value at 1024 characters and saves the rest, which would destroy the user's list.
+        entries = ",".join("host%d.corp.example" % n for n in range(80))
+        env = {KEY_ENV: KEY, "HTTP_PROXY": "http://proxy:3128", "NO_PROXY": entries}
+        finding = self.only(self.run_checks(env=env), 12, WARN)
+        self.assertNotIn("setx", finding.fix)
+        self.assertIn('SetEnvironmentVariable("NO_PROXY", "%s,127.0.0.1,localhost"' % entries, finding.fix)
+
+    def test_environment_variable_that_goes_around_the_relay(self) -> None:
+        address = "https://user:url-password@api.example/v1"
+        env = {KEY_ENV: KEY, "OPENAI_BASE_URL": address}
+        finding = self.only(self.run_checks(env=env), 14, WARN)
+        self.assertNotIn("reg delete", finding.fix)  # it is set in this terminal only
+        self.assertIn("새로 여세요", finding.fix)
+
+        findings = self.run_checks(stored=lambda name: address if name == "OPENAI_BASE_URL" else "")
+        finding = self.only(findings, 14, WARN)
+        self.assertIn("OPENAI_BASE_URL", finding.title)
+        self.assertIn(r'reg delete "HKCU\Environment" /v OPENAI_BASE_URL /f', finding.fix)
+        self.assertNotIn("url-password", format_findings(findings))
+
+        self.assert_fine(self.run_checks(env={KEY_ENV: KEY, "ANTHROPIC_BASE_URL": "http://127.0.0.1:8791/claude"}))
+
+
+class TestCompareModels(CheckCase):
+    def compare(self, env: Mapping[str, str] | None = None) -> list[Finding]:
+        findings = compare_models(load_config(self.path), env={KEY_ENV: KEY} if env is None else env)
+        self.assertNotIn(KEY, format_findings(findings))
+        return findings
+
+    def test_new_and_vanished_models(self) -> None:
+        provider = healthy()
+        del provider.models[INKLING]
+        provider.models["google/gemma-5-27b-it"] = FakeModel(context=131072)
+        provider.models["acme/lead"] = FakeModel(context=None)
+        self.serve(provider)
+        findings = self.compare()
+        gone = [f for f in findings if "사라진 모델" in f.title]
+        new = [f for f in findings if "새 모델" in f.title]
+        self.assertEqual(len(findings), 1 + len(gone) + len(new))
+        self.assertEqual([f.status for f in gone], [FAIL])
+        self.assertIn("inkling", gone[0].title)
+        self.assertIn("\n  llm use no-inkling", gone[0].fix)
+        self.assertEqual([f.title.partition(": ")[2] for f in new], ["google/gemma-5-27b-it", "acme/lead"])
+        self.assertIn("\n  context = 131072", new[0].fix)
+        self.assertIn("llm install", new[0].fix)
+
+        # Pasting both blocks exactly as shown gives a valid file with the new models in it.
+        blocks = [line for f in new for line in f.fix.splitlines() if re.match(r"  (\[|\w+ = )", line)]
+        self.write(self.path.read_text(encoding="utf-8") + "\n" + "\n".join(blocks) + "\n")
+        cfg = load_config(self.path)
+        added = {spec.model_id: spec for spec in cfg.models.values()}
+        self.assertEqual(added["google/gemma-5-27b-it"].context, 131072)
+        self.assertNotIn(added["acme/lead"].name, ROLES)
+
+    def test_nothing_changed(self) -> None:
+        self.serve(healthy())
+        self.assertEqual([f.status for f in self.compare()], [OK])
+
+    def test_large_provider_shows_only_relatives(self) -> None:
+        provider = healthy()
+        provider.public_list = True
+        provider.models |= {"vendor%d/other-%d" % (n, n): FakeModel() for n in range(300)}
+        provider.models["google/gemma-5-27b-it"] = FakeModel()
+        provider.models["nvidia/Llama-Nemotron-9"] = FakeModel()
+        self.serve(provider)
+        findings = self.compare()
+        text = format_findings(findings)
+        self.assertIn("google/gemma-5-27b-it", text)
+        self.assertIn("nvidia/Llama-Nemotron-9", text)
+        self.assertNotIn("vendor7/", text)
+        self.assertIn("300개", text)
+        self.assertLess(len(findings), 8)
+
+    def test_new_model_with_a_short_context(self) -> None:
+        provider = healthy()
+        provider.models["a/tiny-model"] = FakeModel(context=8192)
+        provider.models["b/half-model"] = FakeModel(context=65536)
+        self.serve(provider)
+        tiny, half = (f for f in self.compare() if "새 모델" in f.title)
+        self.assertNotIn("[models.", tiny.fix)
+        self.assertIn("8192", tiny.detail)
+        self.assertIn("[models.", half.fix)
+        self.assertIn("46694", half.detail)  # (65536 - 16384) * 95 %: what every tool would be limited to
+
+    def test_unreachable_server(self) -> None:
+        self.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
+        findings = self.compare()
+        self.assertEqual([f.status for f in findings], [FAIL])
+        self.assertIn("base_url", findings[0].fix)
+
+    def test_server_without_a_model_list(self) -> None:
+        provider = healthy()
+        provider.list_status = 404
+        self.serve(provider)
+        self.assertEqual([f.status for f in self.compare()], [FAIL])
+
+    def test_missing_key(self) -> None:
+        self.serve(healthy())
+        findings = self.compare(env={})
+        self.assertEqual([f.status for f in findings], [FAIL])
+        self.assertIn("setx %s" % KEY_ENV, findings[0].fix)
+
+    def test_second_provider_is_named_in_the_block(self) -> None:
+        self.serve(healthy())
+        with FakeProvider({"acme/rocket-1": FakeModel(), "acme/rocket-2": FakeModel()}) as other:
+            self.edit(
+                "[models.nemotron]",
+                '[providers.lab]\nbase_url = "%s"\n\n[models.rocket]\nmodel_id = "acme/rocket-1"\nprovider = "lab"\n\n'
+                "[models.nemotron]" % other.base_url,
+            )
+            new = [f for f in self.compare() if "새 모델" in f.title]
+        self.assertEqual(len(new), 1)
+        self.assertIn('\n  provider = "lab"', new[0].fix)
+
+
+class TestModelNames(unittest.TestCase):
+    def test_short_names_are_bare_toml_keys_and_free(self) -> None:
+        taken = {"gemma", *ROLES}
+        for model_id, expected in (
+            ("google/gemma-5-27B-it", "gemma-5"),
+            ("nvidia/NVIDIA-Nemotron-4.5-Nano", "nemotron"),
+            ("deepseek-ai/DeepSeek-V4", "deepseek"),
+            ("Qwen/Qwen4-Coder", "qwen4"),
+            ("acme/lead", "lead-2"),
+            ("모델", "model"),
+            ("gemma", "gemma-2"),
+        ):
+            with self.subTest(model_id=model_id):
+                name = short_name(model_id, taken)
+                self.assertEqual(name, expected)
+                self.assertEqual(tomllib.loads("[models.%s]\nx = 1" % name)["models"], {name: {"x": 1}})
+
+    def test_closest(self) -> None:
+        offered = [NEMOTRON, GEMMA, INKLING, "google/gemma-5-27b-it", "google/embeddinggemma"]
+        self.assertEqual(closest("gemma-4-26b-a4b-it", offered)[0], GEMMA)
+        self.assertEqual(closest("thinkingmachines/Inkling-2-Smal", offered), [INKLING])
+        self.assertEqual(closest("zzz/qqq", offered), [])
+
+    def test_resembling(self) -> None:
+        offered = ["google/gemma-5-27b-it", "vendor/other", "nvidia/Llama-Nemotron-9", "Qwen/Qwen4-Coder"]
+        found = resembling([GEMMA, NEMOTRON], offered)
+        self.assertEqual(set(found), {"google/gemma-5-27b-it", "nvidia/Llama-Nemotron-9"})
+
+
+class TestFormat(unittest.TestCase):
+    def test_layout_and_summary(self) -> None:
+        text = format_findings(
+            [
+                Finding(OK, "1. 하나", "좋음"),
+                Finding(FAIL, "2. 둘", "나쁨", "이 명령을 실행하세요:\n  llm start"),
+                Finding(UNKNOWN, "3. 셋", "2번을 먼저 고치세요."),
+            ]
+        )
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "[정상] 1. 하나")
+        self.assertIn("    고치는 법: 이 명령을 실행하세요:", lines)
+        self.assertIn("      llm start", lines)
+        self.assertIn("정상 1, 주의 0, 실패 1, 확인 못 함 1", lines[-1])
+        self.assertIn("다시 실행", lines[-1])
+
+    def test_summary_without_failures(self) -> None:
+        last = format_findings([Finding(OK, "x", "y")]).splitlines()[-1]
+        self.assertIn("정상 1", last)
+        self.assertNotIn("다시 실행", last)
+
+
+if __name__ == "__main__":
+    unittest.main()
