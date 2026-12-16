@@ -98,18 +98,36 @@ class TestDrift(unittest.TestCase):
         self.assertTrue([route for route in found.routes if route["tool"] == "omo" and not route["ok"]])
         self.assertTrue([route for route in found.routes if route["tool"] == "omp" and route["ok"]])
 
-    def test_address_variables(self) -> None:
-        self.install()
-        for value, ok in (("https://api.example.com/v1", False), ("http://127.0.0.1:8791/claude", True)):
-            with self.subTest(value=value):
-                self.saved = {"ANTHROPIC_BASE_URL": value}
-                found = self.look()
-                self.assertEqual([r["ok"] for r in found.routes if r["item"] == "ANTHROPIC_BASE_URL"], [ok])
-                self.assertEqual(len(found.warnings), 0 if ok else 1)
-                self.assertNotIn("example.com", "".join(found.warnings))
-        self.saved = {}
+    def address(self, name: str, platform: str = "win32") -> tuple[list[bool], list[str]]:
+        """What is shown about one address variable: ``ok`` of its routes, and the warnings that name it."""
+        with mock.patch("sys.platform", platform):
+            found = self.look()
+        return [r["ok"] for r in found.routes if r["item"] == name], [w for w in found.warnings if name in w]
+
+    def test_saved_address_variable(self) -> None:
+        self.saved = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8791/claude"}
+        self.assertEqual(self.address("ANTHROPIC_BASE_URL"), ([True], []))
+        self.saved = {"ANTHROPIC_BASE_URL": "https://api.example.com/v1"}
+        ok, (warning,) = self.address("ANTHROPIC_BASE_URL")
+        self.assertEqual(ok, [False])
+        self.assertIn("새 터미널에서 llm check", warning)  # an old one may still hold another value
+        self.assertNotIn("example.com", warning)
+
+    def test_address_only_the_relay_still_holds(self) -> None:
+        # The user has deleted the saved variable; a running relay keeps what it was started with.
+        with mock.patch.dict(os.environ, {"OPENAI_BASE_URL": "https://api.example.com/v1"}):
+            self.assertEqual(self.address("OPENAI_BASE_URL"), ([], []))
+
+    def test_foreign_address_saved_after_the_relay_started(self) -> None:
+        self.saved = {"OPENAI_BASE_URL": "https://api.example.com/v1"}
+        with mock.patch.dict(os.environ, {"OPENAI_BASE_URL": "http://127.0.0.1:8791/omo/v1"}):
+            ok, warnings = self.address("OPENAI_BASE_URL")
+        self.assertEqual((ok, len(warnings)), ([False], 1))
+
+    def test_address_variable_without_a_registry(self) -> None:
         with mock.patch.dict(os.environ, {"OPENAI_BASE_URL": "http://127.0.0.1:9"}):
-            self.assertEqual(len(self.look().warnings), 1)
+            ok, warnings = self.address("OPENAI_BASE_URL", platform="linux")
+        self.assertEqual((ok, len(warnings)), ([False], 1))
 
     def test_after_restore_it_is_as_before(self) -> None:
         self.install()

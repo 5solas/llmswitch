@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -46,15 +47,27 @@ def look(cfg: Config) -> Drift:
             text = "도구 설정이 지금 config.toml과 다릅니다: %s. 명령 창에서 llm install을 실행하세요."
             warnings.append(text % ", ".join(old))
     for name in ADDRESS_VARIABLES:
-        value = os.environ.get(name) or winenv.stored_env(name)
-        if not value.strip():
+        value = _for_new_programs(name).strip()
+        if not value:
             continue
-        ok = _is_relay(value.strip())
+        ok = _is_relay(value)
         routes.append({"tool": "환경 변수", "item": name, "ok": ok})
         if not ok:
-            text = "환경 변수 %s에 다른 주소가 있어 도구가 중계기를 거치지 않을 수 있습니다. llm check에 고치는 법이 나옵니다."
+            text = (
+                "환경 변수 %s에 다른 주소가 있어 도구가 중계기를 거치지 않을 수 있습니다. "
+                "새 터미널에서 llm check를 실행하면 고치는 법이 나옵니다."
+            )
             warnings.append(text % name)
     return Drift(routes, warnings)
+
+
+def _for_new_programs(name: str) -> str:
+    """The value a tool gets that is started now.
+
+    This runs in the relay, whose own environment stays as it was when the relay was started: it may hold a value
+    the user has deleted since, or hide one saved later. So it counts only where no saved values can be read.
+    """
+    return winenv.stored_env(name) if sys.platform == "win32" else os.environ.get(name, "")
 
 
 def _routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
