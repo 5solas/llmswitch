@@ -36,6 +36,7 @@ class RelayStatus:
     pid: int | None = None
     version: str = ""
     config_path: str = ""
+    port_taken: bool = False  # something else listens on the port, or the relay does not answer
 
 
 class _PortTaken(Exception):
@@ -117,7 +118,7 @@ def status(*, port: int = PORT) -> RelayStatus:
     try:
         health = read_health(port)
     except _PortTaken:
-        return RelayStatus(False, _taken_message(port))
+        return RelayStatus(False, _taken_message(port), port_taken=True)
     if health is None:
         return RelayStatus(False, "중계기가 꺼져 있습니다. 켜려면 llm start를 실행하세요.")
     return _running(health, "중계기가 실행 중입니다.")
