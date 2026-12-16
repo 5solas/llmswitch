@@ -268,6 +268,57 @@ class ProblemTest(ConfigCase):
                 problem = self.problem(MINIMAL + '[models.%s]\nmodel_id = "x"\n' % role)
                 self.assertTrue(problem.startswith("models.%s: " % role), problem)
 
+    def test_a_name_with_a_dot_needs_quotes(self) -> None:
+        """TOML reads [models.qwen3.5] as a table "5" inside "qwen3"; the only thing to fix is the name."""
+        block = '[%s]\nmodel_id = "a/b"\ncontext = 262144\n'
+        preset = '[%s]\nlead = "gemma"\nbuild = "gemma"\nquick = "gemma"\nreview = "gemma"\n'
+        cases = [
+            (EXAMPLE_TEXT + "\n" + block % "models.qwen3.5", "models", "qwen3.5"),
+            (EXAMPLE_TEXT + "\n" + block % "models.gemma.4", "models", "gemma.4"),  # next to a real "gemma"
+            (EXAMPLE_TEXT + "\n" + block % "models.gpt.4.1", "models", "gpt.4.1"),
+            (EXAMPLE_TEXT + "\n[models.qwen3.5]\n", "models", "qwen3.5"),
+            (EXAMPLE_TEXT + "\n" + preset % "presets.fast.v2", "presets", "fast.v2"),
+            (EXAMPLE_TEXT + '\n[providers.my.corp]\nbase_url = "http://h/v1"\n', "providers", "my.corp"),
+            (
+                self.edited(("[models.gemma]", "[models.gemma4.1]")).replace('"gemma"', '"gemma4.1"'),
+                "models",
+                "gemma4.1",
+            ),
+        ]
+        for text, kind, name in cases:
+            with self.subTest(name=name):
+                found = self.problems(text)
+                self.assertTrue(found[0].startswith("%s.%s: " % (kind, name)), found)
+                self.assertIn('[%s."%s"]' % (kind, name), found[0])
+                if text.endswith("[models.qwen3.5]\n"):  # an empty block also lacks its model_id
+                    self.assertTrue(found.pop().startswith("models.qwen3.5.model_id: "), found)
+                self.assertEqual(len(found), 1, found)
+
+    def test_the_advice_for_a_name_with_a_dot_works(self) -> None:
+        text = self.edited(("[models.gemma]", '[models."gemma4.1"]'), ("[presets.nemotron]", '[presets."my.set"]'))
+        text = text.replace('"gemma"', '"gemma4.1"').replace('default_preset = "nemotron"', 'default_preset = "my.set"')
+        cfg = self.load(text + '\n[models."gemma4.1".sampling]\ntop_p = 0.9\n')
+        self.assertEqual(cfg.models["gemma4.1"].sampling, {"top_p": 0.9})
+        self.assertEqual(cfg.presets["my.set"]["quick"], "gemma4.1")
+
+    def test_mistakes_inside_a_dotted_block_are_reported_too(self) -> None:
+        problems = self.problems(EXAMPLE_TEXT + '\n[models.qwen3.5]\nthinkng = "off"\ncontext = 262144\n')
+        self.assertEqual(
+            [line.partition(": ")[0] for line in problems],
+            ["models.qwen3.5", "models.qwen3.5.thinkng", "models.qwen3.5.model_id"],
+        )
+
+    def test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model(self) -> None:
+        text = EXAMPLE_TEXT + (
+            '\n[models.qwen3.5.sampling]\ntop_p = 0.9\n[models."qwen3.5"]\nmodel_id = "a/b"\ncontext = 262144\n'
+        )
+        self.assertTrue(self.problem(text).startswith("models.qwen3.5: "))
+
+    def test_a_misspelled_sub_table_is_not_taken_for_a_dotted_name(self) -> None:
+        problem = self.problem(EXAMPLE_TEXT + "\n[models.gemma.samplng]\ntop_p = 0.9\n")
+        self.assertTrue(problem.startswith("models.gemma.samplng: "), problem)
+        self.assertIn('"sampling"', problem)
+
     def test_missing_or_misplaced_sections(self) -> None:
         self.assertEqual(
             [line.partition(":")[0] for line in self.problems("")],

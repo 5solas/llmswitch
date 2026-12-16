@@ -9,7 +9,7 @@ from __future__ import annotations
 import difflib
 import math
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -84,13 +84,28 @@ class Table:
         return Table(value, self._full(key), keys, self._problems)
 
     def named_tables(self, key: str, keys: Sequence[str]) -> dict[str, Table]:
-        """The tables ``[key.<name>]`` by name; at least one must exist."""
+        """The tables ``[key.<name>]`` by name; at least one must exist.
+
+        A name with an unquoted dot is reported once and then used as it was meant, so that nothing else in the file
+        looks wrong because of it.
+        """
         value = self.data.get(key)
         if not isinstance(value, dict) or not value:
             self.problem(key, "[%s.이름] 묶음이 하나 이상 있어야 합니다. config.example.toml을 참고하세요." % key)
             return {}
-        parent = Table(value, key, list(value), self._problems)
-        return {name: parent.table(name, keys) for name in value}
+        blocks: dict[str, Any] = {}
+        for written, block in value.items():
+            for name, part in _split_block(written, block, keys):
+                if name != written:
+                    self.problem(
+                        "%s.%s" % (key, name),
+                        '점(.)이 든 이름은 따옴표로 감싸야 합니다. 이 이름이 나오는 대괄호 줄마다 [%s."%s"]처럼 고치세요.'
+                        % (key, name),
+                    )
+                known = blocks.get(name)
+                blocks[name] = {**known, **part} if isinstance(known, dict) and isinstance(part, dict) else part
+        parent = Table(blocks, key, list(blocks), self._problems)
+        return {name: parent.table(name, keys) for name in blocks}
 
     def text(self, key: str, advice: str) -> str:
         """A required text."""
@@ -151,6 +166,28 @@ class Table:
             )
             return ""
         return url
+
+
+def _split_block(name: str, block: Any, keys: Sequence[str]) -> Iterator[tuple[str, Any]]:
+    """The blocks written as ``[<name>]`` or ``[<name>.<more>]``, by full name.
+
+    TOML reads ``[models.qwen3.5]`` as a table "5" inside "qwen3".
+    """
+    inner = {}
+    if isinstance(block, dict):
+        inner = {key: value for key, value in block.items() if key not in keys and _is_block(value, keys)}
+        block = {key: value for key, value in block.items() if key not in inner}
+    if block or not inner:
+        yield name, block
+    for key, value in inner.items():
+        yield from _split_block("%s.%s" % (name, key), value, keys)
+
+
+def _is_block(value: Any, keys: Sequence[str]) -> bool:
+    """Whether ``value`` is a block of its own, not a misspelled setting such as ``samplng = { top_p = 0.9 }``."""
+    if not isinstance(value, dict):
+        return False
+    return not value or any(key in keys or _is_block(item, keys) for key, item in value.items())
 
 
 def _listed(names: Sequence[str]) -> str:
