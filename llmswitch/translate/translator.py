@@ -130,6 +130,7 @@ class Translator:
         self._consecutive_failures = 0
         self._open_until: float | None = None
         self._trial_in_flight = False
+        self._switch = True  # whether requests switch the thinking off; some servers refuse that
         self.on_failure: Callable[[str], None] | None = None
 
     def breaker_open(self, now: float) -> bool:
@@ -176,9 +177,6 @@ class Translator:
         if first_failure:
             self._notify_failure(first_failure)
 
-    def _build_request_body(self, chunk: str, direction: Direction, lost: Sequence[str]) -> dict[str, Any]:
-        return build_request_body(self._spec, self._input_config, chunk, direction, lost)
-
     def _build_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {
             "Accept": "application/json",
@@ -222,9 +220,23 @@ class Translator:
     async def _call_chunk(
         self, chunk: str, direction: Direction, seconds: float, lost: Sequence[str] = ()
     ) -> tuple[str | None, str]:
+        """One translation. A server that refuses the request is asked again without switching the thinking off."""
+        until, switch = _now() + seconds, self._switch
+        translated, reason = await self._post(chunk, direction, seconds, lost, switch)
+        if switch and reason in ("http-400", "http-422"):
+            without, why = await self._post(chunk, direction, until - _now(), lost, False)
+            if not why:
+                self._switch = False
+                return (without, "")
+        return (translated, reason)
+
+    async def _post(
+        self, chunk: str, direction: Direction, seconds: float, lost: Sequence[str], switch: bool
+    ) -> tuple[str | None, str]:
+        body = build_request_body(self._spec, self._input_config, chunk, direction, lost, switch=switch)
         try:
             # Escaped to ASCII, because the text may hold half of a surrogate pair, which UTF-8 cannot.
-            content = json.dumps(self._build_request_body(chunk, direction, lost)).encode("ascii")
+            content = json.dumps(body).encode("ascii")
             request = self._client.build_request(
                 "POST", self._endpoint, content=content, headers=self._build_headers(), timeout=seconds
             )

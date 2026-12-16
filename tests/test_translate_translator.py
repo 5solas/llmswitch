@@ -96,6 +96,23 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.request_headers[0].get("authorization"), "Bearer k")
         self.assertNotIn("authorization", server.request_headers[1])
 
+    async def test_server_that_refuses_the_thinking_switch_is_asked_without_it(self) -> None:
+        refused = {"reasoning_effort": "none"}
+
+        def responder(body: dict[str, Any]) -> dict[str, Any]:
+            if refused.items() <= body.items():
+                return {"_status": 400}
+            return _completion("Fix the bug")
+
+        with FakeOpenAIServer(responder=responder) as server:
+            async with httpx.AsyncClient(trust_env=False) as client:
+                translator = Translator(make_spec(server.base_url), _make_translation(), client, api_key=None)
+                for _ in range(2):
+                    result = await translator.translate("버그를 고쳐", "ko-en", time.monotonic() + 10.0)
+                    self.assertEqual((result.ok, result.text), (True, "Fix the bug"))
+        switches = [body.get("reasoning_effort") for body in server.requests]
+        self.assertEqual(switches, ["none", None, None])  # it is not asked the refused way again
+
     async def test_half_a_surrogate_pair_is_not_a_failed_connection(self) -> None:
         with FakeOpenAIServer(responder=lambda body: _completion("Fix the bug")) as server:
             async with httpx.AsyncClient(trust_env=False) as client:

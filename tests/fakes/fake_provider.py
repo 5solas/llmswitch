@@ -30,6 +30,7 @@ class FakeModel:
     tools: str = "call"  # "call" | "text" | "none" | "cut"
     off_switch: str = "effort"  # which request field stops the reasoning: "effort" | "template" | ""
     rejects: tuple[str, ...] = ()  # request fields answered with 400
+    rejects_off: bool = False  # 400 for any request that switches the reasoning off
     chat_status: int = 200
     tools_status: int = 200  # for chats that bring tools
     messages_status: int = 200
@@ -207,7 +208,9 @@ def _handler(owner: FakeProvider) -> type[BaseHTTPRequestHandler]:
             if status != 200:
                 self.reply(status, {"error": "refused"})
                 return
-            if any(name in body for name in model.rejects):
+            template = body.get("chat_template_kwargs") or {}
+            off = body.get("reasoning_effort") == "none" or template.get("enable_thinking") is False
+            if any(name in body for name in model.rejects) or (off and model.rejects_off):
                 self.reply(400, {"error": "unsupported parameter"})
                 return
             message, finish = owner.chat_message(body, model)

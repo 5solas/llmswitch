@@ -425,6 +425,30 @@ class TestFeatures(CheckCase):
                 self.follow(finding)
                 self.assertNotIn(FAIL, {f.status for f in self.run_checks()})
 
+    def test_server_that_refuses_to_switch_off_is_not_called_thinking_on(self) -> None:
+        self.serve(healthy(inkling=FakeModel(rejects_off=True)))
+        finding = self.only(self.run_checks(), 7, WARN)
+        self.assertIn("inkling", finding.title)
+        self.assertIn("받지 않습니다", finding.detail)
+        self.assertIn("400", finding.detail)
+        self.assertNotIn("생각을 계속", finding.detail)
+
+    def test_translator_that_cannot_switch_off_still_translates(self) -> None:
+        self.serve(healthy(gemma=FakeModel(rejects=("reasoning_effort", "chat_template_kwargs"))))
+        finding = self.only(self.run_checks(), 7, FAIL)
+        self.assertIn('\n  thinking = "default"', finding.fix)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_translation_that_fails_with_the_thinking_switch_points_to_it(self) -> None:
+        provider = healthy(gemma=FakeModel(off_switch="template"))
+        provider.translate = lambda text, direction: ""
+        self.serve(provider)
+        findings = [f for f in self.run_checks() if f.status == FAIL]
+        self.assertEqual([number(f) for f in findings], [7, 9])
+        self.assertTrue(findings[1].fix.startswith("먼저 7번(thinking 끄기)"), findings[1].fix)
+        self.assertIn("\n  llm translation nemotron off", findings[1].fix)
+
     def test_thinking_left_to_the_model_cannot_fail(self) -> None:
         both = ("reasoning_effort", "chat_template_kwargs")
         for model in (

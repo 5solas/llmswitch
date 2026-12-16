@@ -64,9 +64,18 @@ def strip_thought(text: str) -> str:
 
 
 def build_request_body(
-    spec: ModelSpec, input_config: dict[str, Any], chunk: str, direction: Direction, lost: Sequence[str] = ()
+    spec: ModelSpec,
+    input_config: dict[str, Any],
+    chunk: str,
+    direction: Direction,
+    lost: Sequence[str] = (),
+    *,
+    switch: bool = True,
 ) -> dict[str, Any]:
-    """The chat request of one translator call. ``lost`` is what the last translation of ``chunk`` left out."""
+    """The chat request of one translator call. ``lost`` is what the last translation of ``chunk`` left out.
+
+    It switches the model's thinking off, because a translation needs none, unless ``switch`` is False.
+    """
     prompt = SYSTEM_PROMPTS[direction]
     if lost:
         prompt += " The translation must contain each of these exactly as written: %s" % ", ".join(lost)
@@ -83,7 +92,7 @@ def build_request_body(
             "max_tokens": spec.output,
         }
     )
-    return thinking.apply_openai(body, spec, "off")
+    return thinking.apply_openai(body, spec, "off" if switch else "default")
 
 
 _TEXT_FIELDS = ("input_text", "input_en", "answer_text", "answer_ko")

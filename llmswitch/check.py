@@ -384,6 +384,9 @@ class _Checker:
             detail = (
                 "thinking을 꺼도 모델이 생각을 계속합니다. 이 모델의 특성일 수 있고, 답이 늦어질 뿐 쓸 수는 있습니다."
             )
+            if found.refused:
+                detail = "서버가 thinking을 끄라는 요청을 받지 않습니다%s. 끄지 못할 뿐 쓸 수는 있습니다."
+                detail %= _error_number(found.refused)
             if spec.thinking == "off":
                 return Result(spec.name, WARN, detail, line(self.cfg, "models", spec.name, 'thinking = "low"'))
             fix = "그대로 써도 됩니다."
@@ -419,7 +422,12 @@ class _Checker:
             return [Result(spec.name, UNKNOWN, self._no_chat(spec))]
         if found.ok:
             return [Result(spec.name, OK, "%s 모델에 보낼 한국어를 영어로 바꿉니다." % ", ".join(readers))]
-        return [Result(spec.name, FAIL, quality.reason_text(found.reason) + ".", quality.advice(self.cfg))]
+        fix = quality.advice(self.cfg)
+        unanswered = found.reason in ("timeout", "truncated", "empty", "http-400", "http-422")
+        if unanswered and any(result.who == spec.name and result.status != OK for result in self.thinking()):
+            first = "먼저 7번(thinking 끄기)에 나온 대로 %s 모델을 고치고 다시 확인하세요. 그래도 같으면 이렇게 하세요."
+            fix = paragraphs(first % spec.name, fix)
+        return [Result(spec.name, FAIL, quality.reason_text(found.reason) + ".", fix)]
 
     def relay(self) -> list[Result]:
         status = self.relay_status
