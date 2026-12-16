@@ -76,6 +76,7 @@ _FILENAME_TOKEN_RE = re.compile(
     r"(?=$|\.$|:|[^\x00-\x7f])"
 )
 _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+_CANARY_RE = re.compile(r"LLMSWITCH-TEST-[0-9A-Fa-f]+")  # `llm test` looks for it in what a tool really sends
 
 
 @dataclass(frozen=True)
@@ -302,6 +303,7 @@ def _find_spans(text: str, direction: Direction) -> list[tuple[int, int]]:
     _claim_regex(text, _SLASH_CMD_RE, occupied)
     _claim_paths(text, occupied)
     _claim_filenames(text, occupied)
+    _claim_regex(text, _CANARY_RE, occupied)
     # Claim remaining literal ⟦n⟧ tokens so unmask() always sees an exact one-to-one mapping.
     _claim_regex(text, _PLACEHOLDER_RE, occupied)
 

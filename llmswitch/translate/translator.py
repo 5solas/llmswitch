@@ -7,6 +7,7 @@ Answer (``en-ko``) translation shares the input circuit breaker and ``input.*`` 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -15,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from llmswitch import network
 from llmswitch.config import ModelSpec
 from llmswitch.translate.common import (
     PROMPT_VERSION,
@@ -95,6 +97,7 @@ class Translator:
     Answer (``en-ko``) translation shares the input circuit breaker and ``input.*`` settings
     (``temperature``, ``chunk_chars``, ``parallel``, ``breaker_failures``, ``breaker_s``); only
     ``min_hangul_share`` is read from the ``answer`` section for ``en-ko`` language validation.
+    ``slots`` limits the requests that run at the same time; translators can share it.
     """
 
     def __init__(
@@ -103,6 +106,7 @@ class Translator:
         translation: dict[str, Any],
         client: httpx.AsyncClient,
         api_key: str | None,
+        slots: asyncio.Semaphore | None = None,
     ) -> None:
         self._spec = spec
         self._input_config: dict[str, Any] = dict(translation.get("input", {}))
@@ -110,6 +114,7 @@ class Translator:
         self._client = client
         self._api_key = api_key or ""
         self._endpoint = spec.base_url.rstrip("/") + "/chat/completions"
+        self._slots = slots or asyncio.Semaphore(max(1, int(self._input_config.get("parallel", 4))))
         self._consecutive_failures = 0
         self._open_until: float | None = None
         self._trial_in_flight = False
@@ -177,12 +182,12 @@ class Translator:
             return (None, "timeout")
 
         try:
-            response = await self._client.post(
-                self._endpoint,
-                json=self._build_request_body(chunk, direction),
-                headers=self._build_headers(),
-                timeout=remaining,
+            # Escaped to ASCII, because the text may hold half of a surrogate pair, which UTF-8 cannot.
+            content = json.dumps(self._build_request_body(chunk, direction)).encode("ascii")
+            request = self._client.build_request(
+                "POST", self._endpoint, content=content, headers=self._build_headers(), timeout=remaining
             )
+            response = await network.send(self._client, request)
         except httpx.TimeoutException:
             return (None, "timeout")
         except Exception:
@@ -224,10 +229,9 @@ class Translator:
         chunks: list[str],
         direction: Direction,
         deadline: float,
-        semaphore: asyncio.Semaphore,
     ) -> tuple[list[str] | None, str]:
         async def run_chunk(index: int, chunk: str) -> tuple[int, str | None, str]:
-            async with semaphore:
+            async with self._slots:
                 translated, reason = await self._call_chunk(chunk, direction, deadline)
                 return (index, translated, reason)
 
@@ -308,7 +312,6 @@ class Translator:
         masked: Masked,
         direction: Direction,
         deadline: float,
-        semaphore: asyncio.Semaphore,
     ) -> TranslateResult:
         started = _now()
 
@@ -323,7 +326,7 @@ class Translator:
         chunk_chars = max(1, int(self._input_config.get("chunk_chars", 4000)))
         chunks = split_chunks(masked.text, chunk_chars)
 
-        translated_chunks, chunk_error = await self._translate_chunks(chunks, direction, deadline, semaphore)
+        translated_chunks, chunk_error = await self._translate_chunks(chunks, direction, deadline)
         if chunk_error or translated_chunks is None:
             return fail(chunk_error or "empty")
 
@@ -371,11 +374,8 @@ class Translator:
                 results[item] = TranslateResult(ok=False, text=item, reason="circuit-open", ms=0)
             return results
 
-        parallel = max(1, int(self._input_config.get("parallel", 4)))
-        semaphore = asyncio.Semaphore(parallel)
         tasks = [
-            asyncio.create_task(self._translate_one(item, masked, direction, deadline, semaphore))
-            for item, masked in to_translate
+            asyncio.create_task(self._translate_one(item, masked, direction, deadline)) for item, masked in to_translate
         ]
         try:
             batch_results = await asyncio.gather(*tasks)
@@ -423,5 +423,5 @@ class Translator:
         direction: Direction,
         deadline: float,
     ) -> dict[str, TranslateResult]:
-        """Translate unique ``texts`` concurrently under one shared parallelism limit and deadline."""
+        """Translate unique ``texts`` concurrently before one shared deadline."""
         return await self._translate_batch(texts, direction, deadline)

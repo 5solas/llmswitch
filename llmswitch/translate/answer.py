@@ -495,6 +495,11 @@ class AnswerJudge:
         return self._maybe_judge(now, stream_ended=False)
 
     @property
+    def decided(self) -> bool:
+        """True once everything that follows is passed on as it comes."""
+        return self._state == "passthrough"
+
+    @property
     def wants_remedy(self) -> bool:
         """True once an English answer is buffered and ``[DONE]`` has been fed.
 

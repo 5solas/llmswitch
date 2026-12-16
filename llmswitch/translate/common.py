@@ -1,4 +1,4 @@
-"""Types shared by the translation proxy modules (standard library only)."""
+"""Types shared by the translation modules."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal
+
+from llmswitch import thinking
 
 if TYPE_CHECKING:
     from llmswitch.config import ModelSpec
@@ -73,12 +75,11 @@ def build_request_body(
                 {"role": "user", "content": chunk},
             ],
             "stream": False,
-            "chat_template_kwargs": {"enable_thinking": False},
             "temperature": float(input_config.get("temperature", 0.2)),
             "max_tokens": spec.output,
         }
     )
-    return body
+    return thinking.apply_openai(body, spec, "off")
 
 
 _TEXT_FIELDS = ("input_text", "input_en", "answer_text", "answer_ko")

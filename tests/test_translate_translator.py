@@ -8,11 +8,13 @@ import socket
 import threading
 import time
 import unittest
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
 import httpx
 
+from llmswitch.translate.common import build_request_body
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
 from llmswitch.translate.mask import mask, split_chunks
 from llmswitch.translate.translator import SYSTEM_PROMPTS, Translator, polarity_ok, strip_thought
@@ -73,7 +75,12 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         request_body = server.requests[0]
         self.assertEqual(request_body["model"], spec.model_id)
         self.assertIs(request_body["stream"], False)
-        self.assertEqual(request_body["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(request_body["reasoning_effort"], "none")
+        self.assertNotIn("chat_template_kwargs", request_body)
+        template = replace(spec, thinking_style="template", thinking="high")
+        self.assertEqual(
+            build_request_body(template, {}, source, "ko-en")["chat_template_kwargs"], {"enable_thinking": False}
+        )
         self.assertEqual(request_body["temperature"], 0.2)
         self.assertEqual(request_body["max_tokens"], spec.output)
         self.assertEqual(request_body["top_p"], 0.9)
@@ -87,6 +94,36 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(server.request_headers[0].get("authorization"), "Bearer k")
         self.assertNotIn("authorization", server.request_headers[1])
+
+    async def test_half_a_surrogate_pair_is_not_a_failed_connection(self) -> None:
+        with FakeOpenAIServer(responder=lambda body: _completion("Fix the bug")) as server:
+            async with httpx.AsyncClient(trust_env=False) as client:
+                translator = Translator(make_spec(server.base_url), _make_translation(), client, api_key=None)
+                result = await translator.translate("버그를 고쳐 \ud83d", "ko-en", time.monotonic() + 10.0)
+        self.assertEqual((result.ok, result.text), (True, "Fix the bug"))
+
+    async def test_parallel_limit_holds_for_all_calls_together(self) -> None:
+        running: list[int] = [0, 0]
+        lock = threading.Lock()
+
+        def responder(body: dict[str, Any]) -> dict[str, Any]:
+            with lock:
+                running[0] += 1
+                running[1] = max(running)
+            time.sleep(0.05)
+            with lock:
+                running[0] -= 1
+            return _completion("Fix the bug")
+
+        with FakeOpenAIServer(responder=responder) as server:
+            async with httpx.AsyncClient(trust_env=False) as client:
+                translation = _make_translation(input={"parallel": 2})
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
+                deadline = time.monotonic() + 10.0
+                calls = (translator.translate("버그 %d 고쳐" % number, "ko-en", deadline) for number in range(8))
+                results = await asyncio.gather(*calls)
+        self.assertTrue(all(result.ok for result in results))
+        self.assertEqual(running[1], 2)
 
     async def test_strips_empty_thought_block(self) -> None:
         self.assertEqual(strip_thought("<|channel>thought\n<channel|>Fix the bug."), "Fix the bug.")
@@ -552,7 +589,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         sibling_cancelled = asyncio.Event()
         call_count = 0
 
-        async def exploding_post(*args: Any, **kwargs: Any) -> Any:
+        async def exploding_send(*args: Any, **kwargs: Any) -> Any:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -569,7 +606,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         translation = _make_translation(input={"chunk_chars": 20, "parallel": 2})
         async with httpx.AsyncClient(trust_env=False) as client:
             translator = Translator(make_spec("http://127.0.0.1:9/v1"), translation, client, api_key=None)
-            with patch.object(client, "post", side_effect=exploding_post):
+            with patch.object(client, "send", side_effect=exploding_send):
                 result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
 
         self.assertFalse(result.ok)

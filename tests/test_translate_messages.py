@@ -350,6 +350,29 @@ class MessagesPlanTest(unittest.TestCase):
         rebuilt = apply_translations(body, plan, {"로그인 버그를 고쳐줘": "Fix login"})
         self.assertEqual(rebuilt["messages"][0]["content"], "<system-reminder>짧은 규칙</system-reminder>\nFix login")
 
+    def test_text_around_a_reminder_on_the_same_line(self) -> None:
+        reminder = "<system-reminder>짧은 규칙</system-reminder>"
+        content = "%s 로그인을 고쳐줘 %s 그리고 알려줘" % (reminder, reminder)
+        for part in (content, [{"type": "text", "text": content}, {"type": "text", "text": "x"}]):
+            body = {"messages": [{"role": "user", "content": part}]}
+            plan = plan_segments(body, min_share=0.2)
+            self.assertEqual([segment.text.strip() for segment in plan.segments], ["로그인을 고쳐줘", "그리고 알려줘"])
+
+    def test_korean_left_on_purpose_is_counted_in_the_question_only(self) -> None:
+        fence = "```\n# 주석\n```"
+        file = "<file path=a>\n내용\n</file>"
+        low = "Please keep the label called 저장 as it is"
+        for content, expected in (
+            ("고쳐줘", 0),
+            ("Fix it\n\n```\nx = 1\n```", 0),
+            ("고쳐줘\n\n%s\n\n%s\n\n%s" % (fence, file, low), 3),
+            ([{"type": "text", "text": file}, {"type": "text", "text": low}, {"type": "text", "text": "고쳐줘"}], 2),
+        ):
+            with self.subTest(content=content):
+                question = {"role": "user", "content": content}
+                messages = [{"role": "user", "content": fence}, question, {"role": "tool", "content": "결과"}]
+                self.assertEqual(plan_segments({"messages": messages}, 0.2).korean_kept, expected)
+
     def test_unclosed_tag_skips_only_its_paragraph(self) -> None:
         body = {"messages": [{"role": "user", "content": "<system-reminder>\n규칙 문단\n\n로그인 버그를 고쳐줘"}]}
         plan = plan_segments(body, min_share=0.2)
@@ -391,6 +414,19 @@ class MessagesPlanTest(unittest.TestCase):
             json.dumps(first, ensure_ascii=False),
             json.dumps(second, ensure_ascii=False),
         )
+
+    def test_opt_out_after_what_a_tool_puts_in_front(self) -> None:
+        reminder = "<system-reminder>\nToday is Monday.\n</system-reminder>"
+        canary = "LLMSWITCH-TEST-0a1b"
+        for front in (reminder + "\n\n", canary + " ", "%s\n%s\n%s " % (reminder, reminder, canary)):
+            with self.subTest(front=front):
+                stripped, opt_out = strip_opt_out({"messages": [{"role": "user", "content": front + "!en 고쳐줘"}]})
+                self.assertTrue(opt_out)
+                self.assertEqual(stripped["messages"][0]["content"], front + "고쳐줘")
+        for text in ("x !en 고쳐줘", " !en 고쳐줘", reminder + " x !en 고쳐줘", "<system-reminder>\n!en 고쳐줘"):
+            with self.subTest(text=text):
+                body = {"messages": [{"role": "user", "content": text}]}
+                self.assertEqual(strip_opt_out(body), (body, False))
 
     def test_odd_message_shapes_untouched(self) -> None:
         audio_part = {"type": "input_audio", "input_audio": {"data": "Zm9v", "format": "wav"}}
@@ -643,6 +679,14 @@ class InjectTest(unittest.TestCase):
         self.assertEqual(len(injected["messages"]), 2)
         self.assertEqual(injected["messages"][0], {"role": "system", "content": self.INSTRUCTION})
         self.assertIs(injected["messages"][1], body["messages"][0])
+
+    def test_developer_message_is_a_system_message(self) -> None:
+        body = {"messages": [{"role": "developer", "content": "Base."}, {"role": "user", "content": "Fix it."}]}
+        injected = inject_instruction(body, self.INSTRUCTION)
+        self.assertEqual(
+            injected["messages"],
+            [{"role": "developer", "content": "Base.\n\n" + self.INSTRUCTION}, body["messages"][1]],
+        )
 
     def test_no_duplicate_when_already_present(self) -> None:
         string_body = {

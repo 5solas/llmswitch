@@ -49,6 +49,12 @@ class CacheTest(unittest.IsolatedAsyncioTestCase):
             patched_key = cache_key("ko-en", "gemma-4-26b", "테스트")
         self.assertNotEqual(base_key, patched_key)
 
+    async def test_half_a_surrogate_pair(self) -> None:
+        with TranslationCache(None) as cache:
+            key = cache_key("ko-en", "gemma", "고쳐 \ud83d")
+            await cache.put(key, "ko-en", "고쳐 \ud83d", "Fix \ud83d")
+            self.assertEqual(list(await cache.get_many([key])), [key])
+
     async def test_single_flight_same_key(self) -> None:
         cache = TranslationCache(None)
         self.addCleanup(cache.close)

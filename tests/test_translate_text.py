@@ -109,6 +109,15 @@ class MaskTest(unittest.TestCase):
         masked = self._assert_roundtrip(text)
         self.assertEqual(masked.spans, ())
 
+    def test_canary_of_the_live_test(self) -> None:
+        canary = "LLMSWITCH-TEST-0a1b2c"
+        for text in ("안녕 %s 세계", "%s", "알려 주세요(%s)를요.", "%s은 무엇?"):
+            with self.subTest(text=text):
+                self.assertEqual(mask(text % canary, "ko-en"), Masked(text % "⟦0⟧", (canary,)))
+        quoted = '"버튼 %s 이름"' % canary
+        self.assertEqual(mask(quoted, "ko-en").spans, (quoted,))
+        self.assertEqual(hangul_share("안녕 " + canary), (1.0, 2))
+
     def test_line_start_slash_command(self) -> None:
         text = "/llmm-spec 새 기능 설계해 줘"
         masked = self._assert_roundtrip(text)

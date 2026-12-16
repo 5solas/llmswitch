@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from llmswitch import thinking
 from llmswitch.config import ModelSpec
 from llmswitch.translate.common import SseEvent, sse_event
+from llmswitch.translate.messages import inject_instruction, is_structured_request
 
 _OUTPUT_FIELDS = ("content", "reasoning", "reasoning_content", "tool_calls", "function_call", "refusal")
 _COMPLETION_TOKENS_RE = re.compile(rb'"completion_tokens"\s*:\s*(\d+)')
@@ -26,6 +27,22 @@ class UpstreamRequest:
 
 
 class Dialect(Protocol):
+    def to_view(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The request as the translation functions know it: OpenAI messages, at the same places as in ``body``."""
+        ...
+
+    def apply_view(self, body: dict[str, Any], view: dict[str, Any]) -> dict[str, Any]:
+        """``body`` with the user texts of ``view``."""
+        ...
+
+    def inject_system(self, body: dict[str, Any], text: str) -> dict[str, Any]:
+        """``body`` with ``text`` at the end of its instructions."""
+        ...
+
+    def answer_can_be_checked(self, body: dict[str, Any]) -> bool:
+        """Whether the answer is one text in the OpenAI format, and not data for a program."""
+        ...
+
     def request(self, body: dict[str, Any], spec: ModelSpec, key: str) -> UpstreamRequest:
         """What to send for one candidate. ``body`` is the tool's own and must not be changed."""
         ...
@@ -65,6 +82,18 @@ class Dialect(Protocol):
 
 class OpenAIDialect:
     """/chat/completions"""
+
+    def to_view(self, body: dict[str, Any]) -> dict[str, Any]:
+        return body
+
+    def apply_view(self, body: dict[str, Any], view: dict[str, Any]) -> dict[str, Any]:
+        return view
+
+    def inject_system(self, body: dict[str, Any], text: str) -> dict[str, Any]:
+        return inject_instruction(body, text)
+
+    def answer_can_be_checked(self, body: dict[str, Any]) -> bool:
+        return body.get("n") in (None, 1) and not is_structured_request(body)
 
     def request(self, body: dict[str, Any], spec: ModelSpec, key: str) -> UpstreamRequest:
         out = thinking.apply_openai({**spec.sampling, **body}, spec)
