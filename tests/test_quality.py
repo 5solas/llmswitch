@@ -308,9 +308,10 @@ class TestQuality(unittest.TestCase):
                 self.assertIn("llm translation nemotron off", finding.fix)
 
     def test_each_word_has_to_belong_to_its_object(self) -> None:
-        """The rules alone: the general check for a lost "not" is off."""
+        """The rules alone: the general checks for a lost "not" and for lost numbers and names are off."""
         self.assertEqual(list(WRONG), list(ANSWERS))
-        unchecked = {**DEFAULT_TRANSLATION, "input": {**DEFAULT_TRANSLATION["input"], "polarity_check": False}}
+        off = {"polarity_check": False, "facts_check": False}
+        unchecked = {**DEFAULT_TRANSLATION, "input": {**DEFAULT_TRANSLATION["input"], **off}}
         for turn in range(max(map(len, WRONG.values()))):
             self.answers = {source: wrong[turn % len(wrong)] for source, wrong in WRONG.items()}
             with patch.object(quality, "DEFAULT_TRANSLATION", unchecked):

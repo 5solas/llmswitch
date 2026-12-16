@@ -64,6 +64,12 @@ plus `strip_thinking(body)`, `error_to_anthropic(status, text)` and `error_statu
 - `count.py` serves /messages/count_tokens: the server's count, else an estimate (UTF-8 bytes / 3). It is not recorded.
 - `Record.requested` is the name as Claude Code sent it; a suffix such as `[1m]` is ignored when the model is chosen.
 
+## Checks of a translation
+- `translate/facts.py`: `missing(source, english) -> list[str]` gives the numbers, code names and operators of the masked
+  question that the masked translation lost. The translator asks once more and names them, then fails with `facts`,
+  which is `Record.input == "failed"` like every other refused translation.
+- Raise `translate.common.PROMPT_VERSION` when a prompt or a check changes: kept translations were not checked by it.
+
 ## Control API (Task 7)
 `control.routes(relay) -> list[BaseRoute]` is mounted by `create_app`; `cli.main(argv=None) -> int`. The CLI talks to a
 running relay through this API and edits `state.json` directly (through `State`) only when the relay is not running.

@@ -29,6 +29,7 @@ _REASONS = {
     "placeholder": "코드나 경로를 대신하는 표시가 번역에서 사라졌습니다",
     "language": "번역 결과가 요청한 언어가 아닙니다",
     "length": "번역 결과가 원문보다 지나치게 짧습니다",
+    "facts": "숫자나 코드에 쓰는 이름이 번역에서 빠졌습니다",
     "polarity": '"하지 마세요"나 "만" 같은 부정·범위 표현이 번역에서 빠졌습니다',
 }
 _UNREACHABLE = ("timeout", "connect", "circuit-open")

@@ -408,6 +408,24 @@ class TestTranslatorTrouble(TranslationCase):
         json.dumps(self.relay.pairs.recent(1), ensure_ascii=False).encode("utf-8")
 
 
+class TestLostFacts(TranslationCase):
+    async def test_the_question_stays_korean_when_numbers_or_names_are_lost(self):
+        source = "타임아웃을 30초에서 45초로 바꾸고 retry_count는 건드리지 마."
+
+        async def translate(call: Call) -> None:
+            text = "Modify only this file and do not touch the other files."
+            await call.reply(200, completion(text))
+
+        self.translate = translate
+        await self.start_relay()
+        with self.assertLogs("llmswitch", "WARNING"):
+            await self.post(chat("lead", source))
+        self.assertEqual(users(self.asked[0]), [source])
+        record = await self.record()
+        self.assertEqual((record["input"], record["hangul_left"]), ("failed", True))
+        self.assertEqual(len(self.sources), 2)
+
+
 class TestTimeAndSlots(TranslationCase):
     def translate_after(self, seconds: float) -> None:
         async def translate(call: Call) -> None:

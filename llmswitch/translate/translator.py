@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -27,6 +27,7 @@ from llmswitch.translate.common import (
     build_request_body,
     strip_thought,
 )
+from llmswitch.translate.facts import missing
 from llmswitch.translate.hangul import hangul_share
 from llmswitch.translate.mask import Masked, mask, split_chunks, unmask
 
@@ -175,8 +176,8 @@ class Translator:
         if first_failure:
             self._notify_failure(first_failure)
 
-    def _build_request_body(self, chunk: str, direction: Direction) -> dict[str, Any]:
-        return build_request_body(self._spec, self._input_config, chunk, direction)
+    def _build_request_body(self, chunk: str, direction: Direction, lost: Sequence[str]) -> dict[str, Any]:
+        return build_request_body(self._spec, self._input_config, chunk, direction, lost)
 
     def _build_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {
@@ -188,7 +189,10 @@ class Translator:
         return headers
 
     async def _run_chunk(self, chunk: str, direction: Direction, deadline: float) -> tuple[str | None, str]:
-        """Wait for a slot until ``deadline``, then call the translator with a time limit of its own."""
+        """Wait for a slot until ``deadline``, then call the translator with a time limit of its own.
+
+        A translation without some number or name of ``chunk`` gets one more try, which is told what was lost.
+        """
         queued = self._slots.locked()
         try:
             async with asyncio.timeout(deadline - _now()):
@@ -204,14 +208,23 @@ class Translator:
             translated, reason = await self._call_chunk(chunk, direction, min(limit, deadline - now))
             if reason == "timeout" and queued and deadline - now < limit:
                 reason = "busy"
-            return (translated, reason)
+            if translated is None or direction != "ko-en" or not self._input_config.get("facts_check", True):
+                return (translated, reason)
+            lost = missing(chunk, translated)
+            if lost:
+                translated, _ = await self._call_chunk(chunk, direction, min(limit, deadline - _now()), lost)
+                if translated is None or missing(chunk, translated):
+                    return (None, "facts")
+            return (translated, "")
         finally:
             self._slots.release()
 
-    async def _call_chunk(self, chunk: str, direction: Direction, seconds: float) -> tuple[str | None, str]:
+    async def _call_chunk(
+        self, chunk: str, direction: Direction, seconds: float, lost: Sequence[str] = ()
+    ) -> tuple[str | None, str]:
         try:
             # Escaped to ASCII, because the text may hold half of a surrogate pair, which UTF-8 cannot.
-            content = json.dumps(self._build_request_body(chunk, direction)).encode("ascii")
+            content = json.dumps(self._build_request_body(chunk, direction, lost)).encode("ascii")
             request = self._client.build_request(
                 "POST", self._endpoint, content=content, headers=self._build_headers(), timeout=seconds
             )

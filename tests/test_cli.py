@@ -8,6 +8,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -322,7 +323,8 @@ class TestTranslate(CliCase):
     def serve(self, **fields: Any) -> FakeProvider:
         def translate(text: str, direction: str) -> str:
             path = text.split("⟦")[1].split("⟧")[0] if "⟦" in text else "0"
-            return "Fix only ⟦%s⟧." % path if direction == "ko-en" else "⟦%s⟧만 고치세요." % path
+            options = " ".join(re.findall(r"(?<!\S)--?[a-z]+", text))  # the translator must not lose them
+            return "Fix only ⟦%s⟧. %s" % (path, options) if direction == "ko-en" else "⟦%s⟧만 고치세요." % path
 
         models = {"org/gemma": FakeModel(), "org/nemotron": FakeModel()}
         provider = self.enterContext(FakeProvider(models, translate=translate, key=KEY, **fields))

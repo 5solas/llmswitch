@@ -17,6 +17,7 @@ DEFAULT_TRANSLATION: dict[str, Any] = {
         "chunk_chars": 4000,
         "parallel": 4,
         "polarity_check": True,
+        "facts_check": True,
         "breaker_failures": 3,
         "breaker_s": 60,
     },

@@ -107,7 +107,7 @@ class FakeProvider:
         """The assistant message and its finish reason."""
         system = body["messages"][0]["content"] if body["messages"][0]["role"] == "system" else ""
         for direction, prompt in SYSTEM_PROMPTS.items():
-            if system == prompt and self.translate is not None:
+            if str(system).startswith(prompt) and self.translate is not None:
                 return {
                     "role": "assistant",
                     "content": self.translate(body["messages"][-1]["content"], direction),
