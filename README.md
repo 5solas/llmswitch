@@ -1,0 +1,113 @@
+# llmswitch
+
+여러 AI 도구가 쓰는 모델을 한 곳에서 바꿔 주는 작은 프로그램입니다. 회사 PC에 설치하는 방법은 [docs/company-setup.md](docs/company-setup.md)에 있습니다.
+
+## 무엇을 하나요
+
+AI 도구(Hermes, omo, opencode2, omp, Claude Code)는 글을 쓰고 코드를 고칠 때 서버에 있는 AI 모델에게 일을 시킵니다. llmswitch는 이 PC 안에서 도구와 서버 사이에 서서 요청을 전달하는 "중계기"입니다. 도구는 늘 `lead`, `build` 같은 고정된 이름만 부르고, 그 이름이 실제로 어느 모델인지는 중계기가 정합니다. 그래서 모델이 느리거나 바뀌어도 도구 설정을 고치지 않고 명령 하나로, 일하는 도중에도 바꿀 수 있습니다. 영어를 더 잘 알아듣는 모델에는 한국어 질문을 영어로 바꿔서 보내기도 합니다.
+
+```
+Hermes, omo, opencode2, omp, Claude Code
+        |   "lead에게 물어봐 줘"
+        v
+중계기 llmswitch  (이 PC 안, http://127.0.0.1:8791/)
+        |   "지금 lead는 nemotron"
+        v
+모델 서버  (집: DeepInfra, 회사: 회사 서버)
+```
+
+## 매일 쓰는 명령
+
+중계기가 켜져 있어야 도구가 동작합니다. 명령 목록은 `llm`만 입력하면 나옵니다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `llm start` | 중계기를 켭니다. 명령 창을 닫아도 계속 켜져 있습니다 |
+| `llm status` | 역할마다 쓰는 모델, 속도, 확인할 문제를 보여줍니다 |
+| `llm open` | 같은 내용을 보고 바꾸는 화면을 브라우저에서 엽니다 |
+| `llm use inkling` | 네 역할의 모델을 정해 둔 조합(프리셋)으로 한 번에 바꿉니다 |
+| `llm set lead inkling` | 한 역할의 모델만 바꿉니다 |
+| `llm stop` | 중계기를 끕니다 |
+
+문제가 있으면 `llm check`를 먼저 실행하세요. 무엇이 잘못됐는지와 고치는 법이 나옵니다. 컴퓨터를 켤 때 중계기도 켜지게 하려면 `llm autostart on`을 실행합니다. Claude Code는 `claude-local` 명령으로 실행합니다. 평소의 `claude`는 건드리지 않으며 중계기를 거치지 않습니다.
+
+## 역할과 프리셋
+
+**역할**은 일의 종류입니다. 도구는 일의 종류에 맞는 역할을 부릅니다.
+
+| 역할 | 맡는 일 | 예 |
+|---|---|---|
+| `lead` (주력) | 계획을 세우고 어려운 판단을 합니다 | Hermes와의 대화, Claude Code의 opus |
+| `build` (작업) | 코드를 쓰고 고칩니다 | Hermes가 일을 맡기는 작업자, opencode의 build |
+| `quick` (빠른 일) | 요약, 검색, 제목 짓기처럼 가벼운 일을 합니다 | 대화 제목, Claude Code의 haiku |
+| `review` (검토) | 만든 결과에서 잘못된 곳을 찾습니다 | opencode의 reviewer |
+
+역할에 정해 둔 모델이 답하지 않으면 중계기가 다른 모델에게 대신 물어봅니다. 순서는 `config.toml`의 `fallback` 줄에 있습니다. 도구에서 `nemotron`처럼 모델 이름을 직접 고르면 그 모델에만 물어보고, 안 되면 오류를 보여줍니다.
+
+**프리셋**은 네 역할의 모델을 미리 정해 둔 조합입니다.
+
+| 프리셋 | lead | build | quick | review | 언제 |
+|---|---|---|---|---|---|
+| `nemotron` | nemotron | nemotron | gemma | inkling | 평소 (기본값) |
+| `inkling` | inkling | nemotron | gemma | inkling | Inkling이 빠른 날 |
+| `no-inkling` | nemotron | nemotron | gemma | nemotron | Inkling을 전혀 못 쓰는 날 |
+
+`llm use`와 `llm set`으로 바꾼 것은 다음 요청부터 적용되고, 중계기를 껐다 켜도 남습니다. 조합 자체를 고치려면 `config.toml`의 `[presets.이름]` 묶음을 고칩니다.
+
+## 영어로 바꿔 보내는 모델
+
+처음에는 **Nemotron만** 질문을 영어로 받습니다. 번역은 Gemma가 하고, 코드와 파일 경로는 바꾸지 않습니다. Gemma와 Inkling은 한국어 원문을 그대로 받습니다. 번역에 실패하면 한국어 원문을 보냅니다.
+
+| 하고 싶은 일 | 방법 |
+|---|---|
+| 바로 끄거나 켜기 | `llm translation nemotron off` 또는 `llm translation nemotron on` |
+| 처음 값을 바꾸기 | `config.toml`의 모델 묶음에서 `translate = true` 줄을 넣거나 지웁니다 |
+| 번역하는 모델 바꾸기 | `config.toml`의 `[translation]` 묶음에서 `translator` 줄을 고칩니다. 이 모델에는 `translate = true`를 쓸 수 없습니다 |
+| 이번 질문만 영어로 답 받기 | 질문 맨 앞에 `!en `(뒤에 빈칸 하나)을 씁니다. `!`로 시작하는 글을 자기 명령으로 여기는 도구에서는 통하지 않을 수 있습니다 |
+
+## 제대로 되고 있는지 보기
+
+| 궁금한 것 | 보는 법 |
+|---|---|
+| 요청이 어느 모델로 갔나 | `llm open` → "현황" 탭 → "최근 요청". 도구, 역할, 실제 모델, 다른 모델이 대신 답했는지가 나옵니다 |
+| 질문이 영어로 잘 바뀌었나 | `llm open` → "변환" 탭. 최근 50건의 원문과 영어를 나란히 보여줍니다 |
+| 이 문장은 어떻게 바뀌나 | `llm translate 이 파일만 고쳐 줘` |
+| 번역 품질은 괜찮나 | `llm translate --check`가 정해 둔 문장 20개를 번역해 빠진 뜻이 있는지 검사합니다. 뜻이 맞는지는 직접 읽어 보세요 |
+| 중계기를 거치지 않는 도구가 있나 | `llm check`의 14번(중계기 우회)이 설정을 검사합니다. `llm test`는 도구마다 실제로 질문을 보내 보고, 중계기에 기록이 없으면 "중계기 우회"라고 알려줍니다 |
+| 여러 요청을 한꺼번에 보내도 되나 | `llm test --parallel 24` |
+
+`llm test`, `llm check`, `llm translate`는 실제 모델을 부르므로 사용료를 내는 서버에서는 요금이 조금 듭니다.
+
+## 원래 설정으로 되돌리기
+
+아래 명령을 차례로 실행합니다. `restore`는 도구 설정을 `llm install`을 처음 실행하기 전으로 되돌립니다. `llm` 명령도 함께 지워지므로 마지막에 실행합니다.
+
+```
+llm autostart off
+llm stop
+llm restore
+```
+
+설치한 뒤에 직접 고친 내용이 있으면 따로 보관하고 그 폴더를 알려줍니다. 끝나면 도구를 닫았다가 여세요. 다시 쓰려면 `llmswitch` 폴더에서 `uv run llm install`과 `uv run llm start`를 실행합니다.
+
+## 파일이 있는 곳
+
+| 위치 | 내용 |
+|---|---|
+| `llmswitch` 폴더의 `config.toml` | 직접 고치는 유일한 설정 파일. 저장하면 다음 요청부터 적용됩니다. `context`나 모델 목록을 바꿨으면 `llm install`도 다시 실행합니다 |
+| `%USERPROFILE%\.llmswitch\state.json` | `llm use`, `llm set` 등으로 바꾼 값. `config.toml`보다 우선합니다 |
+| `%USERPROFILE%\.llmswitch\logs` | 요청 기록 30일치와 중계기 기록. 질문과 답변 내용은 남기지 않습니다 |
+| `%USERPROFILE%\.llmswitch\cache.sqlite3` | 번역한 문장과 그 원문. `llm cache clear`로 지웁니다 |
+| `%USERPROFILE%\.llmswitch\backups` | 도구들의 원래 설정. `llm restore`가 쓰므로 지우지 마세요 |
+| `%USERPROFILE%\.local\bin` | `llm`과 `claude-local` 명령 |
+
+키는 어느 파일에도 적지 않습니다. 환경 변수에만 둡니다(집은 `DEEPINFRA_API_KEY`, 회사는 `LLMSWITCH_COMPANY_KEY`). 도구마다 바뀌는 설정 파일은 `llm install --dry-run`이 모두 보여줍니다.
+
+## 알아 둘 한계
+
+- **작업자 도구는 묻지 않고 일합니다.** Hermes가 부르는 omo, opencode, omp는 파일을 고치고 명령을 실행할 때 허락을 구하지 않습니다. 중요한 파일은 먼저 git에 커밋해 두세요.
+- **`claude-local`도 파일을 지울 수 있습니다.** `acceptEdits` 방식으로 실행하면 작업 폴더 안의 파일은 묻지 않고 고치고 지웁니다.
+- **opencode의 금지 명령은 완전하지 않습니다.** `git push` 같은 명령을 막아 두었지만 `git -C . push`처럼 다르게 쓰면 통과합니다. 실수를 줄여 줄 뿐입니다.
+- **중계기의 속도에는 끝이 있습니다.** Python 프로그램이라 모든 요청을 합쳐 1초에 약 19,000토큰(글자 조각)까지 전달합니다.
+- **중계기를 껐다 켜면 진행 중인 요청이 끊깁니다.** 모델만 바꿀 때는 끄지 말고 `llm use`나 `llm set`을 쓰세요.
+- **`llm install` 전에 열어 둔 도구는 예전 설정을 계속 씁니다.** 닫았다가 다시 여세요. Hermes는 새 대화를 시작해야 합니다.
