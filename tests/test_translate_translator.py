@@ -675,6 +675,31 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(reasons), {""})
         self.assertEqual(translator._consecutive_failures, 0)
 
+    async def test_time_in_the_queue_is_counted_once_and_without_the_own_work(self) -> None:
+        def slow(body: dict[str, Any]) -> dict[str, Any]:
+            time.sleep(0.3)
+            return _completion("Fix the bug.")
+
+        with FakeOpenAIServer(responder=slow) as server:
+            async with httpx.AsyncClient(trust_env=False) as client:
+                translation = _make_translation(input={"parallel": 1})
+                translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
+                deadline = time.monotonic() + 10.0
+                # The second piece waits for the first one of the same question, which is work and no queue.
+                both = await translator.translate_many(["버그를 고쳐", "오류를 고쳐"], "ko-en", deadline)
+                self.assertTrue(all(result.queued_ms < 100 for result in both.values()), both)
+
+                first = asyncio.create_task(translator.translate("가게", "ko-en", deadline))
+                await asyncio.sleep(0.05)
+                second = asyncio.create_task(translator.translate_many(["나무", "다리"], "ko-en", deadline))
+                late = await translator.translate("라면", "ko-en", time.monotonic() + 0.1)
+                queued = [result.queued_ms for result in (await second).values()]
+                await first
+        self.assertEqual(late.reason, "busy")
+        self.assertGreaterEqual(late.queued_ms, 90)
+        self.assertEqual(len(set(queued)), 1)
+        self.assertTrue(100 <= queued[0] < 290, queued)
+
     async def test_waiting_is_not_a_failure_of_the_translator(self) -> None:
         translator, reasons = await self._burst(0.3, 12, 0.8, timeout_s=5)
         self.assertEqual(set(reasons), {"", "busy"})

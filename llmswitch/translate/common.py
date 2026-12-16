@@ -104,6 +104,7 @@ class TranslateResult:
     text: str  # the translation on success, the original on failure
     reason: str = ""  # "timeout" | "http-<code>" | "connect" | "empty" | "placeholder" | "language" | ...
     ms: int = 0
+    queued_ms: int = 0  # how long the whole call waited for a slot while nothing of it was being translated
 
 
 @dataclass

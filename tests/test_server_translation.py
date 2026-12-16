@@ -450,6 +450,30 @@ class TestTimeAndSlots(TranslationCase):
         self.assertGreaterEqual(record["first_ms"], 590)
         self.assertLess(record["wait_ms"], 300)
 
+    async def test_waiting_for_the_translator_is_shown_and_recorded(self):
+        release = asyncio.Event()
+
+        async def translate(call: Call) -> None:
+            await release.wait()
+            await self.translate_well(call)
+
+        self.translate = translate
+        await self.start_relay()
+        asking = [asyncio.create_task(self.post(chat("build", "%d번 질문입니다." % n))) for n in range(6)]
+        await wait_until(lambda: len(self.sources) == 4)
+        await asyncio.sleep(0.3)
+        status = (await self.client.get("/api/status")).json()
+        waiting = {model["name"]: model["waiting"] for model in status["models"]}
+        self.assertEqual(waiting, {"nemotron": 0, "gemma": 2, "inkling": 0})
+        release.set()
+        await asyncio.gather(*asking)
+        await self.record()
+        waits = sorted(record["wait_ms"] for record in self.relay.records.recent(6))
+        self.assertLess(waits[3], 100)
+        self.assertGreaterEqual(waits[4], 250)
+        status = (await self.client.get("/api/status")).json()
+        self.assertEqual({model["waiting"] for model in status["models"]}, {0})
+
     async def test_translating_counts_toward_the_total_wait(self):
         self.translate = self.translate_never
         await self.start_relay(total_wait_s=0.5)

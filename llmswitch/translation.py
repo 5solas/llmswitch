@@ -6,7 +6,6 @@ could not be translated is sent as the user wrote it, and the record says so. Te
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import sqlite3
@@ -30,7 +29,7 @@ from llmswitch.translate.messages import (
     plan_segments,
     strip_opt_out,
 )
-from llmswitch.translate.translator import Translator
+from llmswitch.translate.translator import Slots, Translator
 
 if TYPE_CHECKING:
     from llmswitch.dialect import Dialect
@@ -49,10 +48,15 @@ class Translation:
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
-        self._slots = asyncio.Semaphore(_INPUT["parallel"])
+        self._slots = Slots(_INPUT["parallel"])
         self._cache: TranslationCache | None = None
         self._in_use: tuple[ModelSpec, str, Translator] | None = None
         self._problem = ""  # the last one that was logged
+
+    @property
+    def waiting(self) -> int:
+        """How many requests to the translator wait for one to end."""
+        return self._slots.waiting
 
     async def known(self, cfg: Config, texts: list[str]) -> dict[str, str]:
         """The translations there are already."""
@@ -64,17 +68,19 @@ class Translation:
             return {}
         return {keys[key]: english for key, english in found.items()}
 
-    async def to_english(self, cfg: Config, texts: list[str], until: float) -> dict[str, str]:
-        """Translations of ``texts``, without those that failed. The same texts at the same time are asked for once.
+    async def to_english(self, cfg: Config, texts: list[str], until: float) -> tuple[dict[str, str], int]:
+        """Translations of ``texts``, without those that failed, and the milliseconds spent in the translator's queue.
+
+        The same texts at the same time are asked for once.
 
         All are kept, because the next steps of a tool loop must send the same bytes as this one. Only one with Korean
         left in it makes way for another, and only for one without.
         """
 
-        async def make() -> dict[str, str]:
+        async def make() -> tuple[dict[str, str], int]:
             translator = self._translator(cfg)
             if translator is None:
-                return {}
+                return {}, 0
             results = await translator.translate_many(texts, "ko-en", until)
             done = {text: result.text for text, result in results.items() if result.ok}
             if len(done) == len(texts):
@@ -85,7 +91,7 @@ class Translation:
                     done[text] = kept[text]
                 else:
                     await self._keep(self._key(cfg, text), text, english)
-            return done
+            return done, max((result.queued_ms for result in results.values()), default=0)
 
         return await self._store().once("\0".join(self._key(cfg, text) for text in texts), make)
 
@@ -152,6 +158,7 @@ class _English:
     result: str  # for Record.input
     uncached: int  # for Record.history_uncached
     found: dict[str, str]
+    queued_ms: int  # for Record.wait_ms
 
 
 class Question:
@@ -186,6 +193,7 @@ class Question:
             until = min(deadline, now + max(_INPUT["timeout_s"], (deadline - now) / 2))
             self._english = await self._translate(cfg, until)
             self._remember(rec, self._english)
+            rec.wait_ms += self._english.queued_ms
         english = self._english
         rec.input = english.result
         rec.skipped = english.plan.korean_kept
@@ -223,13 +231,15 @@ class Question:
     async def _translate(self, cfg: Config, until: float) -> _English:
         plan = plan_segments(self._view, _MIN_SHARE)
         found: dict[str, str] = {}
+        queued_ms = 0
         if plan.segments:
             found = await self._translation.known(cfg, list(dict.fromkeys(s.text for s in plan.segments)))
         # Only a new question is worth a wait. In a tool loop the question has been sent, so its bytes must stay.
         latest = dict.fromkeys(s.text for s in plan.segments if s.latest)
         new = [text for text in latest if text not in found or _korean_left(text, found[text])]
         if new:
-            found |= await self._translation.to_english(cfg, new, until)
+            translated, queued_ms = await self._translation.to_english(cfg, new, until)
+            found |= translated
         past = {s.msg_index for s in plan.segments if not s.latest and s.text not in found}
         return _English(
             view=apply_translations(self._view, plan, found),
@@ -237,6 +247,7 @@ class Question:
             result=self._result(plan, found, bool(new)),
             uncached=len(past),
             found=found,
+            queued_ms=queued_ms,
         )
 
     def _result(self, plan: SegmentPlan, found: dict[str, str], asked_now: bool) -> str:

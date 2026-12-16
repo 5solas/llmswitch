@@ -13,7 +13,7 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -101,6 +101,41 @@ def polarity_ok(source: str, result: str) -> bool:
     return _ENGLISH_POLARITY_RE.search(masked_result) is not None
 
 
+class Slots(asyncio.Semaphore):
+    """Counts who waits."""
+
+    waiting = 0
+
+    async def acquire(self) -> Literal[True]:
+        self.waiting += 1
+        try:
+            return await super().acquire()
+        finally:
+            self.waiting -= 1
+
+
+class _Queue:
+    """Measures how long one call of the translator waits for slots while it holds none itself."""
+
+    def __init__(self) -> None:
+        self.waited_s = 0.0
+        self._held = 0
+        self._since = _now()  # when it last had no slot
+
+    def got_slot(self) -> None:
+        self.gave_up()
+        self._held += 1
+
+    def freed_slot(self) -> None:
+        self._held -= 1
+        self._since = _now()
+
+    def gave_up(self) -> None:
+        """Waiting is over, with or without a slot."""
+        if not self._held:
+            self.waited_s, self._since = self.waited_s + _now() - self._since, _now()
+
+
 class Translator:
     """Calls an OpenAI-compatible translator model with masking, chunking, validation and circuit breaker.
 
@@ -126,7 +161,7 @@ class Translator:
         self._client = client
         self._api_key = api_key or ""
         self._endpoint = spec.base_url.rstrip("/") + "/chat/completions"
-        self._slots = slots or asyncio.Semaphore(max(1, int(self._input_config.get("parallel", 4))))
+        self._slots = slots or Slots(max(1, int(self._input_config.get("parallel", 4))))
         self._consecutive_failures = 0
         self._open_until: float | None = None
         self._trial_in_flight = False
@@ -186,7 +221,9 @@ class Translator:
             headers["Authorization"] = "Bearer %s" % self._api_key
         return headers
 
-    async def _run_chunk(self, chunk: str, direction: Direction, deadline: float) -> tuple[str | None, str]:
+    async def _run_chunk(
+        self, chunk: str, direction: Direction, deadline: float, queue: _Queue
+    ) -> tuple[str | None, str]:
         """Wait for a slot until ``deadline``, then call the translator with a time limit of its own.
 
         A translation without some number or name of ``chunk`` gets one more try, which is told what was lost.
@@ -196,7 +233,9 @@ class Translator:
             async with asyncio.timeout(deadline - _now()):
                 await self._slots.acquire()
         except TimeoutError:
+            queue.gave_up()
             return (None, "busy")
+        queue.got_slot()
         try:
             now = _now()
             if self._open_until is not None and now < self._open_until:  # it failed for others in the meantime
@@ -216,6 +255,7 @@ class Translator:
             return (translated, "")
         finally:
             self._slots.release()
+            queue.freed_slot()
 
     async def _call_chunk(
         self, chunk: str, direction: Direction, seconds: float, lost: Sequence[str] = ()
@@ -283,9 +323,10 @@ class Translator:
         chunks: list[str],
         direction: Direction,
         deadline: float,
+        queue: _Queue,
     ) -> tuple[list[str] | None, str]:
         async def run_chunk(index: int, chunk: str) -> tuple[int, str | None, str]:
-            translated, reason = await self._run_chunk(chunk, direction, deadline)
+            translated, reason = await self._run_chunk(chunk, direction, deadline, queue)
             return (index, translated, reason)
 
         results: list[str] = [""] * len(chunks)
@@ -362,6 +403,7 @@ class Translator:
         masked: Masked,
         direction: Direction,
         deadline: float,
+        queue: _Queue,
     ) -> TranslateResult:
         started = _now()
 
@@ -376,7 +418,7 @@ class Translator:
         chunk_chars = max(1, int(self._input_config.get("chunk_chars", 4000)))
         chunks = split_chunks(masked.text, chunk_chars)
 
-        translated_chunks, chunk_error = await self._translate_chunks(chunks, direction, deadline)
+        translated_chunks, chunk_error = await self._translate_chunks(chunks, direction, deadline, queue)
         if chunk_error or translated_chunks is None:
             return fail(chunk_error or "empty")
 
@@ -424,8 +466,10 @@ class Translator:
                 results[item] = TranslateResult(ok=False, text=item, reason="circuit-open", ms=0)
             return results
 
+        queue = _Queue()
         tasks = [
-            asyncio.create_task(self._translate_one(item, masked, direction, deadline)) for item, masked in to_translate
+            asyncio.create_task(self._translate_one(item, masked, direction, deadline, queue))
+            for item, masked in to_translate
         ]
         try:
             batch_results = await asyncio.gather(*tasks)
@@ -446,7 +490,7 @@ class Translator:
         first_failure = ""
         any_ok = False
         for (item, _), result in zip(to_translate, batch_results, strict=True):
-            results[item] = result
+            results[item] = replace(result, queued_ms=int(queue.waited_s * 1000))
             if result.ok:
                 any_ok = True
             else:

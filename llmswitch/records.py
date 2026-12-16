@@ -40,7 +40,7 @@ class Record:
     fallback_from: str | None = None  # the assigned model, when another one was asked instead
     status: int = 0
     error: str = ""  # plain Korean, without secrets or message text
-    wait_ms: int = 0  # spent waiting for free slots
+    wait_ms: int = 0  # spent waiting for free slots, of the model and of the translator
     first_ms: int = 0  # arrival until the first output
     total_ms: int = 0
     out_tokens: int = 0

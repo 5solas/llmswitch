@@ -108,7 +108,8 @@ class _Control:
                     "can_translate": name != cfg.translation.translator,
                     "parallel": state.parallel[name],
                     "running": running[name]["running"],
-                    "waiting": running[name]["waiting"],
+                    "waiting": running[name]["waiting"]
+                    + (relay.translation.waiting if name == cfg.translation.translator else 0),
                     "cooling": relay.health.cooling(name, now),
                     "median_first_ms": first_ms,
                     "slow": first_ms is not None and first_ms > SLOW_MS,
