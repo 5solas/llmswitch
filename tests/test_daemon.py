@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -304,6 +305,39 @@ class StopAndStatusTest(DaemonCase):
             other = daemon.status(port=port)
         self.assertFalse(other.running)
         self.assertIn("다른 프로그램", other.message)
+
+    def test_port_advice_gives_the_recorded_relay_number(self) -> None:
+        # A hung relay and another program look the same from outside; only this number tells them apart.
+        with answering(b"{}") as port:
+            self.assertNotIn("llm start로 켠 중계기", daemon.status(port=port).message)
+            self.pid_file().parent.mkdir(parents=True)
+            self.pid_file().write_text("54321", encoding="utf-8")
+            messages = [daemon.status(port=port).message]
+            for action in (lambda: daemon.start(self.config, port=port), lambda: daemon.stop(port=port)):
+                with self.assertRaises(LlmSwitchError) as caught:
+                    action()
+                messages.append(str(caught.exception))
+        for message in messages:
+            self.assertIn("llm start로 켠 중계기의 번호는 54321", message)
+
+    @unittest.skipUnless(os.name == "nt", "the advice names Windows commands")
+    def test_port_advice_lists_only_the_program_that_holds_the_port(self) -> None:
+        code = "import socket, sys; s = socket.create_connection(('127.0.0.1', int(sys.argv[1]))); sys.stdin.read()"
+        with answering(b"{}") as port:
+            client = subprocess.Popen([sys.executable, "-c", code, str(port)], stdin=subprocess.PIPE)
+            self.addCleanup(client.communicate)
+            all_lines = "netstat -ano | findstr :%d" % port
+            self.assertTrue(wait_for(lambda: "ESTABLISHED" in self.shell(all_lines)))
+            advice = re.search(r"netstat -ano( \| findstr \S+)+", daemon.status(port=port).message)
+            assert advice is not None
+            # A test port such as 7402 is also the start of 74021; 8791 is not the start of any port.
+            lines = [line for line in self.shell(advice[0]).splitlines() if ":%d " % port in line]
+        self.assertEqual([line.split()[-1] for line in lines], [str(os.getpid())])
+
+    def shell(self, command: str) -> str:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        result = subprocess.run(command, shell=True, capture_output=True, timeout=30, creationflags=flags)
+        return result.stdout.decode("ascii", "replace")
 
 
 @unittest.skipUnless(os.name == "nt", "the Startup folder exists only on Windows")

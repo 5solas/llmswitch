@@ -278,6 +278,7 @@ summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 "use strict";
 
 const POLL_MS = 2000;
+const LIST_OPEN = CSS.supports("selector(:open)") ? ":open" : ":not(*)";  // older browsers: never counts as open
 const RECENT_SHORT = 12;
 const LIMIT_MIN = 1, LIMIT_MAX = 512;
 const ROLES = {
@@ -503,7 +504,8 @@ function roleCard(role) {
   const select = h("select", { id: `role-${role}`, "aria-describedby": `what-${role}` });
   const foot = h("div", { class: "foot hint num" });
   const sync = () => {
-    if (select.pending) return;
+    // Not the focus, which stays after a choice. Keys pressed in an open list never reach the page in Edge and Chrome.
+    if (select.pending || select.matches(LIST_OPEN)) return;
     const names = latest.models.map((model) => model.name), current = latest.roles[role];
     if (!names.includes(current)) names.push(current);
     const shown = [...select.options].map((option) => option.value);
@@ -512,12 +514,11 @@ function roleCard(role) {
   };
   select.addEventListener("change", () => change(select, sync, "/api/roles", { role, model: select.value },
     `${name}(${role}) 역할을 ${select.value} 모델로 바꿨습니다. 다음 요청부터 적용됩니다.`));
-  select.addEventListener("blur", sync);  // catch up with changes made elsewhere meanwhile
   const el = h("div", { class: "role box" },
     h("h3", null, h("label", { for: select.id }, name, " ", h("code", null, role))),
     select, h("p", { class: "hint", id: `what-${role}` }, what), foot);
   const update = (data) => {
-    if (select !== document.activeElement) sync();  // the list may be open
+    sync();
     const model = data.models.find((m) => m.name === data.roles[role]) || {};
     const count = data.roles_last_hour[role] || 0;
     if (!changed(`role-${role}`, [count, model.slow, model.cooling])) return;

@@ -88,7 +88,7 @@ def stop(*, port: int = PORT, timeout: float = 10) -> RelayStatus:
     try:
         health = read_health(port)
     except _PortTaken:
-        raise LlmSwitchError("%s 그래서 아무것도 멈추지 않았습니다." % _taken_message(port)) from None
+        raise LlmSwitchError("아무것도 멈추지 않았습니다. %s" % _taken_message(port)) from None
     if health is None:
         pid_path().unlink(missing_ok=True)
         return RelayStatus(False, "중계기가 실행 중이 아닙니다.")
@@ -196,10 +196,18 @@ def _recorded_pid() -> int | None:
 
 
 def _taken_message(port: int) -> str:
-    return (
-        "다른 프로그램이 포트 %d번을 쓰고 있거나 중계기가 응답하지 않습니다. "
-        "누가 쓰는지 보려면 netstat -ano | findstr :%d 를 실행하고, 맨 끝 번호를 작업 관리자에서 찾아 종료하세요."
-        % (port, port)
+    # Without LISTENING the list also holds the tools connected to the port, and the user would end one of those.
+    text = (
+        "다른 프로그램이 포트 %d번을 쓰고 있거나 중계기가 응답하지 않습니다. 누가 쓰는지 보려면 다음 명령을 실행하세요.\n"
+        "  netstat -ano | findstr LISTENING | findstr :%d\n"
+        "나온 줄 맨 끝의 번호가 이 포트를 잡고 있는 프로그램의 번호입니다. " % (port, port)
+    )
+    pid = _recorded_pid()
+    if pid is None:
+        return text + "작업 관리자에서 그 번호가 어떤 프로그램인지 확인한 뒤 종료하세요."
+    return text + (
+        "llm start로 켠 중계기의 번호는 %d입니다. 두 번호가 같으면 중계기가 응답하지 않는 것이니 작업 관리자에서 그 번호를 "
+        "종료하고 llm start를 다시 실행하세요. 다르면 다른 프로그램이니 무엇인지 확인한 뒤 종료하세요." % pid
     )
 
 
