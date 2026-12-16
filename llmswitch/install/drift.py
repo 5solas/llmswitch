@@ -13,16 +13,15 @@ from llmswitch import winenv
 from llmswitch.advice import some
 from llmswitch.bypass import installed_routes
 from llmswitch.config import HOST, PORT, TOOLS, Config, home_dir
-from llmswitch.errors import LlmSwitchError
 from llmswitch.install import files
 from llmswitch.install.apply import KIND_FILE, TOOL_TITLES
-from llmswitch.install.originals import INDEX, Originals, originals_dir
+from llmswitch.install.originals import Originals, UnreadableRecord
 
 ADDRESS_VARIABLES = ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL")
 NOT_INSTALLED = "도구들이 아직 중계기를 쓰지 않습니다. 명령 창에서 llm install을 실행하세요."
 NO_RECORD = (
     "설치 기록을 읽지 못해 도구 설정이 지금 config.toml과 같은지 확인할 수 없습니다. 이대로는 llm install과 llm restore도 "
-    "멈춥니다. 기록 파일을 열어 둔 프로그램이 있으면 닫으세요: %s"
+    "멈춥니다. %s"
 )
 
 
@@ -40,14 +39,19 @@ def look(cfg: Config) -> Drift:
     routes = [{"tool": tool, "item": item, "ok": ok} for tool, items in found.items() for item, ok in items]
     direct = {tool: [item for item, ok in items if not ok] for tool, items in found.items()}
     warnings: list[str] = []
-    installed = _installed_tools()
-    if installed is not None and not installed:
+    problem, installed = "", set[str]()
+    try:
+        installed = {entry.tool for entry in Originals.load().entries.values()}
+    except UnreadableRecord as exc:
+        problem = NO_RECORD % exc.step
+    if not installed and not problem:
         warnings.append(NOT_INSTALLED)
     else:
-        text = "%s 설정에 중계기를 거치지 않는 항목이 있습니다: %s. 명령 창에서 llm install을 다시 실행하세요."
+        step = "아래의 설치 기록부터 고치세요." if problem else "명령 창에서 llm install을 다시 실행하세요."
+        text = "%s 설정에 중계기를 거치지 않는 항목이 있습니다: %s. " + step
         warnings += [text % (TOOL_TITLES[tool], some(items, 3)) for tool, items in direct.items() if items]
-    if installed is None:
-        warnings.append(NO_RECORD % (originals_dir() / INDEX))
+    if problem:
+        warnings.append(problem)
     else:
         compared = [tool for tool in TOOLS if tool in installed and not direct[tool]]
         warnings += _comparison_warnings({TOOL_TITLES[tool]: _is_old(cfg, tool) for tool in compared})
@@ -94,14 +98,6 @@ def _routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
         return installed_routes(cfg, tool) or []
     except Exception:  # whatever is wrong with the files of one tool, the others are still shown
         return [("설정 파일 (읽을 수 없음)", False)]
-
-
-def _installed_tools() -> set[str] | None:
-    """The tools `llm install` has set up, or None when its record cannot be read."""
-    try:
-        return {entry.tool for entry in Originals.load().entries.values()}
-    except LlmSwitchError:
-        return None
 
 
 def _is_old(cfg: Config, tool: str) -> bool | None:

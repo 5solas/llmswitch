@@ -34,6 +34,21 @@ class Original:
     edited: list[str] = field(default_factory=list)  # backup folders with versions that were not ours or the original
 
 
+class UnreadableRecord(InstallError):
+    """The index cannot be used. ``step`` tells in Korean what to do, because install and restore stop until then."""
+
+    def __init__(self, index: Path, *, damaged: bool) -> None:
+        self.step = "기록 파일을 열어 둔 프로그램이 있으면 닫고 다시 시도하세요: %s" % index
+        if damaged:
+            self.step = (
+                "기록 파일의 내용이 손상되었습니다: %s\n"
+                "이 파일이 있는 %s 폴더의 이름을 originals-old로 바꾸면 다시 설치할 수 있습니다. 다만 그 뒤의 llm restore는 "
+                "지금 설정까지만 되돌립니다. 첫 설치 전의 설정은 %s 안에서 날짜가 가장 오래된 폴더에 있으니, 필요하면 그 "
+                "폴더를 먼저 다른 곳에 복사해 두세요." % (index, index.parent.name, index.parent.parent)
+            )
+        super().__init__("설치 기록을 읽지 못해 멈췄습니다. 아무것도 바꾸지 않았습니다.\n" + self.step)
+
+
 def backups_dir() -> Path:
     return data_dir() / "backups"
 
@@ -79,9 +94,7 @@ class Originals:
             raw = files.read(index)
             return cls() if raw is None else cls(Original(**entry) for entry in json.loads(raw)["entries"])
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            raise InstallError(
-                "설치 전 원본의 기록을 읽지 못해 멈췄습니다. 아무것도 바꾸지 않았습니다.\n  기록 파일: %s" % index
-            ) from exc
+            raise UnreadableRecord(index, damaged=not isinstance(exc, OSError)) from exc
 
     def remember(self, before: Mapping[Path, bytes | None], tools: Mapping[Path, str]) -> list[Path]:
         """Store the files that have no original yet, and return those. Call it before anything is written."""

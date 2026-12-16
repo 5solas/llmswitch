@@ -104,6 +104,7 @@ class TestDrift(unittest.TestCase):
         bypass, record = found.warnings
         self.assertIn("omo", bypass)
         self.assertIn("중계기를 거치지 않", bypass)
+        self.assertNotIn("llm install", bypass)  # which stops as long as the record is damaged
         self.assertIn(str(originals_dir() / INDEX), record)
         self.assertIn(False, [route["ok"] for route in found.routes])
 
@@ -112,6 +113,29 @@ class TestDrift(unittest.TestCase):
         (originals_dir() / INDEX).write_text("{broken", encoding="utf-8")
         (warning,) = self.look(self.changed()).warnings
         self.assertIn("설치 기록", warning)
+
+    def test_the_step_for_a_damaged_record_works(self) -> None:
+        self.install()
+        (originals_dir() / INDEX).write_text("{broken", encoding="utf-8")
+        (warning,) = self.look().warnings
+        self.assertIn("손상", warning)
+        self.assertNotIn("닫으세요", warning)  # no program holds it open
+        self.assertIn("originals-old", warning)
+        with self.assertRaises(InstallError) as caught:
+            self.install()
+        self.assertIn("originals-old", str(caught.exception))
+        originals_dir().rename(originals_dir().with_name("originals-old"))
+        self.install()
+        self.assertEqual(self.look().warnings, [])
+
+    def test_a_record_that_cannot_be_opened_is_not_called_damaged(self) -> None:
+        self.install()
+        (originals_dir() / INDEX).unlink()
+        (originals_dir() / INDEX).mkdir()
+        (warning,) = self.look().warnings
+        self.assertIn("닫고", warning)
+        self.assertNotIn("손상", warning)
+        self.assertNotIn("originals-old", warning)
 
     def change_omo_address(self) -> None:
         path = self.home / ".omo" / "agent" / "models.json"
