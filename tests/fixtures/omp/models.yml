@@ -1,0 +1,10 @@
+# my providers
+providers:
+  openrouter:
+    baseUrl: https://openrouter.ai/api/v1
+    apiKey: FAKE-KEY-VALUE-4
+    api: openai-completions
+    models:
+      - id: a/b
+        name: "A: B"
+providerIcons: {openrouter: cpu}

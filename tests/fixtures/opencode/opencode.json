@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "deepinfra": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "DeepInfra",
+      "options": { "baseURL": "https://api.deepinfra.com/v1/openai", "apiKey": "FAKE-KEY-VALUE-3" },
+      "models": { "deepseek-ai/DeepSeek-V4.1-Flash": { "name": "DeepSeek V4.1 Flash (DeepInfra)" } }
+    }
+  },
+  "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash",
+  "small_model": "deepinfra/zai-org/GLM-5.3",
+  "agent": { "title": { "model": "deepinfra/zai-org/GLM-5.3", "temperature": 0.1 } },
+  "instructions": ["docs/rules.md"]
+}

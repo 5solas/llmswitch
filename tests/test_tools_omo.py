@@ -1,0 +1,258 @@
+"""Settings written for omo, and the search for settings that go around the relay."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from typing import Any
+
+from llmswitch.install import jsonc
+from llmswitch.tools.omo import build, routes
+from tests.routing_helpers import make_spec, without_inkling
+from tests.tool_settings import SAMPLES, ToolSettingsCase
+
+OMO = ".omo/omo.jsonc"
+MODELS = ".omo/agent/models.json"
+SETTINGS = ".omo/agent/settings.json"
+URL = "http://127.0.0.1:8791/omo/v1"
+
+
+class OmoCase(ToolSettingsCase):
+    def put_user_files(self) -> None:
+        self.put_fixture(OMO, "omo/omo.jsonc")
+        self.put_fixture(MODELS, "omo/models.json")
+        self.put_fixture(SETTINGS, "omo/settings.json")
+
+    def installed(self, name: str) -> dict[str, Any]:
+        return json.loads((self.home / name).read_text("utf-8"))
+
+
+class BuildTests(OmoCase):
+    def test_empty_home_gets_the_verified_sample(self) -> None:
+        self.install(build)
+        sample = jsonc.loads((SAMPLES / "omo.jsonc").read_text("utf-8"))
+        del sample["memory"]  # shown there as an example of a user's own setting
+        self.assertEqual(self.installed(OMO), sample)
+        self.assertEqual(self.installed(SETTINGS), jsonc.loads((SAMPLES / "agent/settings.json").read_text("utf-8")))
+        provider = self.installed(MODELS)["providers"]["llmswitch"]
+        wanted = jsonc.loads((SAMPLES / "agent/models.json").read_text("utf-8"))["providers"]["llmswitch"]
+        models = {model["id"]: model for model in provider.pop("models")}
+        sample_models = wanted.pop("models")
+        self.assertEqual(provider, wanted)
+        for model in sample_models:
+            self.assertEqual(models[model["id"]], {**model, "contextWindow": 233472})
+
+    def test_every_name_of_the_relay_is_offered(self) -> None:
+        self.cfg = replace(self.cfg, models={**self.cfg.models, "small": make_spec("small", output=4096)})
+        self.install(build)
+        models = self.installed(MODELS)["providers"]["llmswitch"]["models"]
+        answer = {model["id"]: model["maxTokens"] for model in models}
+        self.assertEqual(list(answer), ["lead", "build", "quick", "review", "nemotron", "gemma", "inkling", "small"])
+        # A role may be switched to the model with the shortest answers.
+        self.assertEqual((answer["lead"], answer["small"], answer["gemma"]), (4096, 4096, 16384))
+
+    def test_old_models_are_replaced_whole_and_the_rest_is_kept(self) -> None:
+        self.put_user_files()
+        self.install(build)
+        omo = self.installed(OMO)
+        self.assertNotIn("models", omo)
+        self.assertEqual(omo["agents"]["explore"], {"models": ["llmswitch/quick"]})
+        self.assertEqual(omo["categories"]["writing"], {"models": ["llmswitch/quick"]})
+        self.assertEqual(
+            omo["task"],
+            {"default_concurrency": 24, "global_concurrency": 24, "provider_concurrency": {"llmswitch": 24}},
+        )
+        self.assertEqual(
+            omo["[opencode]"],
+            {
+                "background_task": {"defaultConcurrency": 24, "providerConcurrency": {"llmswitch": 24}},
+                "experimental": {"aggressive_truncation": True, "task_system": True},
+            },
+        )
+        self.assertEqual(omo["[native]"], {"telemetry": {"enabled": False}})
+        self.assertEqual(omo["memory"], {"recall": {"category": "quick"}, "facts": {"debounce_settles": 4}})
+        self.assertEqual(omo["_migrations"], ["2026-08-reasoning-unification", "2026-09-opencode-routing-notice"])
+        settings = self.installed(SETTINGS)
+        self.assertEqual(settings["defaultModel"], "build")
+        self.assertEqual(settings["theme"], "dark")
+        self.assertEqual(settings["shellPath"], "C:\\Tools\\bash.exe")
+        self.assertEqual(settings["retry"], {"maxRetries": 5})
+        self.assertNotIn("favoriteModels", settings)
+        everything = "".join((self.home / name).read_text("utf-8") for name in (OMO, SETTINGS))
+        self.assertNotIn("deepinfra", everything)
+        self.assertNotIn("anthropic", everything)
+
+    def test_other_providers_are_switched_off_without_their_keys(self) -> None:
+        self.put_user_files()
+        change = self.install(build)["models.json"]
+        providers = self.installed(MODELS)["providers"]
+        self.assertTrue(providers["deepinfra"]["disabled"])
+        self.assertEqual(providers["deepinfra"]["apiKey"], "$DEEPINFRA_API_KEY")
+        self.assertEqual(providers["deepinfra"]["models"][0]["id"], "zai-org/GLM-5.3")
+        self.assertTrue(providers["other"]["disabled"])
+        self.assertNotIn(b"FAKE-KEY", change.content or b"")
+        self.assertIn("providers.other.apiKey", "".join(change.notes))
+        self.assertNotIn("FAKE-KEY", "".join(change.notes + change.keys))
+
+    def test_keys_name_what_changes_without_values(self) -> None:
+        self.put_user_files()
+        changes = {change.path.name: change for change in build(self.cfg, self.home)}
+        self.assertIn("providers.llmswitch", changes["models.json"].keys)
+        self.assertIn("providers.deepinfra.disabled", changes["models.json"].keys)
+        self.assertIn("agents.explore.models", changes["omo.jsonc"].keys)
+        self.assertIn("models", changes["omo.jsonc"].keys)
+        self.assertNotIn("memory.recall.category", changes["omo.jsonc"].keys)
+        self.assertNotIn("_migrations", changes["omo.jsonc"].keys)
+        self.assertNotIn("theme", changes["settings.json"].keys)
+
+    def test_lost_comments_are_announced(self) -> None:
+        self.put_user_files()
+        notes = {change.path.name: " ".join(change.notes) for change in build(self.cfg, self.home)}
+        self.assertIn("주석", notes["omo.jsonc"])
+        self.assertNotIn("주석", notes["models.json"])  # "https://" is not a comment
+
+    def test_removed_settings_are_announced(self) -> None:
+        self.put_user_files()
+        notes = {change.path.name: " ".join(change.notes) for change in build(self.cfg, self.home)}
+        self.assertIn("[native].agents, memory.facts.model", notes["omo.jsonc"])
+        self.assertIn("models, agents, categories, task", notes["omo.jsonc"])
+        self.assertIn("favoriteModels, retry.fallbackChains", notes["settings.json"])
+
+    def test_a_file_of_llmmanager_is_announced(self) -> None:
+        self.put(OMO, "// llmmanager-fingerprint: 00ff\n{}")
+        self.assertIn("llmmanager", " ".join(build(self.cfg, self.home)[2].notes))
+
+    def test_building_again_changes_nothing(self) -> None:
+        self.put_user_files()
+        self.assert_idempotent(build)
+
+    def test_building_writes_nothing(self) -> None:
+        self.put_user_files()
+        before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
+        build(self.cfg, self.home)
+        self.assertEqual({path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}, before)
+
+    def test_broken_files_are_refused(self) -> None:
+        for content in (
+            b'{"agents": {"x": "FAKE-KEY"',
+            b"",
+            b"[]",
+            b'{"a": NaN}',
+            b'{"a": "\xff"}',
+            b'{"a": "\\ud800"}',
+        ):
+            with self.subTest(content=content):
+                self.assert_refuses(build, OMO, content)
+        self.put(OMO, "{}")
+        self.assert_refuses(build, MODELS, b'{"providers": ["FAKE-KEY"]}')
+
+    def test_the_file_omo_prefers_is_the_one_edited(self) -> None:
+        # omo.jsonc wins over omo.json, settings.jsonc over settings.json.
+        self.put(".omo/omo.json", '{"memory": {"enabled": false}}')
+        self.put(SETTINGS + "c", '{"theme": "light"}')
+        changes = build(self.cfg, self.home)
+        self.assertEqual([change.path.name for change in changes], ["models.json", "settings.jsonc", "omo.jsonc"])
+        self.assertEqual(json.loads(changes[2].content or b"")["memory"], {"enabled": False})
+        self.assertIn("omo.json", " ".join(changes[2].notes))
+
+
+class RoutesTests(OmoCase):
+    def bypasses(self) -> list[str]:
+        return [name for name, ok in routes(self.cfg, self.home) if not ok]
+
+    def edit(self, name: str, change: dict[str, Any]) -> None:
+        self.put(name, json.dumps(self.installed(name) | change))
+
+    def test_nothing_installed(self) -> None:
+        self.assertEqual(routes(self.cfg, self.home), [])
+
+    def test_after_install_everything_goes_through_the_relay(self) -> None:
+        self.put_user_files()
+        self.install(build)
+        found = dict(routes(self.cfg, self.home))
+        self.assertEqual([name for name, ok in found.items() if not ok], [])
+        for name in (
+            "providers.llmswitch.baseUrl",
+            "providers.llmswitch.models.lead",
+            "defaultProvider",
+            "defaultModel",
+            "model_profile",
+            "model_profiles.llmswitch.models.0",
+            "agents.omo-native-qa-executor.models.0",
+            "categories.git.models.0",
+        ):
+            self.assertIn(name, found)
+
+    def test_before_install_every_reference_is_listed(self) -> None:
+        self.put_user_files()
+        bypasses = self.bypasses()
+        for name in (
+            "providers.deepinfra.baseUrl",
+            "defaultProvider",
+            "defaultModel",
+            "favoriteModels.0",
+            "retry.fallbackChains.deepinfra/zai-org/GLM-5.3.0",
+            "model_profile",
+            "models.tier1-glm.model",
+            "agents.explore.models.0",
+            "agents.plan-consultant.models.1.model",
+            "categories.writing.model",
+            "memory.facts.model",
+            "[native].agents.librarian.model",
+        ):
+            self.assertIn(name, bypasses)
+        self.assertEqual(len(bypasses), len(routes(self.cfg, self.home)))
+
+    def test_a_changed_address_takes_every_model_with_it(self) -> None:
+        self.install(build)
+        for address in ("https://api.example.com/v1", URL + "@example.com", "http://127.0.0.1:8790/omo/v1", 5, None):
+            with self.subTest(address=address):
+                providers = self.installed(MODELS)["providers"]
+                providers["llmswitch"]["baseUrl"] = address
+                self.edit(MODELS, {"providers": providers})
+                self.assertIn("providers.llmswitch.baseUrl", self.bypasses())
+                self.assertIn("agents.explore.models.0", self.bypasses())
+
+    def test_unknown_and_unparseable_models(self) -> None:
+        self.install(build)
+        odd = ["llmswitch/nothing", "llmswitch", "build", "", 7, None, "llmswitch/build:high", "other/llmswitch/build"]
+        self.edit(OMO, {"agents": {"explore": {"models": odd}}})
+        self.assertEqual(self.bypasses(), ["agents.explore.models.%d" % index for index in (0, 1, 2, 3, 4, 5, 7)])
+
+    def test_default_model_must_be_a_bare_known_name(self) -> None:
+        self.install(build)
+        for value in ("llmswitch/quick", "gpt", None, ["build"]):
+            with self.subTest(value=value):
+                self.edit(SETTINGS, {"defaultModel": value})
+                self.assertEqual(self.bypasses(), ["defaultModel"])
+
+    def test_profiles_that_replace_the_default_model(self) -> None:
+        self.install(build)
+        self.edit(OMO, {"model_profile": "daily-normal"})
+        self.assertEqual(self.bypasses(), ["model_profile"])
+        self.edit(OMO, {"model_profile": "llmswitch", "[native]": {"model_profile": "daily-normal"}})
+        self.assertEqual(self.bypasses(), ["[native].model_profile"])
+        own = {"model_profile": "x", "agents": {"a": {"model": "b/c"}}}
+        self.edit(OMO, {"[native]": {}, "profiles": {"home": own}})
+        self.assertCountEqual(self.bypasses(), ["profiles.home.model_profile", "profiles.home.agents.a.model"])
+        self.install(build)
+        self.assertEqual(self.bypasses(), [])
+
+    def test_project_files_in_this_folder_and_above(self) -> None:
+        self.install(build)
+        near = self.put("work/project/.omo/omo.json", '{"agents": {"explore": {"model": "openai/gpt-6"}}}')
+        above = self.put("work/.omo/omo.jsonc", '{"model_profile": "daily-normal", /* x */ "categories": {}}')
+        self.put("work/.omo/omo.json", '{"agents": {"explore": {"model": "openai/gpt-6"}}}')  # not read by omo
+        self.assertEqual(self.bypasses(), ["agents.explore.model (%s)" % near, "model_profile (%s)" % above])
+        near.write_text("{", "utf-8")
+        self.assertIn("%s (읽을 수 없음)" % near, self.bypasses())
+
+    def test_unreadable_user_file(self) -> None:
+        self.install(build)
+        self.put(OMO, "{")
+        self.assertEqual(self.bypasses(), ["omo.jsonc (읽을 수 없음)", "model_profile"])
+
+    def test_a_model_removed_from_the_config_is_reported(self) -> None:
+        self.install(build)
+        self.cfg = without_inkling(self.cfg)
+        self.assertEqual(self.bypasses(), ["providers.llmswitch.models.inkling"])

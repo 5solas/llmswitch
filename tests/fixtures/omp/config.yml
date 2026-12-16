@@ -1,0 +1,24 @@
+# look
+theme:
+  dark: titanium
+  light: 'it''s light'
+lastChangelogVersion: "19.7.0"
+modelRoles:
+  default: openrouter/a/b
+  web: openrouter/a/b:online
+disabledProviders: [groq, my-old-server]
+task:
+  maxConcurrency: 8
+  agentModelOverrides:
+    reviewer: openrouter/a/b
+    scout: openrouter/a/b
+bash:
+  patterns:
+  - match: "git push*"
+    approval: allow
+  - { match: "npm publish*", approval: prompt }
+compaction:
+  thresholdPercent: 80.5
+  remoteEndpoint: https://compact.example.com/v1
+sharpshooter: { model: openrouter/a/b, minPromptLength: 20 }
+symbolPreset: off

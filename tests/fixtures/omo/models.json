@@ -1,0 +1,28 @@
+{
+  "providers": {
+    "deepinfra": {
+      "name": "DeepInfra",
+      "baseUrl": "https://api.deepinfra.com/v1/openai",
+      "apiKey": "$DEEPINFRA_API_KEY",
+      "api": "openai-completions",
+      "cacheRetention": "long",
+      "compat": { "supportsReasoningEffort": true },
+      "models": [
+        {
+          "id": "zai-org/GLM-5.3",
+          "name": "GLM 5.3",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "cost": { "input": 0.9, "output": 4.0, "cacheRead": 0.2, "cacheWrite": 0 }
+        }
+      ]
+    },
+    "other": {
+      "baseUrl": "https://api.example.com/v1",
+      "apiKey": "FAKE-KEY-VALUE-1",
+      "headers": { "X-Auth": "FAKE-KEY-VALUE-2" },
+      "api": "openai-completions",
+      "models": [{ "id": "big" }]
+    }
+  }
+}
