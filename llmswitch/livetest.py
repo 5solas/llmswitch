@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import shutil
 import statistics
 import tempfile
 import time
@@ -36,12 +37,12 @@ LATE_S = 3.0  # a request is recorded when it has ended, which can be just after
 POLL_S = 0.1
 ANSWER_S = 60.0  # for the end of an answer after the relay's own limit for its beginning
 WAITED_MS = 100  # shorter waits are not noticeable
-SIDE_ROLE = "quick"  # tools also ask this role by themselves, for example for a title of the conversation
-NOT_FOUND = (9009, 127)  # exit codes of cmd.exe and sh for a command that does not exist
+SIDE_ROLE = "quick"  # gets what tools ask by themselves, for example a title; see ToolCommand.side_requests
 
 _TEST_AGAIN = "그다음 이 명령으로 다시 시험하세요:\n  llm test"
 _FIND_CAUSE = "이 명령으로 원인을 찾으세요:\n  llm check"
 _INSTALL = "이 명령으로 도구 설정을 다시 설치하세요:\n  llm install"
+_FIND_BYPASS = "이 명령의 14번(중계기 우회)에서 어느 설정인지 확인하세요:\n  llm check"
 
 Record = dict[str, Any]
 
@@ -57,13 +58,14 @@ def run_tools(
     relay: Callable[[], RelayStatus] = daemon.status,
     address: str = ADDRESS,
     clock: Callable[[], float] = time.monotonic,
+    which: Callable[[str], str | None] = shutil.which,
 ) -> list[Finding]:
     """Ask every installed tool one question per role. Takes ``TOTAL_S`` at most."""
     with httpx.Client(base_url=address, trust_env=False, timeout=10) as client:
         trouble = _relay_trouble(relay(), client)
         if trouble is not None:
             return [trouble]
-        test = _ToolTest(cfg, run, client, clock)
+        test = _ToolTest(cfg, run, client, clock, which)
         with ThreadPoolExecutor(len(TOOLS)) as pool:
             running = [pool.submit(test.ask_all, tool) for tool in TOOLS]
             try:
@@ -108,11 +110,19 @@ def _new_canary() -> str:
 class _ToolTest:
     """Used by one thread per tool."""
 
-    def __init__(self, cfg: Config, run: RunCommand, client: httpx.Client, clock: Callable[[], float]) -> None:
+    def __init__(
+        self,
+        cfg: Config,
+        run: RunCommand,
+        client: httpx.Client,
+        clock: Callable[[], float],
+        which: Callable[[str], str | None],
+    ) -> None:
         self._cfg = cfg
         self._run = run
         self._client = client
         self._clock = clock
+        self._which = which
         self._deadline = clock() + TOTAL_S
 
     def ask_all(self, tool: str) -> list[Result]:
@@ -143,42 +153,43 @@ class _ToolTest:
         timeout = min(RUN_S, left)
         command = COMMANDS[tool]
         result = self._run(command.argv(role), cwd=folder, timeout=timeout, input_text=QUESTION % canary)
-        if result.error.startswith("command not found") or result.returncode in NOT_FOUND:
+        if result.error.startswith("command not found"):
+            return None
+        # The exit code of a launcher does not tell: cmd.exe ends with 1 for a missing program as for other errors.
+        if result.returncode and command.starts and self._which(command.starts) is None:
             return None
         records, status = self._find(canary, tool, role)
         if not result.ok or not command.answer(result.stdout):
-            return _failed(tool, role, result, timeout, records)
-        if not records:
-            detail = (
-                "중계기 우회: 도구는 답했지만 중계기에는 이 질문의 기록이 없습니다. 다른 서버로 바로 보낸 것입니다."
-            )
-            fix = paragraphs(
-                _INSTALL, "그래도 같으면 이 명령의 14번(중계기 우회)에서 어느 설정인지 확인하세요:\n  llm check"
-            )
-            return Result(role, FAIL, detail, fix)
+            return _failed(tool, role, result, timeout, _without_side(tool, role, records)[0])
         return self._judge(tool, role, records, status)
 
     def _find(self, canary: str, tool: str, role: str) -> tuple[list[Record], dict[str, Any]]:
-        """The relay's records of one question, and the status they came with."""
+        """The relay's records of one question, and the status they came with.
+
+        Looks until the question itself was answered in its role. Anything else, such as a title, can come first.
+        """
         until = time.monotonic() + LATE_S
         while True:
             status = _read_status(self._client)
             records = [record for record in status["recent"] if record["canary"] == canary]
-            expected = any(record["tool"] == tool and record["role"] == role for record in records)
-            if expected or time.monotonic() >= until:
+            arrived = any(_is_from(record, tool, role) for record in _answers(tool, records))
+            if arrived or time.monotonic() >= until:
                 return records, status
             time.sleep(POLL_S)
 
     def _judge(self, tool: str, role: str, records: list[Record], status: dict[str, Any]) -> Result:
-        """The tool got its answer through the relay. Did it come from the right place, with the right question?"""
-        expected = [record for record in records if record["tool"] == tool and record["role"] == role]
-        others = [record for record in records if record["tool"] != tool or record["role"] not in (role, SIDE_ROLE)]
+        """The tool has an answer. Did it come through the relay, from the right place, with the right question?"""
+        answers = _answers(tool, records)
+        others = [record for record in records if not _is_from(record, tool, role, SIDE_ROLE)]
+        if not answers:
+            if role == SIDE_ROLE and not others and any(map(_is_answer, records)):
+                return _unclear(role, len(records))
+            return _bypass(role, *_without_side(tool, role, records))
+        expected = [record for record in answers if _is_from(record, tool, role)]
         if others or not expected:
-            seen = dict.fromkeys(_place(record, tool) for record in others or records)
+            seen = dict.fromkeys(_place(record, tool) for record in others or answers)
             detail = "%s 역할로 물었는데 중계기에는 다음으로 왔습니다: %s" % (role, ", ".join(seen))
             return Result(role, WARN, detail, _INSTALL)
-        # A tool that repeats a failed request has got its answer from one without an error.
-        expected = [record for record in expected if not record["error"]] or expected
         models = {model["name"]: model["translate"] for model in status["models"]}
         problems: dict[str, str] = {}  # what is wrong -> what to do
         routes: dict[str, None] = {}
@@ -198,6 +209,60 @@ class _ToolTest:
         if problems:
             return Result(role, WARN, paragraphs(*problems), paragraphs(*dict.fromkeys(problems.values())))
         return Result(role, OK, paragraphs(*routes))
+
+
+def _is_from(record: Record, tool: str, *roles: str) -> bool:
+    return record["tool"] == tool and record["role"] in roles
+
+
+def _is_answer(record: Record) -> bool:
+    return record["status"] == 200 and not record["error"]
+
+
+def _answers(tool: str, records: list[Record]) -> list[Record]:
+    """The relay's complete answers to the question itself.
+
+    What a tool asks ``SIDE_ROLE`` by itself has the same canary, so requests to that role count only when there are
+    more of them than the tool sends by itself.
+    """
+    answers = [record for record in records if _is_answer(record)]
+    side = [record for record in answers if _is_from(record, tool, SIDE_ROLE)]
+    if len(side) > COMMANDS[tool].side_requests:
+        return answers
+    return [record for record in answers if record not in side]
+
+
+def _without_side(tool: str, role: str, records: list[Record]) -> tuple[list[Record], bool]:
+    """The records that can be the question, and whether there were others, which the tool asked by itself."""
+    if role == SIDE_ROLE or not COMMANDS[tool].side_requests:
+        return records, False
+    kept = [record for record in records if not _is_from(record, tool, SIDE_ROLE)]
+    return kept, len(kept) < len(records)
+
+
+def _bypass(role: str, tried: list[Record], side: bool) -> Result:
+    """The tool has an answer that is not from the relay. ``tried``: failed requests that can be the question."""
+    if tried:
+        detail = (
+            "중계기 우회: 도구는 답했지만 중계기는 이 질문에 제대로 답하지 못했습니다. "
+            "다른 서버가 대신 답한 것으로 보입니다."
+        )
+        reasons = [record["error"] for record in tried if record["error"]]
+        if reasons:
+            detail += " 중계기에 남은 이유: %s" % reasons[0]
+        return Result(role, FAIL, detail, paragraphs(_FIND_BYPASS, _INSTALL))
+    detail = "중계기 우회: 도구는 답했지만 중계기에는 이 질문의 기록이 없습니다. 다른 서버로 바로 보낸 것입니다."
+    if side:
+        detail += " 대화 제목처럼 도구가 따로 보내는 작은 요청(%s 역할)만 중계기로 왔습니다." % SIDE_ROLE
+    return Result(role, FAIL, detail, paragraphs(_INSTALL, "그래도 같으면 " + _FIND_BYPASS))
+
+
+def _unclear(role: str, count: int) -> Result:
+    detail = (
+        "질문이 중계기를 거쳤는지 구분할 수 없습니다. 이 도구는 대화 제목 같은 작은 요청도 스스로 %s 역할로 보낼 수 "
+        "있는데, 중계기에 온 %s 역할 요청이 %d개뿐입니다." % (role, role, count)
+    )
+    return Result(role, UNKNOWN, detail, _FIND_BYPASS)
 
 
 def _missing(tool: str, role: str) -> Result:

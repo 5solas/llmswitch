@@ -6,7 +6,9 @@ No real tool is started: ``FakeTools`` stands in for the command runner and beha
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 import threading
 import time
 import unittest
@@ -20,8 +22,9 @@ from llmswitch.check import format_findings
 from llmswitch.config import TOOLS
 from llmswitch.contracts import Finding, ProcResult
 from llmswitch.daemon import RelayStatus
+from llmswitch.install import proc
 from llmswitch.livetest import run_parallel, run_tools
-from llmswitch.tools import opencode
+from llmswitch.tools import claude, opencode
 from llmswitch.tools.modelrefs import role_model
 from tests.fakes.fake_relay import CANARY_RE, FakeRelay
 from tests.routing_helpers import make_config
@@ -29,6 +32,7 @@ from tests.routing_helpers import make_config
 OK, WARN, FAIL, UNKNOWN = "정상", "주의", "실패", "확인 못 함"
 SECRET = "sk-very-secret-value"
 PROGRAMS = {"hermes": "hermes", "omo": "omo", "opencode": "opencode", "omp": "omp", "claude-local": "claude"}
+WITH_TITLE = ("hermes", "opencode")  # these also ask quick for a title of the conversation, with the same canary
 AGENTS = {"plan": "lead", "build": "build", "explore": "quick", "reviewer": "review"}
 ROLES_OF = {tool: ["lead", "build", "quick", "review"] for tool in TOOLS} | {"claude": ["lead", "build", "quick"]}
 
@@ -106,6 +110,8 @@ class FakeTools:
         return behave(call)
 
     def usual(self, call: Call) -> ProcResult:
+        if call.tool in WITH_TITLE:
+            self.relay.record(call.tool, "quick", call.text)
         self.relay.record(call.tool, call.role, call.text)
         return call.result(answer(call.tool, "서울"))
 
@@ -127,6 +133,7 @@ class LiveCase(unittest.TestCase):
         self.tools = FakeTools(self.relay)
         self.cfg = make_config()
         self.enterContext(patch.object(livetest, "LATE_S", 0.3))
+        self.installed = {"claude"}  # what the PATH lookup finds
 
     def assert_plain(self, findings: list[Finding]) -> None:
         self.assertNotIn(SECRET, format_findings(findings))
@@ -147,7 +154,12 @@ class LiveCase(unittest.TestCase):
 
 class TestRunTools(LiveCase):
     def run_tools(self, **options: Any) -> list[Finding]:
-        options = {"run": self.tools, "relay": relay_on, "address": self.relay.address} | options
+        options = {
+            "run": self.tools,
+            "relay": relay_on,
+            "address": self.relay.address,
+            "which": lambda name: name if name in self.installed else None,
+        } | options
         findings = run_tools(self.cfg, **options)
         self.assert_plain(findings)
         return findings
@@ -212,9 +224,34 @@ class TestRunTools(LiveCase):
         self.assertEqual(self.tools.roles("omp"), ["lead"])
 
     def test_claude_missing_behind_its_launcher(self) -> None:
-        self.tools.special["claude", "*"] = lambda call: call.result("", 9009)
+        self.installed.clear()
+        self.tools.special["claude", "*"] = self.real_launcher()
         finding = self.only(self.run_tools(), FAIL, "claude: lead, build, quick")
         self.assertIn("Claude Code", finding.detail)
+        self.assertIn("찾을 수 없습니다", finding.detail)
+        self.assertIn("\n  llm install", finding.fix)
+        self.assertEqual(self.tools.roles("claude"), ["lead"])
+
+    def real_launcher(self) -> Behave:
+        """Runs the installed `claude-local` with a PATH that holds nothing else, so no Claude Code can start."""
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for change in claude.build(self.cfg, home):
+            assert change.content is not None
+            change.path.parent.mkdir(parents=True, exist_ok=True)
+            change.path.write_bytes(change.content)
+            change.path.chmod(0o755)
+
+        def behave(call: Call) -> ProcResult:
+            env = {"PATH": str(home / ".local" / "bin")}
+            result = proc.run(call.argv, cwd=home, env=env, timeout=60, input_text=call.text)
+            self.assertEqual((result.error, result.returncode), ("", 1 if os.name == "nt" else 127))
+            return result
+
+        return behave
+
+    def test_claude_error_with_claude_installed(self) -> None:
+        self.tools.special["claude", "build"] = lambda call: call.result("", 1)
+        self.assertIn("종료 코드 1", self.only(self.run_tools(), FAIL, "claude: build").detail)
 
     def test_tool_that_cannot_be_started(self) -> None:
         self.tools.special["omo", "quick"] = lambda call: call.result(returncode=None, error="cannot start omo: denied")
@@ -285,21 +322,114 @@ class TestRunTools(LiveCase):
         self.tools.special["omo", "quick"] = direct
         self.assertIn("gemma", self.only(self.run_tools(), WARN, "omo: quick").detail)
 
-    def test_title_request_of_opencode_neither_harms_nor_hides(self) -> None:
-        def titled(call: Call) -> ProcResult:
+    def side_only(self, call: Call) -> ProcResult:
+        """The title goes through the relay, the question itself does not."""
+        self.relay.record(call.tool, "quick", call.text)
+        return call.result(answer(call.tool, "서울"))
+
+    def test_only_the_title_came_through_the_relay(self) -> None:
+        for tool in WITH_TITLE:
+            for role in ("lead", "build", "review"):
+                with self.subTest(tool=tool, role=role):
+                    self.tools.special = {(tool, role): self.side_only}
+                    finding = self.only(self.run_tools(), FAIL, "%s: %s" % (tool, role))
+                    self.assertIn("우회", finding.detail)
+                    self.assertIn("quick", finding.detail)
+                    self.assertIn("\n  llm install", finding.fix)
+
+    def test_title_is_not_the_question_of_a_tool_that_failed(self) -> None:
+        def hangs(call: Call) -> ProcResult:
             self.relay.record("opencode", "quick", call.text)
-            return self.tools.usual(call)
+            return call.result(returncode=None, timed_out=True)
 
-        self.tools.special["opencode", "*"] = titled
-        self.assert_fine(self.run_tools())
+        self.tools.special["opencode", "lead"] = hangs
+        self.assertIn("도착하지 않았습니다", self.only(self.run_tools(), FAIL, "opencode: lead").detail)
 
-        def fell_back(call: Call) -> ProcResult:  # the agent was not used: only the title went to quick
-            self.relay.record("opencode", "build", call.text)
+    def test_one_quick_request_can_be_the_title_alone(self) -> None:
+        for tool in WITH_TITLE:
+            with self.subTest(tool=tool):
+                self.tools.special = {(tool, "quick"): self.side_only}
+                finding = self.only(self.run_tools(), UNKNOWN, "%s: quick" % tool)
+                self.assertIn("구분", finding.detail)
+                self.assertIn("\n  llm check", finding.fix)
+
+    def test_failed_title_does_not_count(self) -> None:
+        def behave(call: Call) -> ProcResult:
+            self.relay.record(call.tool, "quick", call.text, status=503, error="제목 요청이 실패했습니다.")
+            if call.role != "build":
+                self.relay.record(call.tool, call.role, call.text)
+            return call.result(answer(call.tool, "서울"))
+
+        self.tools.special["opencode", "*"] = behave
+        found = {finding.title: finding for finding in self.run_tools() if finding.title.startswith("opencode")}
+        statuses = {title: finding.status for title, finding in found.items()}
+        wanted = {"opencode: lead": OK, "opencode: build": FAIL, "opencode: quick": UNKNOWN, "opencode: review": OK}
+        self.assertEqual(statuses, wanted)
+        self.assertNotIn("제목 요청", found["opencode: build"].detail)
+
+    def test_question_that_arrived_as_quick_itself(self) -> None:
+        def misrouted(call: Call) -> ProcResult:  # the title and the question
+            self.relay.record("opencode", "quick", call.text)
             self.relay.record("opencode", "quick", call.text)
             return call.result(answer("opencode", "서울"))
 
+        self.tools.special["opencode", "lead"] = misrouted
+        self.assertIn("quick", self.only(self.run_tools(), WARN, "opencode: lead").detail)
+
+        def without_title(call: Call) -> ProcResult:
+            self.relay.record("omo", "quick", call.text)
+            return call.result("서울")
+
+        self.tools.special = {("omo", "lead"): without_title}
+        self.assertIn("quick", self.only(self.run_tools(), WARN, "omo: lead").detail)
+
+    def test_wrong_role_that_arrives_after_the_title(self) -> None:
+        def fell_back(call: Call) -> ProcResult:  # the agent was not used
+            self.relay.record("opencode", "quick", call.text)
+            threading.Timer(0.3, self.relay.record, ("opencode", "build", call.text)).start()
+            return call.result(answer("opencode", "서울"))
+
         self.tools.special["opencode", "quick"] = fell_back
-        self.assertIn("build", self.only(self.run_tools(), WARN, "opencode: quick").detail)
+        with patch.object(livetest, "LATE_S", 1.5):
+            self.assertIn("build", self.only(self.run_tools(), WARN, "opencode: quick").detail)
+
+    def test_answer_from_elsewhere_after_the_relay_failed(self) -> None:
+        reason = "nemotron 모델의 서버가 오류 503번으로 답했습니다."
+
+        def failed_as(role: str, **fields: Any) -> Behave:
+            def behave(call: Call) -> ProcResult:
+                for _ in range(3):  # the tool's retries, before it asks its own replacement
+                    self.relay.record(call.tool, role, call.text, **fields)
+                return call.result(answer(call.tool, "서울"))
+
+            return behave
+
+        cases: list[tuple[str, str, str, dict[str, Any]]] = [
+            ("hermes", "lead", "lead", {"status": 503, "error": reason}),
+            ("hermes", "quick", "quick", {"status": 503, "error": reason}),
+            ("omo", "quick", "quick", {"status": 503, "error": reason}),
+            ("omo", "build", "build", {"status": 200, "error": reason}),  # cut in the middle
+            ("omp", "lead", "build", {"status": 503, "error": reason}),
+            ("omo", "lead", "quick", {"status": 503, "error": reason}),  # no title of its own
+        ]
+        for tool, role, recorded, fields in cases:
+            with self.subTest(tool=tool, role=role, recorded=recorded, status=fields["status"]):
+                self.tools.special = {(tool, role): failed_as(recorded, **fields)}
+                finding = self.only(self.run_tools(), FAIL, "%s: %s" % (tool, role))
+                self.assertIn("우회", finding.detail)
+                self.assertIn(reason, finding.detail)
+                self.assertIn("\n  llm check", finding.fix)
+                self.assertIn("14번", finding.fix)
+        self.tools.special = {("omo", "lead"): failed_as("lead", status=503)}  # no reason noted
+        self.assertIn("우회", self.only(self.run_tools(), FAIL, "omo: lead").detail)
+
+    def test_retry_that_succeeded_is_fine(self) -> None:
+        def retried(call: Call) -> ProcResult:
+            self.relay.record(call.tool, call.role, call.text, status=503, error="오류")
+            return self.tools.usual(call)
+
+        self.tools.special["omo", "build"] = retried
+        self.assert_fine(self.run_tools())
 
     def test_record_of_another_tool(self) -> None:
         def misplaced(call: Call) -> ProcResult:

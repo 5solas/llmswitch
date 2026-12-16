@@ -18,6 +18,8 @@ class ToolCommand:
     argv: Callable[[str], list[str]]  # for a role
     answer: Callable[[str], bool]  # whether this output holds an answer of the model
     roles: tuple[str, ...] = ROLES  # those the tool's settings use
+    side_requests: int = 0  # how many requests with the question in them the tool may send to "quick" by itself
+    starts: str = ""  # the program behind a launcher, which can be missing although the launcher is there
 
 
 def _hermes(role: str) -> list[str]:
@@ -79,9 +81,11 @@ def _part(event: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 COMMANDS = {
-    "hermes": ToolCommand(_hermes, _any_text),
+    # A title. The installed source skips it for a single question, but that was not measured, and nothing in a
+    # record tells it from the question, so one request to "quick" does not count as proof.
+    "hermes": ToolCommand(_hermes, _any_text, side_requests=1),
     "omo": ToolCommand(_omo, _any_text),
-    "opencode": ToolCommand(_opencode, _opencode_text),
+    "opencode": ToolCommand(_opencode, _opencode_text, side_requests=1),  # a title
     "omp": ToolCommand(_omp, _omp_text),
-    "claude": ToolCommand(_claude, _claude_text, ("lead", "build", "quick")),
+    "claude": ToolCommand(_claude, _claude_text, ("lead", "build", "quick"), starts="claude"),
 }
