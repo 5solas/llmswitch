@@ -1,0 +1,127 @@
+"""What differs between the API formats. The exchange treats all of them alike."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from llmswitch import thinking
+from llmswitch.config import ModelSpec
+from llmswitch.translate.common import SseEvent, sse_event
+
+_OUTPUT_FIELDS = ("content", "reasoning", "reasoning_content", "tool_calls", "function_call", "refusal")
+_COMPLETION_TOKENS_RE = re.compile(rb'"completion_tokens"\s*:\s*(\d+)')
+_DONE_RE = re.compile(rb"^data:\s*\[DONE\]", re.MULTILINE)
+_ERROR_EVENT_RE = re.compile(rb'^data:\s*\{\s*"error"\s*:(?!\s*null)', re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class UpstreamRequest:
+    url: str
+    headers: dict[str, str] = field(repr=False)  # hold the key
+    content: bytes = field(repr=False)
+
+
+class Dialect(Protocol):
+    def request(self, body: dict[str, Any], spec: ModelSpec, key: str) -> UpstreamRequest:
+        """What to send for one candidate. ``body`` is the tool's own and must not be changed."""
+        ...
+
+    def has_output(self, event: SseEvent) -> bool:
+        """Whether the answer has begun with this event, so that no other model may take over."""
+        ...
+
+    def error_status(self, event: SseEvent) -> int | None:
+        """The HTTP status an error event stands for, None for any other event."""
+        ...
+
+    def output_tokens(self, data: bytes) -> int:
+        """The last token count found in the end of a stream or in a whole answer, else 0."""
+        ...
+
+    def is_complete(self, data: bytes) -> bool:
+        """Whether the end of a stream holds the closing event."""
+        ...
+
+    def ends_in_error(self, data: bytes) -> bool:
+        """Whether the end of a stream holds an error event."""
+        ...
+
+    def error(self, status: int, message: str) -> bytes:
+        """An error answer of the relay."""
+        ...
+
+    def error_event(self, message: str) -> bytes:
+        """An error of the relay inside a stream that has started."""
+        ...
+
+
+class OpenAIDialect:
+    """/chat/completions"""
+
+    def request(self, body: dict[str, Any], spec: ModelSpec, key: str) -> UpstreamRequest:
+        out = thinking.apply_openai({**spec.sampling, **body}, spec)
+        out["model"] = spec.model_id
+        if isinstance(out.get("messages"), list):
+            out["messages"] = [_with_known_role(message) for message in out["messages"]]
+        for name in ("max_tokens", "max_completion_tokens"):
+            if isinstance(out.get(name), int):
+                out[name] = min(out[name], spec.output)
+        headers = {"content-type": "application/json", "accept": "*/*", "accept-encoding": "identity"}
+        if key:
+            headers["authorization"] = "Bearer " + key
+        # Escaped to ASCII, because a tool may send half of a surrogate pair, which UTF-8 cannot hold.
+        return UpstreamRequest(spec.provider.base_url + "/chat/completions", headers, json.dumps(out).encode("ascii"))
+
+    def has_output(self, event: SseEvent) -> bool:
+        choices = event.data.get("choices") if event.data else None
+        return isinstance(choices, list) and any(_has_output(choice) for choice in choices)
+
+    def error_status(self, event: SseEvent) -> int | None:
+        error = event.data.get("error") if event.data else None
+        if not error:
+            return None
+        code = str(error.get("code")) if isinstance(error, dict) else ""
+        return int(code) if re.fullmatch("[45][0-9][0-9]", code) else 500
+
+    def output_tokens(self, data: bytes) -> int:
+        counts = _COMPLETION_TOKENS_RE.findall(data)
+        return int(counts[-1]) if counts else 0
+
+    def is_complete(self, data: bytes) -> bool:
+        return _DONE_RE.search(data) is not None
+
+    def ends_in_error(self, data: bytes) -> bool:
+        return _ERROR_EVENT_RE.search(data) is not None
+
+    def error(self, status: int, message: str) -> bytes:
+        return json.dumps(_error(status, message), ensure_ascii=False).encode("utf-8")
+
+    def error_event(self, message: str) -> bytes:
+        return sse_event(_error(502, message)).raw
+
+
+def _with_known_role(message: Any) -> Any:
+    """Many servers know "system" but not its newer name "developer"."""
+    if isinstance(message, dict) and message.get("role") == "developer":
+        return {**message, "role": "system"}
+    return message
+
+
+def _has_output(choice: Any) -> bool:
+    if not isinstance(choice, dict):
+        return False
+    delta = choice.get("delta")
+    return bool(choice.get("finish_reason")) or (
+        isinstance(delta, dict) and any(delta.get(name) for name in _OUTPUT_FIELDS)
+    )
+
+
+def _error(status: int, message: str) -> dict[str, Any]:
+    kind = "server_error" if status >= 500 else "invalid_request_error"
+    return {"error": {"message": message, "type": kind, "param": None, "code": status}}
+
+
+OPENAI = OpenAIDialect()
