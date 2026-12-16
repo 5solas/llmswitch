@@ -39,6 +39,32 @@ def _event_from_lines(raw: bytes, lines: list[bytes]) -> SseEvent:
     return SseEvent(raw=raw, data=parsed if isinstance(parsed, dict) else None)
 
 
+def split_events(data: bytes) -> list[SseEvent]:
+    """The events in ``data``, which ends where an event ends. Joined, their ``raw`` parts give ``data`` back.
+
+    Only the end of a stream may lack its blank line; the last event gets one then.
+    """
+    events: list[SseEvent] = []
+    lines: list[bytes] = []
+    start = 0  # of the event
+    pos = 0  # of the line
+    for match in _LINE_END_RE.finditer(data):
+        if match.start() > pos:
+            lines.append(data[pos : match.start()])
+        elif lines:
+            events.append(_event_from_lines(data[start : match.end()], lines))
+            lines = []
+            start = match.end()
+        pos = match.end()
+    if pos < len(data):
+        lines.append(data[pos:])
+    if lines:
+        events.append(_event_from_lines(data[start:] + b"\n\n", lines))
+    elif start < len(data):  # blank lines
+        events.append(SseEvent(raw=data[start:], data=None))
+    return events
+
+
 async def parse_sse(chunks: AsyncIterator[bytes]) -> AsyncIterator[SseEvent]:
     """Split a byte stream into SSE events at any chunk boundary; ``raw`` keeps the original bytes.
 

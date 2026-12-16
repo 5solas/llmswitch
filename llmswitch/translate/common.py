@@ -151,7 +151,7 @@ class SseEvent:
 
 def sse_event(data: dict) -> SseEvent:
     """A synthesized event."""
-    body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    body = json.dumps(data, ensure_ascii=False).encode("utf-8", "backslashreplace")  # half a surrogate pair
     return SseEvent(raw=b"data: " + body + b"\n\n", data=data)
 
 

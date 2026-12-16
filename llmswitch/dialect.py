@@ -13,6 +13,7 @@ from llmswitch.translate.common import SseEvent, sse_event
 
 _OUTPUT_FIELDS = ("content", "reasoning", "reasoning_content", "tool_calls", "function_call", "refusal")
 _COMPLETION_TOKENS_RE = re.compile(rb'"completion_tokens"\s*:\s*(\d+)')
+_FINISHED_RE = re.compile(rb'"finish_reason"\s*:\s*"')  # a quoted one inside a text would have backslashes
 _DONE_RE = re.compile(rb"^data:\s*\[DONE\]", re.MULTILINE)
 _ERROR_EVENT_RE = re.compile(rb'^data:\s*\{\s*"error"\s*:(?!\s*null)', re.MULTILINE)
 
@@ -43,6 +44,10 @@ class Dialect(Protocol):
 
     def is_complete(self, data: bytes) -> bool:
         """Whether the end of a stream holds the closing event."""
+        ...
+
+    def is_finished(self, data: bytes) -> bool:
+        """Whether the model said in the end of a stream that it had no more to say."""
         ...
 
     def ends_in_error(self, data: bytes) -> bool:
@@ -91,13 +96,16 @@ class OpenAIDialect:
         return int(counts[-1]) if counts else 0
 
     def is_complete(self, data: bytes) -> bool:
-        return _DONE_RE.search(data) is not None
+        return b"[DONE]" in data and _DONE_RE.search(data) is not None
+
+    def is_finished(self, data: bytes) -> bool:
+        return _FINISHED_RE.search(data) is not None
 
     def ends_in_error(self, data: bytes) -> bool:
         return _ERROR_EVENT_RE.search(data) is not None
 
     def error(self, status: int, message: str) -> bytes:
-        return json.dumps(_error(status, message), ensure_ascii=False).encode("utf-8")
+        return json.dumps(_error(status, message), ensure_ascii=False).encode("utf-8", "backslashreplace")
 
     def error_event(self, message: str) -> bytes:
         return sse_event(_error(502, message)).raw
