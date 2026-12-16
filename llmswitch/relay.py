@@ -8,6 +8,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from http.cookiejar import DefaultCookiePolicy
 from pathlib import Path
+from urllib.request import getproxies_environment
 
 import httpx
 
@@ -25,11 +26,15 @@ KEEP_OPEN_S = 3.0  # servers often close idle connections after 5 s; reusing one
 
 
 def new_client() -> httpx.AsyncClient:
-    """The client for all model servers. It follows HTTP_PROXY and HTTPS_PROXY, but not for this computer."""
+    """The client for all model servers. It follows HTTP_PROXY, HTTPS_PROXY and NO_PROXY, but not for this computer."""
     client = httpx.AsyncClient(
         # Only the limiter decides how many requests run. A smaller pool would make them wait unseen.
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=None, keepalive_expiry=KEEP_OPEN_S),
         timeout=httpx.Timeout(None, connect=CONNECT_S, read=SILENCE_S),
+        # Without such variables httpx would take the proxy from the Windows settings but ignore the exceptions listed
+        # there, and so send requests for servers inside the company to the proxy.
+        trust_env=bool(getproxies_environment()),
+        verify=httpx.create_ssl_context(),  # SSL_CERT_FILE counts in any case
         mounts={"all://localhost": None, "all://127.0.0.1": None, "all://[::1]": None},
     )
     # A load balancer's cookie would send every request to the same server behind it.

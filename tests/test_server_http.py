@@ -2,13 +2,16 @@ import asyncio
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import unittest
+import urllib.request
 from unittest import mock
 
 from llmswitch import __version__, daemon, exchange, server
 from llmswitch.config import advertised_context
+from llmswitch.relay import new_client
 from tests.fakes.fake_model_server import Call, answer_ok
 from tests.server_helpers import KEY, KEY_ENV, NAMES, RelayCase, chat
 
@@ -263,6 +266,44 @@ class TestCompanyProxy(RelayCase):
             await self.start_relay()
         self.upstream.answer = answer_ok
         self.assertEqual((await self.post(chat("lead"))).status_code, 200)
+
+    async def path_seen_by_upstream(self, **variables: str) -> str:
+        """Ask a model server inside the company while Windows has a proxy. A proxy would see a full URL as path."""
+        address = self.upstream.base_url.removeprefix("http://").removesuffix("/v1")
+        kept = {name: value for name, value in os.environ.items() if not name.lower().endswith("_proxy")}
+        proxy = {"http": "http://" + address, "https": "http://" + address}
+        look_up = socket.getaddrinfo
+
+        def company_dns(host, *args, **kwargs):
+            return look_up("127.0.0.1" if host in ("llm.corp", b"llm.corp") else host, *args, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {**kept, **variables}, clear=True),
+            mock.patch.object(urllib.request, "getproxies_registry", lambda: proxy, create=True),
+            mock.patch.object(socket, "getaddrinfo", company_dns),
+        ):
+            await self.start_relay(base_url="http://llm.corp:%s/v1" % address.rpartition(":")[2])
+            self.assertEqual((await self.post(chat("lead"))).status_code, 200)
+        return self.upstream.calls[0].path
+
+    async def test_windows_proxy_setting_is_not_used(self):
+        # Its exception list for servers inside the company would be lost.
+        self.assertEqual(await self.path_seen_by_upstream(), "/v1/chat/completions")
+
+    async def test_no_proxy_excepts_a_company_server(self):
+        path = await self.path_seen_by_upstream(HTTP_PROXY="http://127.0.0.1:9", NO_PROXY="localhost,.corp")
+        self.assertEqual(path, "/v1/chat/completions")
+
+    async def test_company_certificates_work_without_a_proxy(self):
+        kept = {name: value for name, value in os.environ.items() if not name.lower().endswith("_proxy")}
+        with (
+            mock.patch.dict(os.environ, {**kept, "SSL_CERT_FILE": "company.pem"}, clear=True),
+            mock.patch("ssl.create_default_context", return_value=ssl.create_default_context()) as made,
+        ):
+            await new_client().aclose()
+        self.assertTrue(made.call_args_list)
+        for call in made.call_args_list:
+            self.assertEqual(call.kwargs.get("cafile"), "company.pem")
 
 
 class TestMain(RelayCase):
