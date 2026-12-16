@@ -1,0 +1,59 @@
+"""Tests for failure cooldown and first-output times."""
+
+from __future__ import annotations
+
+import unittest
+
+from llmswitch.health import Health
+
+
+class TestHealth(unittest.TestCase):
+    def setUp(self) -> None:
+        self.health = Health()
+
+    def test_three_failures_in_a_row_cool_for_sixty_seconds(self) -> None:
+        self.health.record("inkling", False, None, 100.0)
+        self.health.record("inkling", False, None, 101.0)
+        self.assertFalse(self.health.cooling("inkling", 101.0))
+        self.health.record("inkling", False, None, 102.0)
+        self.assertTrue(self.health.cooling("inkling", 102.0))
+        self.assertTrue(self.health.cooling("inkling", 161.9))
+        self.assertFalse(self.health.cooling("inkling", 162.0))
+        self.assertFalse(self.health.cooling("gemma", 102.0))
+
+    def test_success_resets_the_count_and_ends_cooling(self) -> None:
+        for ok in (False, False, True, False, False):
+            self.health.record("inkling", ok, None, 0.0)
+        self.assertFalse(self.health.cooling("inkling", 0.0))
+        self.health.record("inkling", False, None, 0.0)
+        self.assertTrue(self.health.cooling("inkling", 1.0))
+        self.health.record("inkling", True, 10, 2.0)
+        self.assertFalse(self.health.cooling("inkling", 2.0))
+
+    def test_still_failing_after_cooling_cools_again_at_once(self) -> None:
+        for _ in range(3):
+            self.health.record("inkling", False, None, 0.0)
+        self.health.record("inkling", False, None, 70.0)
+        self.assertTrue(self.health.cooling("inkling", 71.0))
+
+    def test_median_first_output(self) -> None:
+        self.assertIsNone(self.health.median_first_ms("gemma"))
+        self.health.record("gemma", False, None, 0.0)
+        self.assertIsNone(self.health.median_first_ms("gemma"))
+        for ms in (100, 9000, 300):
+            self.health.record("gemma", True, ms, 0.0)
+        self.assertEqual(self.health.median_first_ms("gemma"), 300)
+        self.health.record("gemma", True, 400, 0.0)
+        self.assertEqual(self.health.median_first_ms("gemma"), 350)
+        self.assertIsNone(self.health.median_first_ms("inkling"))
+
+    def test_median_follows_recent_speed(self) -> None:
+        for _ in range(200):
+            self.health.record("inkling", True, 60000, 0.0)
+        for _ in range(20):
+            self.health.record("inkling", True, 500, 0.0)
+        self.assertEqual(self.health.median_first_ms("inkling"), 500)
+
+
+if __name__ == "__main__":
+    unittest.main()
