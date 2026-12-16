@@ -46,6 +46,9 @@ Signatures as in the plan, plus:
   `Record.history_uncached: int`, `Record.skipped: int` as in the plan section on checking the translation.
 - `relay.pairs.recent(50) -> list[{"ts","tool","model","source","english"}]`, memory only.
 
+- A model has `first_output_timeout_s` to begin a stream while another candidate with a usable key is left. The last one,
+  and a model called by its own name, have all that is left of `total_wait_s`.
+
 ## Anthropic (Tasks 5-6)
 `view.py` and `convert.py`: pure functions on dicts, no I/O, inputs never mutated. Names and signatures as in the plan,
 plus `strip_thinking(body)`, `error_to_anthropic(status, text)` and `error_status(data) -> int | None`.
@@ -55,8 +58,8 @@ plus `strip_thinking(body)`, `error_to_anthropic(status, text)` and `error_statu
 - `support.MessagesSupport` is `relay.messages_support`: `expected(provider) -> bool` (go to /messages?) and
   `await probe(spec, key, limit_s) -> Probe(works, response, failure)` after a 404 or 405 from there. With
   `anthropic = "auto"` the tool's request is the test of /messages, and the probe asks /chat/completions. Works: ask
-  again, converted. 429, 5xx, timeout (`first_output_timeout_s`) or no connection: the tool gets that failure. Any other
-  refusal: the tool gets the 404 or 405 of /messages. Only "/messages gives 404 or 405 while /chat/completions works
+  again, converted. 429, 5xx, timeout (the time the model has to begin) or no connection: the tool gets that failure. Any
+  other refusal: the tool gets the 404 or 405 of /messages. Only "/messages gives 404 or 405 while /chat/completions works
   for the same model" is remembered, per provider, until the settings of the provider change or the relay stops.
 - `count.py` serves /messages/count_tokens: the server's count, else an estimate (UTF-8 bytes / 3). It is not recorded.
 - `Record.requested` is the name as Claude Code sent it; a suffix such as `[1m]` is ignored when the model is chosen.

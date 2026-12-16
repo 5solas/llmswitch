@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 import traceback
@@ -27,7 +28,7 @@ from llmswitch.keys import KeyProblem, usable_key
 from llmswitch.limiter import LimitTimeout
 from llmswitch.records import Record
 from llmswitch.relay import Relay
-from llmswitch.router import UnknownModel, resolve
+from llmswitch.router import Route, UnknownModel, resolve
 from llmswitch.translate.sse import split_events
 from llmswitch.translation import Question
 
@@ -63,6 +64,7 @@ class Reply:
     headers: list[tuple[bytes, bytes]] = field(default_factory=lambda: _JSON)
     error: str = ""
     failed: bool = False  # the model is at fault: count it, and let the next one try
+    own: bool = False  # in the relay's words, not in those of the model's server
 
 
 class _Refused(Exception):
@@ -87,6 +89,7 @@ class Exchange:
         self._ended = False
         self._stopped_by = "중계기를 멈췄습니다."
         self._rec = Record(ts=time.time(), id=uuid.uuid4().hex[:12], tool=tool)
+        self._asked: list[str] = []  # the models, in order
 
     # ---- lifecycle
 
@@ -189,7 +192,7 @@ class Exchange:
     def _own_reply(self, status: int, message: str, *, error: str = "", failed: bool = False) -> Reply:
         """An error in the relay's own words."""
         headers = [*_JSON, (b"retry-after", b"%d" % RETRY_AFTER_S)] if status == 503 else _JSON
-        return Reply(status, self._dialect.error(status, message), headers, error or message, failed)
+        return Reply(status, self._dialect.error(status, message), headers, error or message, failed, own=True)
 
     # ---- choosing the model
 
@@ -220,9 +223,26 @@ class Exchange:
         streaming = body.get("stream") is True
         deadline = self._arrived + (cfg.total_wait_s if streaming else WHOLE_ANSWER_S)
 
+        reply = await self._ask_in_turn(cfg, route, assigned, body, deadline)
+        if reply is None or not reply.own or reply.status not in (502, 503) or len(self._asked) < 2:
+            return reply  # other words of the relay, such as those about a refused key, are about one model
+        message = "%s 역할에 지정된 모델은 %s입니다. %s 모델에 차례로 물었지만 답한 모델이 없습니다. 마지막 이유: %s"
+        message %= (route.role, assigned, ", ".join(self._asked), reply.error)
+        if reply.status == 503 and streaming:
+            message += (
+                " 모델이 느린 날에는 config.toml의 first_output_timeout_s(다음 모델로 넘어가기 전에 기다리는 시간, "
+                "지금 %g초)를 늘리세요." % cfg.first_output_timeout_s
+            )
+        return self._own_reply(reply.status, message)
+
+    async def _ask_in_turn(
+        self, cfg: Config, route: Route, assigned: str, body: dict[str, Any], deadline: float
+    ) -> Reply | None:
+        relay = self._relay
         question = Question(relay.translation, relay.pairs, self._dialect, body)
         reply = None
         missing = ""
+        last = next((name for name in reversed(route.candidates) if _has_key(cfg.models[name])), None)
         for name in route.candidates:
             spec = cfg.models[name]
             try:
@@ -244,7 +264,9 @@ class Exchange:
             finally:
                 self._rec.wait_ms += int((time.monotonic() - queued) * 1000)
             try:
-                reply, english = await self._ask(cfg, spec, key, question, prepared, deadline, check)
+                # Whoever could take over gets a chance in time. Without anyone else, a slow answer is better than none.
+                patience = math.inf if name == last else cfg.first_output_timeout_s
+                reply, english = await self._ask(cfg, spec, key, question, prepared, deadline, patience, check)
             finally:
                 ticket.release()  # before the next model's slot is asked for
             if english is not None:
@@ -262,6 +284,7 @@ class Exchange:
         self._rec.model = spec.name
         self._rec.upstream_model = spec.model_id
         self._rec.fallback_from = fallback_from
+        self._asked.append(spec.name)
 
     # ---- one attempt
 
@@ -273,11 +296,12 @@ class Exchange:
         question: Question,
         body: dict[str, Any],
         deadline: float,
+        patience: float,
         check: bool,
     ) -> tuple[Reply | None, AnswerCheck | None]:
         """Ask one model. For Claude Code again in another form, when the server refused only the form of the request.
 
-        Returns the same as ``_stream``.
+        The model gets ``patience`` seconds to begin a stream. Returns the same as ``_stream``.
         """
         support = self._relay.messages_support
         wire = self._dialect  # the one this server understands
@@ -288,13 +312,13 @@ class Exchange:
             question.inspect(request.content, self._rec, moved=wire.moves_texts)
             english = None
             if body.get("stream") is True:
-                reply, english = await self._stream(cfg, spec, key, wire, request, deadline, check)
+                reply, english = await self._stream(cfg, spec, key, wire, request, deadline, patience, check)
             else:
                 reply = await self._whole(spec, key, wire, request, deadline)
             if reply is None or wire is not ANTHROPIC:
                 return reply, english
             if reply.status in (404, 405):
-                reply = await self._without_messages(cfg, spec, key, reply, deadline)
+                reply = await self._without_messages(cfg, spec, key, reply, deadline, patience)
                 if reply is not None:
                     return reply, english
                 wire = CONVERTING
@@ -305,22 +329,27 @@ class Exchange:
             body = other
 
     async def _without_messages(
-        self, cfg: Config, spec: ModelSpec, key: str, refusal: Reply, deadline: float
+        self, cfg: Config, spec: ModelSpec, key: str, refusal: Reply, deadline: float, patience: float
     ) -> Reply | None:
         """After a 404 or 405 from /messages: None when only that address is missing, else what to tell the tool.
 
         ``refusal`` is passed on unless the server failed in a way that may be gone with the next request.
         A tool tries again after such a failure, but takes a 404 for a model that does not exist.
         """
-        try:
-            async with asyncio.timeout(deadline - time.monotonic()):
-                probe = await self._relay.messages_support.probe(spec, key, cfg.first_output_timeout_s)
-        except TimeoutError:
-            return self._too_late(deadline)
-        if probe.works:
-            return None
-        if isinstance(probe.failure, TimeoutError):
-            return self._too_slow(cfg, spec)
+        began = time.monotonic()
+        until = min(began + patience, deadline)
+        while True:
+            left = until - time.monotonic()
+            try:
+                async with asyncio.timeout(left):
+                    probe = await self._relay.messages_support.probe(spec, key, left)
+            except TimeoutError:
+                return self._no_start(cfg, spec, began, until, deadline)
+            if probe.works:
+                return None
+            if not isinstance(probe.failure, TimeoutError):
+                break
+            # Another request with less time had begun this probe, or the two limits ended at the same moment.
         if probe.failure is not None:
             return self._unreachable(spec, probe.failure)
         if probe.response is None:
@@ -366,6 +395,7 @@ class Exchange:
         wire: Dialect,
         request: UpstreamRequest,
         deadline: float,
+        patience: float,
         check: bool,
     ) -> tuple[Reply | None, AnswerCheck | None]:
         """Wait for the first output, then pass everything on. Only before that may another model take over.
@@ -375,7 +405,7 @@ class Exchange:
         client = self._relay.client
         outgoing = client.build_request("POST", request.url, content=request.content, headers=request.headers)
         began = time.monotonic()
-        until = min(began + cfg.first_output_timeout_s, deadline)
+        until = min(began + patience, deadline)
         response: httpx.Response | None = None
         reading: asyncio.Task[None] | None = None
         whole = False
@@ -389,9 +419,7 @@ class Exchange:
                     reading = asyncio.create_task(feed.fill())
                     head, problem = await self._first_output(spec, key, feed)
             except TimeoutError:
-                if until == deadline:  # the model did not get its full time
-                    return self._too_late(deadline), None
-                return self._too_slow(cfg, spec), None
+                return self._no_start(cfg, spec, began, until, deadline), None
             except _BROKEN as exc:
                 return self._unreachable(spec, exc), None
             if problem is not None:
@@ -509,14 +537,19 @@ class Exchange:
     # ---- what went wrong
 
     def _too_late(self, deadline: float) -> Reply:
-        seconds = deadline - self._arrived
-        return self._own_reply(
-            503, "%g초 안에 답을 시작한 모델이 없습니다. 잠시 뒤 다시 시도하세요." % round(seconds, 1)
-        )
+        """The time of a whole answer is over."""
+        seconds = round(deadline - self._arrived, 1)
+        return self._own_reply(503, "%g초 안에 답을 끝낸 모델이 없습니다. 잠시 뒤 다시 시도하세요." % seconds)
 
-    def _too_slow(self, cfg: Config, spec: ModelSpec) -> Reply:
-        message = "%s 모델이 %g초 안에 답을 시작하지 않았습니다." % (spec.name, cfg.first_output_timeout_s)
-        return self._own_reply(503, message, failed=True)
+    def _no_start(self, cfg: Config, spec: ModelSpec, began: float, until: float, deadline: float) -> Reply:
+        """The model has not begun a stream. It is at fault only when it had the time that any model gets."""
+        limit, setting = cfg.first_output_timeout_s, "first_output_timeout_s"
+        if until == deadline:
+            limit, setting = round(deadline - self._arrived, 1), "total_wait_s"
+        where = "(config.toml의 %s)" % setting if limit == getattr(cfg, setting) else ""  # not for a whole answer
+        message = "%s 모델이 %g초 안에 답을 시작하지 않았습니다%s. 잠시 뒤 다시 시도하세요." % (spec.name, limit, where)
+        failed = until < deadline or deadline - began >= cfg.first_output_timeout_s
+        return self._own_reply(503, message, failed=failed)
 
     def _no_answer(self, spec: ModelSpec) -> Reply:
         return self._own_reply(502, "%s 모델의 서버가 답 없이 연결을 끝냈습니다." % spec.name, failed=True)
@@ -557,6 +590,14 @@ def _parse(raw: bytes) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise _Refused(400, "요청 내용을 읽을 수 없습니다. JSON 형식이 아닙니다.")
     return body
+
+
+def _has_key(spec: ModelSpec) -> bool:
+    try:
+        usable_key(spec)
+    except KeyProblem:
+        return False
+    return True
 
 
 def _key_hint(spec: ModelSpec, status: int) -> str:

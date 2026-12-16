@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 import unittest
 from collections.abc import Awaitable, Callable
 from unittest import mock
@@ -26,6 +27,10 @@ def failing(**statuses: int) -> Callable[[Call], Awaitable[None]]:
 
 async def stay_silent(call: Call) -> None:
     await call.closed.wait()
+
+
+async def cut_off(call: Call) -> None:
+    call.drop()
 
 
 class TestRouting(RelayCase):
@@ -243,11 +248,88 @@ class TestFirstOutput(RelayCase):
         self.assertEqual(self.relay.health._models["nemotron"].failures, 0)  # it did not get its full time
 
     async def test_direct_name_that_stays_silent(self):
+        """Nobody can take over, so it gets all the time there is. Having had its full time, it counts as failing."""
         self.upstream.answer = stay_silent
-        await self.start_relay(first_output_timeout_s=0.2)
+        await self.start_relay(first_output_timeout_s=0.2, total_wait_s=0.8)
+        started = time.monotonic()
         response = await self.post(chat("inkling"))
+        self.assertGreaterEqual(time.monotonic() - started, 0.7)
         self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
+        self.assertIn("inkling", response.json()["error"]["message"])
+        self.assertIn(
+            "0.8초 안에 답을 시작하지 않았습니다(config.toml의 total_wait_s)", response.json()["error"]["message"]
+        )
         self.assertEqual(self.relay.health._models["inkling"].failures, 1)
+
+    async def test_the_last_model_may_use_the_time_that_is_left(self):
+        async def slow(call: Call) -> None:
+            await asyncio.sleep(0.7)
+            await answer_ok(call)
+
+        self.upstream.answer = slow
+        await self.start_relay(first_output_timeout_s=0.3, total_wait_s=5)
+        with self.subTest("a role: the others had their time"):
+            response = await self.post(chat("lead"))
+            self.assertEqual((response.status_code, content_of(response.content)), (200, "from gemma"))
+            self.assertEqual(self.upstream.models_called(), ["nemotron", "inkling", "gemma"])
+        with self.subTest("a model called by its own name"):
+            response = await self.post(chat("inkling"))
+            self.assertEqual((response.status_code, content_of(response.content)), (200, "from inkling"))
+            self.assertGreaterEqual((await self.record())["first_ms"], 600)
+
+    async def test_models_without_a_key_do_not_count_as_left(self):
+        async def slow(call: Call) -> None:
+            await asyncio.sleep(0.7)
+            await answer_ok(call)
+
+        self.upstream.answer = slow
+        self.write_config()
+        other = '[providers.other]\nbase_url = "%s"\napi_key_env = "LLMSWITCH_TEST_MISSING"\n' % self.upstream.base_url
+        text = self.cfg_path.read_text(encoding="utf-8").replace("[models.nemotron]", other + "[models.nemotron]")
+        for name in ("gemma", "inkling"):
+            text = text.replace('"org/%s"' % name, '"org/%s"\nprovider = "other"' % name)
+        with mock.patch.object(type(self), "write_config", lambda case, **values: None):
+            text = text.replace("first_output_timeout_s = 5", "first_output_timeout_s = 0.3")
+            self.cfg_path.write_text(text, encoding="utf-8")
+            await self.start_relay()
+        response = await self.post(chat("lead"))
+        self.assertEqual((response.status_code, content_of(response.content)), (200, "from nemotron"))
+
+    async def test_signs_of_life_during_the_longer_wait(self):
+        """Those of the server do not end it, and once the answer has begun the tool gets the relay's own."""
+
+        async def answer(call: Call) -> None:
+            await call.start()
+            for _ in range(8):
+                await call.chunk(b": still alive\n\n")
+                await asyncio.sleep(0.1)
+            await call.event(delta(content="late"))
+            await asyncio.sleep(0.5)
+            await call.event(finish())
+            await call.end()
+
+        self.upstream.answer = answer
+        await self.start_relay(first_output_timeout_s=0.3, total_wait_s=5)
+        with mock.patch.object(exchange, "KEEPALIVE_S", 0.1):
+            response = await self.post(chat("gemma"))
+        self.assertEqual((response.status_code, content_of(response.content)), (200, "late"))
+        self.assertEqual(response.content.count(b": still alive\n\n"), 8)
+        self.assertGreaterEqual(response.content.partition(b"late")[2].count(b": keep-alive\n\n"), 2)
+
+    async def test_refusal_names_the_assigned_model_and_all_that_were_asked(self):
+        for answer, status, reason in ((stay_silent, 503, "total_wait_s"), (cut_off, 502, "연결")):
+            with self.subTest(status=status):
+                self.upstream.answer = answer
+                if status == 503:
+                    await self.start_relay(first_output_timeout_s=0.2, total_wait_s=0.8)
+                response = await self.post(chat("lead"))
+                self.assertEqual(response.status_code, status)
+                message = response.json()["error"]["message"]
+                self.assertIn("지정된 모델은 nemotron", message)
+                self.assertIn("nemotron, inkling, gemma 모델", message)
+                self.assertIn(reason, message)
+                self.assertEqual("first_output_timeout_s" in message, status == 503)
+                self.assertEqual((await self.record())["error"], message)
 
 
 class TestRelaying(RelayCase):
