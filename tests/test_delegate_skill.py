@@ -54,6 +54,23 @@ class TestSkillText(unittest.TestCase):
         for wanted in ("background=true", "notify=true", "git worktree add", "git push", "exit code", "git diff"):
             self.assertIn(wanted, self.text)
 
+    def step(self, number: int) -> str:
+        """One numbered section, with line breaks as spaces."""
+        return " ".join(re.split(r"^## \d+\. ", self.text, flags=re.MULTILINE)[number].split())
+
+    def test_a_refused_extra_command_does_not_fail_a_finished_job(self) -> None:
+        check = self.step(5)
+        self.assertNotRegex(check, r"`permission_denials` is (?:also )?empty")
+        self.assertRegex(check, r"`permission_denials`[^.]*not a failure")
+        self.assertRegex(check, r"`is_error` is `false`")
+
+    def test_a_check_command_with_special_characters_goes_into_a_script(self) -> None:
+        task = self.step(3)
+        for wanted in ("quotes", "`$`", "parentheses", "`../run-<id>/check.sh`", "`sh <run folder>/check.sh`"):
+            self.assertIn(wanted, task)
+        self.assertIn('--allowedTools "Bash(<check command>)"', self.step(4))
+        self.assertIn("`sh <run folder>/check.sh`", self.step(4))
+
     def test_is_english_and_has_a_matching_name(self) -> None:
         self.assertRegex(self.text, r"\A---\nname: delegate-cli\ndescription: .+\n")
         self.assertIsNone(re.search(r"[가-힣]", self.text))
