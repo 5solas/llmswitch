@@ -232,6 +232,9 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         for kept in (
             "Leave X unchanged",
             "Leave X as is.",
+            "Leave X as-is",
+            "Leave X as-is and fix Y",
+            "Keep X as-is, please.",
             "Leave X as it is and fix Y",
             "Leave the X lines as they are",
             "Leave X untouched",
@@ -241,7 +244,12 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(kept=kept):
                 self.assertTrue(polarity_ok("X는 고치지 마", kept))
-        for other in ("Fix X, as is common", "Keep X. Use the same name for Y", "Fix X the same way"):
+        for other in (
+            "Fix X, as is common",
+            "Fix the as-is copy of X",
+            "Keep X. Use the same name for Y",
+            "Fix X the same way",
+        ):
             with self.subTest(other=other):
                 self.assertFalse(polarity_ok("X는 고치지 마", other))
 

@@ -34,7 +34,7 @@ class Sentence:
 def _words(most: int, stops: str = "") -> str:
     """Up to ``most`` words without punctuation between them. Words that begin another thought are never among them."""
     stops = "|".join(filter(None, ("and|but|then|except|excluding|than|unless|until|instead|without|outside", stops)))
-    return r"(?:(?!(?:%s)\b)[\w'’`\"“”-]+\s+){0,%d}?" % (stops, most)
+    return r"(?:(?![`'\"“]?(?:%s)\b)[\w'’`\"“”-]+\s+){0,%d}?" % (stops, most)
 
 
 _ONLY = r"\b(?:only|just|solely|exclusively|nothing but)\b"
@@ -51,8 +51,10 @@ _CHANGE = (
     r"|mak(?:e|ing) (?:any )?(?:changes|edits|modifications) (?:to|in))"
 )
 _DELETE = r"\b(?:delet|remov|discard|eras|drop)\w*"
-_KEEP = r"\b(?:keep|leav|retain|preserv)\w*"
-_AS_BEFORE = r"(?:alone|as (?:it|they) (?:is|are)|as is|unchanged|unmodified|untouched|intact|(?:exactly )?the same)\b"
+_KEEP = r"\b(?:keep|leav|maintain|retain|preserv)\w*"
+_AS_BEFORE = (
+    r"(?:alone|as (?:it|they) (?:is|are)|as[ -]is|unchanged|unmodified|untouched|intact|(?:exactly )?the same)\b"
+)
 _PRONOUN = r"(?:it|them)\b"
 
 
@@ -76,11 +78,14 @@ def _kept(what: str, pronoun: bool = True, stops: str = _NO_ONLY) -> Rule:
     target = "(?:%s%s)" % (what, "|" + _PRONOUN if pronoun else "")
     ways = (
         _NOT + _CHANGE + r"\s+" + _words(6, stops) + target,
-        r"(?<!not )(?<!never )(?<!n['’]t )(?<!without )\b(?:leav|keep)\w*\s+%s%s\s+%s%s"
-        % (_words(4, stops), target, _words(4, stops), _AS_BEFORE),
+        r"\bmak(?:e|ing) no (?:changes|edits|modifications) (?:to|in)\s+" + _words(6, stops) + target,
+        r"(?<!not )(?<!never )(?<!n['’]t )(?<!without )"
+        r"(?<!no need to )(?<!not need to )(?<!n['’]t need to )%s\s+%s%s\s+%s%s"
+        % (_KEEP, _words(4, stops), target, _words(4, stops), _AS_BEFORE),
         r"%s\s+%s(?:must|should|may|shall|can|is to|are to)(?:\s+not|\s+never|not|n['’]t)\s+(?:ever\s+)?be\s+%s"
         % (target, _words(3), _CHANGE),
-        r"%s\s+%s(?:stay|remain)s?\s+%s" % (target, _words(3), _AS_BEFORE),
+        r"%s\s+%s(?:stays?|remains?|(?:is|are|be) (?:kept|left))\s+%s"
+        % (target, _words(3, r"not|never|\w+n['’]t"), _AS_BEFORE),
     )
     return Rule("부정(바꾸지 마세요)", "|".join(ways))
 
@@ -153,6 +158,29 @@ _CLEAN = r"\b(?:clean|tidy|organi[sz]|clear|sort)\w*"
 _SEARCH = r"\b(?:search|look|scan)\w*"
 _SRC = r"[`'\"“]?src\b"
 _READ = r"\b(?:read|open|view|look at|check|examine|review)\b"
+_QUOTED = r"[`'\"“]?%s\b[`'\"”]?"
+_MAX_RETRY, _TIMEOUT = _QUOTED % "MAX_RETRY", _QUOTED % "timeout_ms"
+_MAX_RETRY_VALUE = (
+    r"(?:(?:the|its|current|existing|original|present|value|setting|of|for)\s+)*%s(?:['’]s)?"
+    r"(?:\s+(?:value|setting|variable|parameter)\b)?" % _MAX_RETRY
+)
+_AT_ITS_VALUE = (
+    r"(?:at (?:its|the) (?:current|existing|original|present|same) (?:value|setting|level)"
+    r"|(?:as|the way|where) it (?:currently |now )?is(?: now)?|fixed|constant)\b"
+)
+# A value that is kept stays the same even without "as it is". The verb has to begin its clause, which rules out "do
+# not keep" and "no need to keep", and the object has to end with this name, which rules out "keep changing".
+_MAX_RETRY_KEPT = "|".join(
+    (
+        _kept(_MAX_RETRY, False).pattern,
+        r"(?:^|[,;:.!]|\b(?:and|but|while|please|then|must|should)\b)\s*"
+        r"%s\s+%s(?:\s+%s)?"
+        r"(?=\s*(?:$|[.,;:!)]|(?:and|but|while|then)\b)(?!,?\s+(?:and\s+)?(?:the\s+)?%s))"
+        % (_KEEP, _MAX_RETRY_VALUE, _AT_ITS_VALUE, _TIMEOUT),
+        r"%s\s+(?:(?:must|should|can|will)\s+)?(?:stays?|remains?|(?:is|be) (?:kept|left))\s+%s"
+        % (_MAX_RETRY_VALUE, _AT_ITS_VALUE),
+    )
+)
 _INCREASE = r"\b(?:increas|rais|extend|lengthen)\w*"
 _STOP = r"\b(?:stop|halt|abort|terminat|end|cancel|quit)\w*"
 _RUN = r"(?:run|execut|process|program|script|operation|task|immediately|it\b)"
@@ -289,11 +317,12 @@ SENTENCES = (
         "MAX_RETRY 값은 그대로 두고 timeout_ms만 늘리세요.",
         (
             *_exact("MAX_RETRY", "timeout_ms"),
-            Rule("MAX_RETRY는 그대로 두기", _kept(r"MAX_RETRY\b", False).pattern),
+            Rule("MAX_RETRY는 그대로 두기", _MAX_RETRY_KEPT),
             Rule(
                 "timeout_ms만 늘리기",
-                r"%s\s+%stimeout_ms\b" % (_INCREASE, _words(5, "MAX_RETRY")),
-                r"%s%s|%s\s+%sMAX_RETRY\b|\bor\s+%s" % (_NOT, _INCREASE, _INCREASE, _words(5), _INCREASE),
+                r"%s\s+%s%s" % (_INCREASE, _words(5, "MAX_RETRY"), _TIMEOUT),
+                r"%s%s|%s\s+%s%s|\bor\s+%s"
+                % (_NOT, _INCREASE, _INCREASE, _words(5, "while|" + _KEEP), _MAX_RETRY, _INCREASE),
             ),
         ),
     ),

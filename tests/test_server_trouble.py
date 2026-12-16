@@ -264,7 +264,7 @@ class TestCertificates(NetworkCase):
 
 class TestClient(unittest.IsolatedAsyncioTestCase):
     async def test_the_shared_client_outlives_a_proxy_it_cannot_use(self) -> None:
-        """Made as the relay makes its one client. Only the servers behind that proxy are out of reach."""
+        """Only the servers behind that proxy are out of reach. The options are like those of the relay's own client."""
         options: dict[str, Any] = {
             "limits": httpx.Limits(max_connections=None),
             "timeout": httpx.Timeout(None, connect=5),
