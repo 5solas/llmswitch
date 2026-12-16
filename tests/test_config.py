@@ -412,6 +412,31 @@ class FileTest(ConfigCase):
                 self.assertIn("providers", found)
                 self.assertNotIn("두 번", found)
 
+    def test_the_singular_advice_stands_alone(self) -> None:
+        """Nothing else is wrong with these files, and other mistakes in them are still named."""
+        singular = MINIMAL.replace("[providers.corp]", "[provider.corp]")
+        without_choice = singular.replace('provider = "corp"\n', "")
+        for text in (singular, without_choice, without_choice.replace('"org/small"', '"org/small"\nprovider = "corp"')):
+            with self.subTest(text=text[:60]):
+                self.assertIn("[providers.이름]", self.problem(text))
+        found = self.problems(without_choice.replace("/v1", "/v2").replace("[routing]", "[routing]\nzzz = 1"))
+        self.assertEqual(
+            [line.partition(":")[0] for line in found], ["provider", "providers.corp.base_url", "routing.zzz"]
+        )
+
+    def test_the_singular_advice_does_not_hide_another_mistake(self) -> None:
+        for text, line in (
+            ("provider = hunter2\n[provider.corp]\n", 1),
+            ("[provider.corp]\nkey = hunter2\n", 2),
+            ("[provider.corp\n", 1),
+            ("[provider.corp]\n[limits]\n[limits]\n", 3),
+        ):
+            with self.subTest(text=text[:40]):
+                problem = self.problem(text)
+                self.assertIn("%d번째 줄" % line, problem)
+                self.assertNotIn("[provider", problem)
+                self.assertNotIn("hunter2", problem)
+
     def test_sampling_must_be_json(self) -> None:
         for value in ("1979-05-27", "nan", "inf", "-inf", "[1, nan]", "{ a = 1979-05-27T07:32:00Z }"):
             with self.subTest(value=value):
@@ -425,6 +450,26 @@ class FileTest(ConfigCase):
         for text in ("x = " + "9" * 10000 + "\n", "x = " + "[" * 100000 + "\n", "x = " + "{a=" * 20000 + "\n"):
             with self.subTest(text=text[:12]):
                 self.assertTrue(self.problems(text))
+
+    def test_numbers_too_long_to_use_are_config_errors(self) -> None:
+        digits, hexadecimal = "9" * 400, "0x" + "f" * 6000  # Python cannot turn the second one into text
+        for change, path in (
+            (("first_output_timeout_s = 75", "first_output_timeout_s = " + digits), "routing.first_output_timeout_s"),
+            (("total_wait_s = 240", "total_wait_s = " + hexadecimal), "routing.total_wait_s"),
+            (("context = 262144", "context = 262144\noutput = " + hexadecimal), "models.nemotron.output"),
+            (("context = 262144", "context = " + hexadecimal), "models.nemotron.context"),
+            (("context = 262144", "context = 262144\nparallel = " + hexadecimal), "models.nemotron.parallel"),
+            (("context = 262144", "context = 262144\nsampling = { x = %s }" % hexadecimal), "models.nemotron.sampling"),
+        ):
+            with self.subTest(path=path):
+                problem = self.problem(self.edited(change))
+                self.assertTrue(problem.startswith(path + ": "), problem[:200])
+                self.assertLess(len(problem), 300)
+
+    def test_tables_nested_without_end_are_a_config_error(self) -> None:
+        for depth in (900, 5000):
+            with self.subTest(depth=depth):
+                self.assertTrue(self.problems(MINIMAL + "[models%s]\n" % (".a" * depth)))
 
     def test_other_encodings(self) -> None:
         for encoding in ("cp949", "utf-16"):
@@ -499,10 +544,20 @@ class StoredEnvTest(unittest.TestCase):
         )
         self.assertEqual(winenv.stored_env("B", read), "")
 
+    def test_the_values_of_user_and_machine_can_be_told_apart(self) -> None:
+        values = {("HKEY_CURRENT_USER", "A"): "user", ("HKEY_LOCAL_MACHINE", "A"): "machine"}
+
+        def read(hive: str, path: str, name: str) -> str:
+            return values.get((hive, name), "")
+
+        self.assertEqual(winenv.saved_env("A", read), ("user", "machine"))
+        self.assertEqual(winenv.saved_env("B", read), ("", ""))
+
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_reads_the_real_machine_environment(self) -> None:
         """Read only: these two variables exist on every Windows installation."""
         self.assertEqual(winenv.stored_env("OS"), "Windows_NT")
+        self.assertEqual(winenv.saved_env("OS")[1], "Windows_NT")
         self.assertNotIn("%", winenv.stored_env("windir"))
         self.assertEqual(winenv.stored_env("LLMSWITCH_NO_SUCH_VARIABLE"), "")
 

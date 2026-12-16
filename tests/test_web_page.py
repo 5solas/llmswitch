@@ -87,6 +87,17 @@ KEYS_DRIVER = """
     press("Enter");
     await until(() => done().includes("minimax"), "answer to Enter");
     seen.enter = [lead().value];
+    // In Edge the default action of Enter on a closed list is to open it.
+    const enter = () => {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      lead().dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const nothingToConfirm = enter();
+    arrow("nemotron");
+    const confirming = enter();
+    await until(() => done().includes("nemotron"), "answer to the second Enter");
+    seen.opens = [!nothingToConfirm, !confirming];
     arrow("inkling");
     await pause(200);
     lead().blur();
@@ -357,11 +368,12 @@ class RoleCardTest(unittest.TestCase):
             {
                 "passing": ["minimax", True],
                 "enter": ["minimax"],
+                "opens": [True, False],
                 "blur": ["inkling"],
                 "mouse": ["nemotron"],
             },
         )
-        self.assertEqual(self.server.writes, ["minimax", "inkling", "nemotron"])
+        self.assertEqual(self.server.writes, ["minimax", "nemotron", "inkling", "nemotron"])
 
     def test_a_list_opened_after_an_arrow_key_applies_when_it_closes(self) -> None:
         self.assertEqual(self.run_page(OPEN_KEYS_DRIVER), {"focus": True})

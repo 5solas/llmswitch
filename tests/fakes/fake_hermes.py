@@ -22,6 +22,7 @@ class FakeCommands:
         self.refuse: set[str] = set()  # `config set` of these keys exits 1
         self.ignore: set[str] = set()  # `config set` of these keys says yes and changes nothing
         self.interrupt: set[str] = set()  # Ctrl+C while these keys are being set
+        self.get_answers: dict[str, list[ProcResult]] = {}  # what the next `config get` calls of a section return
         self.opencode_status: str | None = None  # printed by `opencode service status`; None: not installed
 
     @property
@@ -52,6 +53,8 @@ class FakeCommands:
         if argv[1:3] == ["config", "unset"]:
             return self._unset(argv)
         if argv[1:3] == ["config", "get"] and argv[4:] == ["--json"]:
+            if self.get_answers.get(argv[3]):
+                return self.get_answers[argv[3]].pop(0)
             found = self.settings.get(argv[3])
             if found is None:
                 return ProcResult(argv, 1, "", "Config key not set: %s" % argv[3], 0.0)

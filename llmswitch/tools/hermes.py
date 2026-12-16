@@ -89,7 +89,7 @@ def build(cfg: Config, home: Path, run: RunCommand = proc.run) -> list[Change]:
 
 
 def write_settings(change: Change, run: RunCommand) -> None:
-    """Run the calls in order, then read the values back. Raises naming the keys that did not take.
+    """Run the calls in order, then read the values back. Raises naming what did not take or could not be read.
 
     Nothing Hermes prints is repeated: for a damaged file it quotes lines, which may hold keys.
     """
@@ -102,9 +102,18 @@ def write_settings(change: Change, run: RunCommand) -> None:
         result = hermesset.unset_keys([key], run, hermes_cmd=COMMAND, env=env)[0]
         if not result.ok and "not set" not in result.message:
             raise _refused(key, result)
-    wrong = _not_taken(change.settings, run, env)
+    wrong, unread = _read_back(change.settings, run, env)
+    problems = []
     if wrong:
-        raise InstallError("Hermes에 저장했지만 값이 반영되지 않은 설정이 있습니다: %s" % ", ".join(wrong))
+        problems.append("Hermes에 저장했지만 값이 반영되지 않은 설정이 있습니다: %s" % ", ".join(wrong))
+    if unread:
+        problems.append(
+            "Hermes에 저장한 값을 다시 읽지 못해 맞는지 확인하지 못했습니다(두 번 시도). 값이 틀렸다는 뜻은 아닙니다. "
+            "다음 명령이 답하는지 확인한 뒤 llm install을 다시 실행하세요.\n%s"
+            % "\n".join("  %s config get %s --json  (%s)" % (COMMAND, name, why) for name, why in unread.items())
+        )
+    if problems:
+        raise InstallError("\n".join(problems))
 
 
 def routes(cfg: Config, home: Path) -> list[tuple[str, bool]]:
@@ -193,23 +202,42 @@ def _refused(key: str, result: hermesset.SetResult) -> InstallError:
     )
 
 
-def _not_taken(settings: list[HermesSetting], run: RunCommand, env: dict[str, str] | None) -> list[str]:
-    """The keys whose value, as Hermes itself reads it, is not the one we set."""
+def _read_back(
+    settings: list[HermesSetting], run: RunCommand, env: dict[str, str] | None
+) -> tuple[list[str], dict[str, str]]:
+    """The keys whose value, as Hermes itself reads it, is not the one we set, and why a section could not be read."""
     sections: dict[str, Any] = {}
+    unread: dict[str, str] = {}
     for name in dict.fromkeys(setting.key.split(".")[0] for setting in settings):
-        result = run([COMMAND, "config", "get", name, "--json"], timeout=30, env=env)
-        try:
-            sections[name] = json.loads(result.stdout.strip().split("\n")[-1]) if result.ok else None
-        except ValueError:
-            sections[name] = None
+        sections[name], why = _section(name, run, env)
+        if why:  # often only a slow start
+            sections[name], why = _section(name, run, env)
+        if why:
+            unread[name] = why
     wrong = []
     for setting in settings:
-        node: Any = sections
-        for part in setting.key.split("."):
+        first, *rest = setting.key.split(".")
+        node = sections[first]
+        for part in rest:
             node = node.get(part) if isinstance(node, dict) else None
-        if hermesset.format_value(node) != hermesset.format_value(setting.value):
+        if first not in unread and hermesset.format_value(node) != hermesset.format_value(setting.value):
             wrong.append(setting.key)
-    return wrong
+    return wrong, unread
+
+
+def _section(name: str, run: RunCommand, env: dict[str, str] | None) -> tuple[Any, str]:
+    """One top-level section, None when it is not set, and in Korean why the command gave no answer, or ""."""
+    result = run([COMMAND, "config", "get", name, "--json"], timeout=30, env=env)
+    if result.error:
+        return None, "실행되지 않음"
+    if result.timed_out:
+        return None, "제한 시간 안에 답이 없음"
+    if not result.ok:
+        return None, "" if "not set" in result.stderr + result.stdout else "오류 번호 %s" % result.returncode
+    try:
+        return json.loads(result.stdout.strip().split("\n")[-1]), ""
+    except ValueError:
+        return None, "알아볼 수 없는 답"
 
 
 def _leads_to_relay(values: dict[str, str], main_ok: bool) -> bool:

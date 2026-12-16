@@ -64,6 +64,7 @@ class CliCase(unittest.TestCase):
         self.cfg_path = self.home / "config.toml"
         self.enterContext(mock.patch.dict(os.environ, {"LLMSWITCH_CONFIG": str(self.cfg_path)}))
         self.enterContext(mock.patch.object(winenv, "stored_env", lambda name: ""))
+        self.enterContext(mock.patch.object(winenv, "saved_env", lambda name: ("", "")))
         self.enterContext(mock.patch.object(remote, "PORT", self.enterContext(unused_port())))
         write_config(self.cfg_path)
 

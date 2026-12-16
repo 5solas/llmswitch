@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from llmswitch import winenv
 from llmswitch.errors import ConfigError
-from llmswitch.tomltable import Table, read_toml
+from llmswitch.tomltable import SINGULAR_PROVIDER, Table, read_toml, unreadable_value
 
 ROLES = ("lead", "build", "quick", "review")
 THINKING_LEVELS = ("off", "low", "medium", "high", "default")
@@ -25,6 +25,7 @@ PORT = 8791
 HOME_ENV = "LLMSWITCH_HOME"  # stands in for "~" (tests)
 CONFIG_ENV = "LLMSWITCH_CONFIG"  # path of config.toml
 MAX_PARALLEL = 512
+MAX_TOKENS = 100_000_000  # far above every model; a longer number is a slip that could not even be shown
 
 # The keys each table may hold. Any other key is reported, so a typo is never silently ignored.
 _TOP_KEYS = ("provider", "providers", "models", "presets", "routing", "limits", "translation")
@@ -128,20 +129,27 @@ def default_config_path(env: Mapping[str, str] | None = None) -> Path:
 def load_config(path: Path) -> Config:
     """Parse and validate. Raises ``ConfigError`` listing every problem at once, in Korean."""
     path = Path(path)
+    try:
+        return _load(path)
+    except ValueError, OverflowError, RecursionError:  # whatever a strange value breaks, the relay has to go on
+        raise unreadable_value(path) from None
+
+
+def _load(path: Path) -> Config:
     problems: list[str] = []
     root = Table(read_toml(path), "", _TOP_KEYS, problems)
     limits = root.table("limits", _LIMITS_KEYS)
     parallel = limits.integer("parallel", 24, 1, MAX_PARALLEL)
     lead_extra = limits.integer("lead_extra", 2, 0, MAX_PARALLEL)
 
+    singular = root.data.get("provider")
+    if isinstance(singular, dict):
+        # Read as it was meant, so that nothing else in the file looks wrong because of it.
+        root.problem("provider", SINGULAR_PROVIDER)
+        plural = root.data.get("providers")
+        root.data = {**root.data, "providers": {**singular, **(plural if isinstance(plural, dict) else {})}}
     providers = {name: _provider(name, table) for name, table in root.named_tables("providers", _PROVIDER_KEYS).items()}
-    if isinstance(root.data.get("provider"), dict):
-        root.problem(
-            "provider", "[provider.이름]이 아니라 [providers.이름]으로 적어야 합니다. providers 끝의 s를 붙이세요."
-        )
-        default_provider = ""
-    else:
-        default_provider = root.choice("provider", providers)
+    default_provider = "" if isinstance(singular, dict) else root.choice("provider", providers)
     models = {
         name: _model(name, table, providers, default_provider, parallel)
         for name, table in root.named_tables("models", _MODEL_KEYS).items()
@@ -234,17 +242,19 @@ def _model(
         sampling = {}
     try:
         json.dumps(sampling, allow_nan=False)
-    except TypeError, ValueError:  # a date, nan or inf: the relay could not send it to the model
-        table.problem("sampling", "숫자, 글자, true/false만 쓸 수 있습니다. 날짜나 nan, inf는 쓸 수 없습니다.")
+    except TypeError, ValueError:  # a date, nan, inf or thousands of digits: the relay could not send it to the model
+        table.problem(
+            "sampling", "숫자, 글자, true/false만 쓸 수 있습니다. 날짜, nan, inf나 지나치게 긴 숫자는 쓸 수 없습니다."
+        )
         sampling = {}
     return ModelSpec(
         name=name,
         provider=providers.get(provider) or Provider(provider, ""),  # the latter only next to a reported problem
         model_id=table.text("model_id", '서버가 쓰는 모델 이름을 적으세요. 예: "google/gemma-4-26B-A4B-it"'),
         thinking=table.choice("thinking", THINKING_LEVELS, "default"),
-        context=table.integer("context", 262144, 1),
+        context=table.integer("context", 262144, 1, MAX_TOKENS),
         translate=table.flag("translate", False),
-        output=table.integer("output", 16384, 1),
+        output=table.integer("output", 16384, 1, MAX_TOKENS),
         thinking_style=table.choice("thinking_style", THINKING_STYLES, "effort"),
         parallel=table.integer("parallel", parallel, 1, MAX_PARALLEL),
         sampling=sampling,

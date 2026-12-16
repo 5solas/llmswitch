@@ -113,17 +113,45 @@ def _in_background(work: Coroutine[Any, Any, None]) -> None:
 
 
 class _Unusable(httpx.AsyncBaseTransport):
-    def __init__(self, setting: str) -> None:
+    """Fails every request, except those that go around the proxies anyway: they are sent over ``direct``."""
+
+    def __init__(self, setting: str, direct: httpx.AsyncHTTPTransport | None = None) -> None:
         self._setting = setting
+        self._direct = direct
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        # A broken NO_PROXY does not tell which servers these are, apart from those on this computer.
+        around = _is_local(url) if self._setting == "NO_PROXY" else _goes_around(url, getproxies_environment())
+        if self._direct and around:
+            return await self._direct.handle_async_request(request)
         raise UnusableSetting(self._setting)
+
+    async def aclose(self) -> None:
+        if self._direct:
+            await self._direct.aclose()
+
+
+def shared_client(**options: Any) -> httpx.AsyncClient:
+    """``httpx.AsyncClient(**options)``, also when a proxy variable holds something httpx cannot use.
+
+    httpx would raise, for example for ALL_PROXY=socks5://... Here the requests fail with ``UnusableSetting``, like a
+    failed connection, and servers that go around the proxies still work.
+    """
+    try:
+        return httpx.AsyncClient(**options)
+    except ImportError, ValueError, httpx.InvalidURL:
+        kept = {name: value for name, value in options.items() if name in ("verify", "limits")}
+        options["transport"] = _Unusable(_broken_proxy_setting(), httpx.AsyncHTTPTransport(**kept))
+        options["mounts"] = None
+        options["trust_env"] = False
+        return httpx.AsyncClient(**options)
 
 
 def open_client(provider: Provider) -> httpx.AsyncClient:
     """A client for one provider. The proxy variables apply, but never to a server on this computer.
 
-    With settings httpx cannot use, every request fails with ``UnusableSetting``, like a failed connection.
+    With settings httpx cannot use, requests fail with ``UnusableSetting``, like a failed connection.
     """
     url = provider.base_url
     try:
@@ -132,11 +160,9 @@ def open_client(provider: Provider) -> httpx.AsyncClient:
         verify = httpx.create_ssl_context()
         # Without any proxy variable httpx would use the proxy of the Windows settings.
         trust_env = bool(getproxies_environment()) and not _is_local(url)
-        return httpx.AsyncClient(verify=verify, trust_env=trust_env, timeout=None)
+        return shared_client(verify=verify, trust_env=trust_env, timeout=None)
     except OSError:  # the certificates are the only file it reads
         setting = "SSL_CERT_FILE" if os.environ.get("SSL_CERT_FILE") else "SSL_CERT_DIR"
-    except ImportError, ValueError, httpx.InvalidURL:
-        setting = _broken_proxy_setting()
     return httpx.AsyncClient(transport=_Unusable(setting), trust_env=False)
 
 
