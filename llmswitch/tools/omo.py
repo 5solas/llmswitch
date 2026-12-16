@@ -21,6 +21,7 @@ from llmswitch.tools.modelrefs import (
     find,
     is_clear_key,
     project_files,
+    project_folders,
     provider_routes,
     relay_for,
     relay_models,
@@ -60,6 +61,8 @@ CATEGORIES = {
 }
 # Replaced as a whole. The same names inside "[native]", "profiles.x" and so on would win over them.
 SECTIONS = ("model_profile", "model_profiles", "models", "agents", "categories", "task")
+# In settings.json; the model is a bare name there.
+DEFAULTS = ("defaultProvider", "defaultModel")
 
 KEYS = Keys(
     models=frozenset(
@@ -225,9 +228,13 @@ def routes(cfg: Config, home: Path) -> list[Route]:
     providers = models.get("providers", {})
     relay = relay_for(cfg, TOOL, [_dict(providers).get(PROVIDER)], KEYS)
     found += provider_routes(providers, "providers", KEYS, relay)
-    found.append(("defaultProvider", relay.reached and settings.get("defaultProvider") == PROVIDER))
-    found.append(("defaultModel", relay.reached and settings.get("defaultModel") in list(relay.names)))
+    found += [(key, _default_ok(key, settings.get(key), relay)) for key in DEFAULTS]
     found += _model_routes(settings, relay)
+    path = _project_settings_path(home)
+    if path:
+        data = installed_data(path, read_json, str(path), found)
+        project = [(key, _default_ok(key, data[key], relay)) for key in DEFAULTS if key in data]
+        found += _in_file(path, project + _model_routes(data, relay))
 
     profiles = _dict(user.get("model_profiles"))
     # Without this setting omo picks a model by itself as soon as it finds another provider it can use.
@@ -239,8 +246,25 @@ def routes(cfg: Config, home: Path) -> list[Route]:
         project = _scoped_routes(data, known, relay)
         if "model_profile" in data:
             project.insert(0, ("model_profile", _profile_ok(data["model_profile"], known, relay)))
-        found += [("%s (%s)" % (item, path), ok) for item, ok in project]
+        found += _in_file(path, project)
     return found
+
+
+def _project_settings_path(home: Path) -> Path | None:
+    """omo merges one project file over the user's settings. It looks only in the nearest real ".omo" folder."""
+    for folder in project_folders(home):
+        own = folder / ".omo"
+        if own.is_dir() and not own.is_symlink() and not own.is_junction():
+            return next((path for path in (own / "settings.jsonc", own / "settings.json") if path.exists()), None)
+    return None
+
+
+def _in_file(path: Path, routes: list[Route]) -> list[Route]:
+    return [("%s (%s)" % (item, path), ok) for item, ok in routes]
+
+
+def _default_ok(key: str, value: Any, relay: Relay) -> bool:
+    return relay.reached and (value == PROVIDER if key == "defaultProvider" else value in list(relay.names))
 
 
 def _dict(value: Any) -> dict[str, Any]:

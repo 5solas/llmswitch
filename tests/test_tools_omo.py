@@ -247,6 +247,29 @@ class RoutesTests(OmoCase):
         near.write_text("{", "utf-8")
         self.assertIn("%s (읽을 수 없음)" % near, self.bypasses())
 
+    def test_project_settings_are_merged_over_the_users(self) -> None:
+        self.install(build)
+        text = (
+            '{"defaultProvider": "anthropic", "defaultModel": "claude", "compaction": {"model": "openai/x"},'
+            ' "retry": {"fallbackChains": {"*": ["openai/x"]}}}'
+        )
+        path = self.put("work/.omo/settings.json", text)
+        names = ("defaultProvider", "defaultModel", "compaction.model", "retry.fallbackChains.*.0")
+        self.assertCountEqual(self.bypasses(), ["%s (%s)" % (name, path) for name in names])
+        # omo prefers the other format and then does not read this one.
+        preferred = self.put("work/.omo/settings.jsonc", '{"defaultModel": "quick", /* x */ "theme": "dark"}')
+        self.assertEqual(self.bypasses(), [])
+        self.assertIn(("defaultModel (%s)" % preferred, True), routes(self.cfg, self.home))
+        preferred.write_text("{", "utf-8")
+        self.assertEqual(self.bypasses(), ["%s (읽을 수 없음)" % preferred])
+
+    def test_only_the_nearest_omo_folder_holds_project_settings(self) -> None:
+        self.install(build)
+        self.put("work/.omo/settings.json", '{"defaultModel": "gpt"}')
+        self.assertEqual(len(self.bypasses()), 1)
+        (self.project / ".omo").mkdir()
+        self.assertEqual(self.bypasses(), [])
+
     def test_unreadable_user_file(self) -> None:
         self.install(build)
         self.put(OMO, "{")

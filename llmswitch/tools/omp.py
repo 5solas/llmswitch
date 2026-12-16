@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +14,12 @@ from llmswitch.tools import miniyaml, relay_url
 from llmswitch.tools.modelrefs import (
     LOCAL_KEY,
     PROVIDER,
+    Found,
     Keys,
     Relay,
     Route,
     find,
-    project_files,
+    project_folders,
     provider_routes,
     relay_for,
     relay_models,
@@ -24,7 +27,7 @@ from llmswitch.tools.modelrefs import (
     role_model,
     without_bypass,
 )
-from llmswitch.tools.settingsfile import Source, file_change, installed_data, read_yaml, section
+from llmswitch.tools.settingsfile import Source, file_change, installed_data, read_json, read_yaml, section
 
 TOOL = "omp"
 
@@ -55,21 +58,46 @@ BLOCKED_COMMANDS = ("git push*", "git reset --hard*", "git reset HEAD --hard*", 
 # Saved sets of roles, and the set a new session starts with: they would replace modelRoles.
 PRESETS = ("modelPresets", "modelPreset")
 
+# From the setting ids that omp 19.7.0 registers. Not listed, because they are no models: the addresses of the user's
+# own web search, memory, browser and sharing servers ("searxng.endpoint", "hindsight.apiUrl", ...).
 KEYS = Keys(
     models=frozenset(
         (
-            "model",
             "modelRoles",
-            "agentModelOverrides",
-            "compactionModel",
-            "enabledModels",
-            "fallbackChains",
-            "llmModel",
             "modelPresets",
+            "enabledModels",
+            "agentModelOverrides",
+            "perCallModelAllow",
+            "compactionModel",
+            "fallbackChains",
+            "find.verifyModel",
+            "mnemopi.llmModel",
+            "mnemopi.embeddingModel",
+            "edit.magic.model",
+            "sharpshooter.model",
+            "spotlight.model",
+            "prewalk.from",
+            "prewalk.into",
+            "prewalk.autoTarget",
         )
     ),
-    addresses=frozenset(("baseUrl", "llmBaseUrl", "embeddingApiUrl", "remoteEndpoint", "endpoint")),
+    addresses=frozenset(
+        (
+            "baseUrl",
+            "mnemopi.llmBaseUrl",
+            "mnemopi.embeddingApiUrl",
+            "compaction.remoteEndpoint",
+            "live.endpoint",
+            "spotlight.url",
+            "remoteCompaction.endpoint",
+            "remoteCompaction.v2Endpoint",
+            "remoteCompaction.streamingEndpoint",
+        )
+    ),
     skip=frozenset(("mcp", "mcpServers", "images")),
+    # The last two hold "on", "off" or a model for each agent.
+    endings=("model", "Model", "models", "Models", "agentPrewalk", "agentAdvisor"),
+    harmless=frozenset(("task.perCallModel",)),  # off, eval or on
 )
 
 
@@ -134,8 +162,14 @@ def _config_yml(cfg: Config, source: Source) -> Change:
         "marketplace": {**section(source, "marketplace", dict), "autoUpdate": "off"},
         "bash": {**section(source, "bash", dict), "patterns": ours + own},  # the first rule that matches wins
     }
-    data, bypass = without_bypass(old | managed, KEYS, relay_for(cfg, TOOL))
+    relay = replace(relay_for(cfg, TOOL), aliases=_aliases(MODEL_ROLES))
+    data, bypass = without_bypass(old | managed, KEYS, relay)
     return file_change(TOOL, source, data, miniyaml.dumps, removed_note(source.path, gone + bypass))
+
+
+def _aliases(roles: Iterable[str]) -> frozenset[str]:
+    """A setting may name a role instead of a model. "@initial" is the model the task started with."""
+    return frozenset(("@initial", *("@" + role for role in roles)))
 
 
 def routes(cfg: Config, home: Path) -> list[Route]:
@@ -156,10 +190,16 @@ def routes(cfg: Config, home: Path) -> list[Route]:
     roles = config.get("modelRoles")
     if not isinstance(roles, dict) or "default" not in roles:
         found.append(("modelRoles.default", False))  # omp would pick a model by itself
+    if isinstance(roles, dict):
+        ours = [role for role, model in roles.items() if relay.takes(Found(role, True, model))]
+        relay = replace(relay, aliases=_aliases(ours))
     found += _model_routes(config, relay)
-    for path in project_files(home, (".omp/config.yml",)):
-        data = installed_data(path, read_yaml, str(path), found)
-        found += [("%s (%s)" % (item, path), ok) for item, ok in _model_routes(data, relay)]
+    # omp merges both files of the current folder; it does not look in the parent folders.
+    for folder in project_folders(home)[:1]:
+        for name, read in (("settings.json", read_json), ("config.yml", read_yaml)):
+            path = folder / ".omp" / name
+            data = installed_data(path, read, str(path), found)
+            found += [("%s (%s)" % (item, path), ok) for item, ok in _model_routes(data, relay)]
     return found
 
 

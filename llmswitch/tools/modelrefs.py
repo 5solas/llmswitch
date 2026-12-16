@@ -29,11 +29,17 @@ class Found(NamedTuple):
 
 @dataclass(frozen=True)
 class Keys:
-    """Which settings of one tool hold a model or an address: key names, wherever they appear."""
+    """Which settings of one tool hold a model or an address.
+
+    An entry of ``models`` and ``addresses`` is the end of a dotted name: "baseUrl" is found in every section,
+    "live.endpoint" only there. A general word needs its section, or settings of other kinds match as well.
+    """
 
     models: frozenset[str]
     addresses: frozenset[str]
     skip: frozenset[str] = frozenset()  # sections without models, or that belong to other programs
+    endings: tuple[str, ...] = ()  # a key that is not listed but ends like this probably holds a model too
+    harmless: frozenset[str] = frozenset()  # full names that end like that and hold no model
 
 
 @dataclass(frozen=True)
@@ -43,14 +49,17 @@ class Relay:
     names: frozenset[str]
     address: str
     reached: bool = True  # False: the tool's own "llmswitch" entry points somewhere else
+    aliases: frozenset[str] = frozenset()  # other words for a model, used by a setting that is judged itself
 
     def takes(self, found: Found) -> bool:
         if not found.is_model:
             return isinstance(found.value, str) and found.value.rstrip("/") == self.address
         if not isinstance(found.value, str):
             return False
-        provider, _, name = _LEVEL_RE.sub("", found.value).partition("/")
-        return self.reached and provider == PROVIDER and (name in self.names or name == "*")
+        model = _LEVEL_RE.sub("", found.value)
+        provider, _, name = model.partition("/")
+        ours = provider == PROVIDER and (name in self.names or name == "*")
+        return self.reached and (ours or model in self.aliases)
 
 
 def relay_for(cfg: Config, tool: str, providers: list[Any] | None = None, keys: Keys | None = None) -> Relay:
@@ -69,12 +78,42 @@ def find(data: Any, keys: Keys, prefix: str = "") -> Iterator[Found]:
         name = prefix + str(key)
         if key in keys.skip:
             continue
-        if key in keys.models:
-            yield from _models(value, keys, name)
-        elif key in keys.addresses:
-            yield Found(name, False, value)
+        listed = _listed(name, value, keys)
+        if listed is not None:
+            yield from listed
         else:
+            yield from _guessed(name, value, keys)
             yield from find(value, keys, name + ".")
+
+
+def _listed(name: str, value: Any, keys: Keys) -> list[Found] | None:
+    """What a setting known to hold models or an address refers to; None for any other setting."""
+    if _ends_with(name, keys.models):
+        return list(_models(value, keys, name))
+    if _ends_with(name, keys.addresses):
+        return [Found(name, False, value)]
+    return None
+
+
+def _ends_with(name: str, endings: frozenset[str]) -> bool:
+    return name in endings or any(name.endswith("." + ending) for ending in endings)
+
+
+def _guessed(name: str, value: Any, keys: Keys) -> list[Found]:
+    """Models in a setting that is not listed but is named like one. Inside it only "<provider>/<id>" is clear."""
+    if not keys.endings or not name.endswith(keys.endings) or name in keys.harmless:
+        return []
+    if isinstance(value, str):
+        return [Found(name, True, value)] if value else []
+    inside = [Found("%s.%s" % (name, key), True, item) for key, item in _items(value) if _is_model_path(item)]
+    # A key below that is listed or named like a model itself is found on its own.
+    return [
+        item for item in inside if _listed(item.name, item.value, keys) is None and not item.name.endswith(keys.endings)
+    ]
+
+
+def _is_model_path(value: Any) -> bool:
+    return isinstance(value, str) and "/" in value
 
 
 def _models(value: Any, keys: Keys, name: str) -> Iterator[Found]:
@@ -108,22 +147,21 @@ def _clean(data: Any, keys: Keys, relay: Relay, prefix: str, removed: list[str])
         return data
     result: dict[str, Any] = {}
     for key, value in data.items():
+        name = prefix + str(key)
         if key in keys.skip:
             result[key] = value
-        elif is_clear_key(key, value) or not all(map(relay.takes, find({key: value}, _here(keys, key)))):
-            removed.append(prefix + str(key))
+            continue
+        # Deeper settings are judged one by one. A guess is removed only when it is certainly a model.
+        own = _listed(name, value, keys)
+        if own is None:
+            own = [item for item in _guessed(name, value, keys) if _is_model_path(item.value)]
+        if is_clear_key(key, value) or not all(map(relay.takes, own)):
+            removed.append(name)
         else:
-            result[key] = _clean(value, keys, relay, "%s%s." % (prefix, key), removed)
+            result[key] = _clean(value, keys, relay, name + ".", removed)
     if "model" in data and "model" not in result:
         result.pop("variant", None)  # a variant belongs to the model it was chosen for
     return result
-
-
-def _here(keys: Keys, key: Any) -> Keys:
-    """Looks at this key alone; deeper ones are judged one by one."""
-    if key in keys.models or key in keys.addresses:
-        return keys
-    return Keys(frozenset(), frozenset())
 
 
 def is_clear_key(name: Any, value: Any) -> bool:
@@ -194,17 +232,22 @@ def project_files(home: Path, *variants: tuple[str, ...], with_home: bool = Fals
     Every variant lists alternatives of which the tool reads only the first that exists. ``with_home``: the
     tool reads such files in the home folder too, besides the user's settings.
     """
+    return [
+        path
+        for folder in project_folders(home, with_home=with_home)
+        for names in variants
+        for path in [folder / name for name in names if (folder / name).is_file()][:1]
+    ]
+
+
+def project_folders(home: Path, *, with_home: bool = False) -> list[Path]:
+    """The current folder and its parents, nearest first, up to the home folder."""
     stop = home.resolve()
-    found: list[Path] = []
     here = Path.cwd().resolve()
-    for folder in (here, *here.parents):
-        if folder == stop and not with_home:
-            break
-        for names in variants:
-            found += [folder / name for name in names if (folder / name).is_file()][:1]
-        if folder == stop:
-            break
-    return found
+    folders = [here, *here.parents]
+    if stop in folders:
+        folders = folders[: folders.index(stop) + with_home]
+    return folders
 
 
 def removed_note(file: Path, removed: list[str]) -> list[str]:

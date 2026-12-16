@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import unittest
 from typing import Any
 
@@ -33,6 +34,43 @@ none: {}
 apostrophe: don't # cut
 version: 019
 """
+
+MODEL_SETTINGS = """
+find: {verifyModel: openrouter/x/y}
+mnemopi:
+  embeddingModel: openrouter/x/y
+  embeddingApiUrl: https://a.example.com
+  llmModel: openrouter/x/y
+  llmBaseUrl: https://b.example.com
+spotlight: {url: https://c.example.com, model: openrouter/x/y}
+live: {endpoint: https://d.example.com}
+compaction: {remoteEndpoint: https://e.example.com}
+edit: {magic: {model: openrouter/x/y}}
+sharpshooter: {model: openrouter/x/y}
+prewalk: {into: openrouter/x/y, from: openrouter/x/y, autoTarget: "@judge"}
+task: {perCallModelAllow: [openrouter/x/y], agentPrewalk: {scout: openrouter/x/y}, agentAdvisor: {scout: openrouter/x/y}}
+retry: {fallbackChains: {default: [openrouter/x/y]}}
+"""
+MODEL_SETTING_NAMES = (
+    "find.verifyModel",
+    "mnemopi.embeddingModel",
+    "mnemopi.embeddingApiUrl",
+    "mnemopi.llmModel",
+    "mnemopi.llmBaseUrl",
+    "spotlight.url",
+    "spotlight.model",
+    "live.endpoint",
+    "compaction.remoteEndpoint",
+    "edit.magic.model",
+    "sharpshooter.model",
+    "prewalk.into",
+    "prewalk.from",
+    "prewalk.autoTarget",
+    "task.perCallModelAllow.0",
+    "task.agentPrewalk.scout",
+    "task.agentAdvisor.scout",
+    "retry.fallbackChains.default.0",
+)
 
 
 class OmpCase(ToolSettingsCase):
@@ -175,6 +213,40 @@ class BuildTests(OmpCase):
         self.assertIn("live.apiKey", " ".join(change.notes))
         self.assertNotIn("FAKE-KEY", " ".join(change.notes + change.keys))
 
+    def test_settings_that_only_look_like_models_are_kept(self) -> None:
+        text = (
+            "searxng: {endpoint: http://search.local:8080}\n"
+            "dev: {autoqaPush: {endpoint: https://qa.example.com/x}}\n"
+            "model: {loopGuard: {enabled: false}, toolCallLoopGuard: {exemptTools: [a/b]}}\n"
+            "statusLine: {segmentOptions: {model: {showThinkingLevel: true}}}\n"
+            "task: {perCallModel: off, maxEffortByModel: {glm: high}, agentPrewalk: {task: on}}\n"
+            'prewalk: {into: "@slow", from: "@default:high", autoTarget: "@initial"}\n'
+        )
+        self.put(CONFIG, text)
+        wanted = miniyaml.loads(text)
+        before = dict(routes(self.cfg, self.home))
+        change = self.install(build)["config.yml"]
+        config = self.installed(CONFIG)
+        for key in ("searxng", "dev", "model", "statusLine", "prewalk"):
+            self.assertEqual(config[key], wanted[key])
+        self.assertEqual(config["task"], wanted["task"] | config["task"])
+        self.assertFalse([note for note in change.notes if "지웁니다" in note])
+        self.assertTrue(all(ok for _, ok in routes(self.cfg, self.home)))
+        for found in (before, dict(routes(self.cfg, self.home))):
+            self.assertFalse([name for name in found if name.startswith(("searxng", "dev", "model.", "statusLine"))])
+
+    def test_every_registered_model_setting_is_removed_when_it_leads_elsewhere(self) -> None:
+        self.put(CONFIG, MODEL_SETTINGS)
+        names = list(MODEL_SETTING_NAMES)
+        found = dict(routes(self.cfg, self.home))
+        self.assertEqual({name: found.get(name) for name in names}, dict.fromkeys(names, False))
+        change = self.install(build)["config.yml"]
+        self.assertNotIn(b"openrouter", change.content or b"")
+        self.assertNotIn(b"example.com", change.content or b"")
+        self.assertTrue(all(ok for _, ok in routes(self.cfg, self.home)))
+        for name in ("find.verifyModel", "mnemopi.embeddingModel", "spotlight.url", "task.agentPrewalk"):
+            self.assertIn(name, " ".join(change.notes))
+
     def test_broken_files_are_refused(self) -> None:
         self.assert_refuses(build, MODELS, b"providers:\n  x: 'FAKE-KEY\n")
         self.put(MODELS, "")
@@ -233,10 +305,57 @@ class RoutesTests(OmpCase):
         self.put(CONFIG, "modelRoles:\n  slow: llmswitch/lead:high\n")
         self.assertEqual(self.bypasses(), ["modelRoles.default"])
 
-    def test_project_files_and_unreadable_files(self) -> None:
+    def test_both_project_files_in_this_folder(self) -> None:
         self.install(build)
-        project = self.put("work/project/.omp/config.yml", "modelRoles: {default: openai/gpt-6}\n")
-        self.assertEqual(self.bypasses(), ["modelRoles.default (%s)" % project])
-        project.unlink()
+        for name, text in (
+            ("config.yml", "modelRoles: {default: openai/gpt-6}\n"),
+            ("settings.json", '{"modelRoles": {"default": "openai/gpt-6"}}'),
+        ):
+            with self.subTest(name=name):
+                path = self.put("work/project/.omp/" + name, text)
+                self.assertEqual(self.bypasses(), ["modelRoles.default (%s)" % path])
+                path.write_text("{", "utf-8")
+                self.assertEqual(self.bypasses(), ["%s (읽을 수 없음)" % path])
+                path.unlink()
+
+    def test_project_files_of_parent_folders_are_not_read_by_omp(self) -> None:
+        self.install(build)
+        self.put("work/.omp/config.yml", "modelRoles: {default: openai/gpt-6}\n")
+        self.put(".omp/settings.json", '{"modelRoles": {"default": "openai/gpt-6"}}')
+        self.assertEqual(self.bypasses(), [])
+        with contextlib.chdir(self.home):  # the home folder is no project for omp
+            self.assertEqual(self.bypasses(), [])
+
+    def test_unknown_model_settings_count_as_not_through_the_relay(self) -> None:
+        text = (
+            "new: {fastModel: some-model, draftModels: [openai/x], helperModels: {a: openai/x, b: 5}, ownModel: "
+            'llmswitch/quick, roleModel: "@smol", emptyModel: ""}\n'
+        )
+        self.put(CONFIG, text)
+        change = self.install(build)["config.yml"]
+        # A bare word may be anything, so it is kept and reported. "<provider>/<id>" is certainly a model.
+        kept = {"fastModel": "some-model", "ownModel": "llmswitch/quick", "roleModel": "@smol", "emptyModel": ""}
+        self.assertEqual(self.installed(CONFIG)["new"], kept)
+        self.assertIn("new.draftModels, new.helperModels", " ".join(change.notes))
+        self.assertEqual(self.bypasses(), ["new.fastModel"])
+        self.put(CONFIG, text + "modelRoles: {default: llmswitch/build}\n")
+        self.assertCountEqual(
+            self.bypasses(), ["new.fastModel", "new.draftModels.0", "new.helperModels.a", "new.roleModel"]
+        )
+
+    def test_a_role_that_leads_elsewhere_takes_its_references_with_it(self) -> None:
+        self.install(build)
+        self.put(CONFIG, 'modelRoles: {default: llmswitch/build, slow: openai/x}\nprewalk: {into: "@slow"}\n')
+        self.assertEqual(self.bypasses(), ["modelRoles.slow", "prewalk.into"])
+
+    def test_own_address_for_shortening_conversations(self) -> None:
+        self.install(build)
+        path = self.home / MODELS
+        remote = "    remoteCompaction: {v2Endpoint: 'https://api.example.com'}\n"
+        path.write_text(path.read_text("utf-8").replace("    apiKey:", remote + "    apiKey:", 1), "utf-8")
+        self.assertIn("providers.llmswitch.remoteCompaction.v2Endpoint", self.bypasses())
+
+    def test_unreadable_user_file(self) -> None:
+        self.install(build)
         self.put(MODELS, "providers: [\n")
         self.assertIn("models.yml (읽을 수 없음)", self.bypasses())
