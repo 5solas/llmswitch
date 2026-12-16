@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from llmswitch.config import ROLES, TranslationConfig
+from llmswitch.config import ROLES, Config, TranslationConfig
 from llmswitch.errors import ConfigError
 from llmswitch.state import State
 from tests.routing_helpers import make_config, make_spec, without_inkling
@@ -65,6 +65,12 @@ class TestLoad(StateCase):
         self.path.unlink()
         self.path.mkdir()
         self.assertEqual(self.load().preset, "nemotron")
+
+    def test_odd_characters_in_a_damaged_file_do_not_break_saving(self) -> None:
+        self.write('{"preset": "\\ud800"}')
+        state = self.load()
+        state.set_role("lead", "gemma")
+        self.assertEqual(self.load().roles["lead"], "gemma")
 
     def test_removed_model_in_state_falls_back_to_default_preset(self) -> None:
         self.write('{"preset": "inkling", "roles": {"lead": "retired", "build": "gemma"}}')
@@ -194,6 +200,71 @@ class TestReconcile(StateCase):
         state.use_preset("inkling")
         state.reconcile(self.cfg)
         self.assertEqual((state.preset, self.load().preset), ("inkling", "inkling"))
+
+
+class TestRestartAgrees(StateCase):
+    """After any run of config edits, the running state is what a restart would load."""
+
+    def reload(self, state: State, *cfgs: Config) -> None:
+        for cfg in cfgs:
+            state.reconcile(cfg)
+            self.assertEqual(state, State.load(self.path, cfg))
+
+    def with_parallel(self, n: int) -> Config:
+        models = self.cfg.models
+        return replace(self.cfg, models={**models, "nemotron": replace(models["nemotron"], parallel=n)})
+
+    def test_switched_limit_survives_config_passing_through_it(self) -> None:
+        state = self.load()
+        state.set_parallel("nemotron", 48)
+        self.reload(state, self.with_parallel(48), self.with_parallel(30))
+        self.assertEqual(state.parallel["nemotron"], 48)
+
+    def test_switched_translation_survives_config_passing_through_it(self) -> None:
+        state = self.load()
+        state.set_translate("inkling", True)
+        models = self.cfg.models
+        same = replace(self.cfg, models={**models, "inkling": replace(models["inkling"], translate=True)})
+        as_translator = replace(self.cfg, translation=TranslationConfig(translator="inkling"))
+        self.reload(state, same, as_translator, self.cfg)
+        self.assertTrue(state.translate["inkling"])
+
+    def test_chosen_preset_survives_config_passing_through_it(self) -> None:
+        state = self.load()
+        state.use_preset("inkling")
+        self.reload(state, replace(self.cfg, default_preset="inkling"), self.cfg)
+        self.assertEqual((state.preset, state.roles["lead"]), ("inkling", "inkling"))
+
+    def test_switches_return_with_a_model_that_was_missing_for_a_while(self) -> None:
+        state = self.load()
+        state.set_role("build", "inkling")
+        state.set_parallel("inkling", 5)
+        self.reload(state, without_inkling(self.cfg))
+        self.assertEqual(state.roles["build"], "nemotron")
+        self.assertNotIn("inkling", state.parallel)
+        self.reload(state, self.cfg)
+        self.assertEqual((state.roles["build"], state.parallel["inkling"]), ("inkling", 5))
+
+    def test_saving_another_switch_keeps_the_ones_not_in_use(self) -> None:
+        state = self.load()
+        state.use_preset("inkling")
+        state.set_role("build", "inkling")
+        state.set_parallel("nemotron", 48)
+        self.reload(state, without_inkling(self.with_parallel(48)))
+        state.set_parallel("gemma", 7)
+        self.reload(state, self.cfg)
+        self.assertEqual((state.preset, state.roles["build"]), ("inkling", "inkling"))
+        self.assertEqual(state.parallel, {"nemotron": 48, "gemma": 7, "inkling": 24})
+
+    def test_switching_back_to_the_config_value_follows_config_again(self) -> None:
+        state = self.load()
+        state.set_parallel("nemotron", 48)
+        state.use_preset("inkling")
+        state.set_parallel("nemotron", 24)
+        state.use_preset("nemotron")
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {})
+        self.reload(state, replace(self.with_parallel(30), default_preset="no-inkling"))
+        self.assertEqual((state.preset, state.parallel["nemotron"]), ("no-inkling", 30))
 
 
 if __name__ == "__main__":

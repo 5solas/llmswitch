@@ -1,7 +1,8 @@
 """What the user switched while the relay runs. These values win over config.toml.
 
-Only values that differ from config.toml are written to the state file, so a later edit of config.toml
-still reaches everything that was never switched.
+Only the switches themselves are written to the state file, so a later edit of config.toml still reaches
+everything that was never switched. The values in use are always worked out from the switches and the config
+of the moment, so a restart gives the same values as following every config edit while running.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,42 @@ def _section(data: dict[str, Any], key: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _with[T](values: dict[str, T], key: str, value: T, config_value: T) -> dict[str, T]:
+    """A copy with one switch set. Switching to the config value removes it, so the config is followed again."""
+    others = {name: old for name, old in values.items() if name != key}
+    return others if value == config_value else {**others, key: value}
+
+
+@dataclass(frozen=True)
+class Switches:
+    """What the user switched, in the shape of the state file. Only a setter of State changes it.
+
+    A switch may name a model or preset that config.toml lacks right now: it is not in use, but it is kept.
+    """
+
+    preset: str = ""
+    roles: dict[str, str] = field(default_factory=dict)
+    parallel: dict[str, int] = field(default_factory=dict)
+    translate: dict[str, bool] = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, path: Path) -> Switches:
+        """The well-formed values of the file."""
+        data = _read(path)
+        preset = data.get("preset")
+        roles = _section(data, "roles")
+        return cls(
+            preset=preset if isinstance(preset, str) else "",
+            roles={role: model for role, model in roles.items() if role in ROLES and isinstance(model, str)},
+            parallel={name: n for name, n in _section(data, "parallel").items() if _valid_parallel(n)},
+            translate={name: on for name, on in _section(data, "translate").items() if isinstance(on, bool)},
+        )
+
+    def to_json(self) -> str:
+        values = {key: value for key, value in asdict(self).items() if value}
+        return json.dumps(values, indent=2) + "\n"
+
+
 @dataclass
 class State:
     """Change values through the setters: they validate and save."""
@@ -48,62 +85,34 @@ class State:
     roles: dict[str, str] = field(default_factory=dict)  # always all four roles
     parallel: dict[str, int] = field(default_factory=dict)  # every configured model
     translate: dict[str, bool] = field(default_factory=dict)  # every configured model
+    _switches: Switches = field(default_factory=Switches)
 
     @classmethod
     def load(cls, path: Path, cfg: Config) -> State:
-        state = cls(path, cfg)
-        state._apply(_read(path), cfg)
+        state = cls(path, cfg, _switches=Switches.read(path))
+        state.reconcile(cfg)
         return state
 
     def reconcile(self, cfg: Config) -> None:
-        """Follow a reloaded config: keep what was switched, drop removed models, add new ones."""
-        self._apply(self._switched(), cfg)
-
-    def _apply(self, switched: dict[str, Any], cfg: Config) -> None:
-        """Config values overlaid with every switched value that is still valid."""
-        preset = switched.get("preset")
+        """Follow a reloaded config: its values, overlaid with every switch it has a model or preset for."""
+        switches = self._switches
         self.cfg = cfg
-        self.preset = preset if isinstance(preset, str) and preset in cfg.presets else cfg.default_preset
-
-        self.roles = {}
-        saved = _section(switched, "roles")
-        for role in ROLES:
-            model = saved.get(role)
-            if model is None:
-                self.roles[role] = cfg.presets[self.preset][role]
-            elif isinstance(model, str) and model in cfg.models:
-                self.roles[role] = model
-            else:
-                self.roles[role] = cfg.presets[cfg.default_preset][role]
-
-        saved = _section(switched, "parallel")
-        self.parallel = {
-            name: saved[name] if _valid_parallel(saved.get(name)) else spec.parallel
-            for name, spec in cfg.models.items()
-        }
-        saved = _section(switched, "translate")
-        self.translate = {
-            name: saved[name] if isinstance(saved.get(name), bool) else spec.translate
-            for name, spec in cfg.models.items()
-        }
+        self.preset = switches.preset if switches.preset in cfg.presets else cfg.default_preset
+        self.roles = {role: self._role_model(role) for role in ROLES}
+        self.parallel = {name: switches.parallel.get(name, spec.parallel) for name, spec in cfg.models.items()}
+        self.translate = {name: switches.translate.get(name, spec.translate) for name, spec in cfg.models.items()}
         if cfg.translation.translator in self.translate:
             self.translate[cfg.translation.translator] = False
 
-    def _switched(self) -> dict[str, Any]:
-        """The values that differ from the config, in the shape of the state file."""
-        models = self.cfg.models
-        preset = self.cfg.presets[self.preset]
-        switched: dict[str, Any] = {
-            "preset": "" if self.preset == self.cfg.default_preset else self.preset,
-            "roles": {role: model for role, model in self.roles.items() if model != preset[role]},
-            "parallel": {name: n for name, n in self.parallel.items() if n != models[name].parallel},
-            "translate": {name: on for name, on in self.translate.items() if on != models[name].translate},
-        }
-        return {key: value for key, value in switched.items() if value}
+    def _role_model(self, role: str) -> str:
+        model = self._switches.roles.get(role)
+        if model is None:
+            return self.cfg.presets[self.preset][role]
+        return model if model in self.cfg.models else self.cfg.presets[self.cfg.default_preset][role]
 
     def save(self) -> None:
         """Write the file in one step, so a crash never leaves half of it."""
-        payload = json.dumps(self._switched(), indent=2, ensure_ascii=False) + "\n"
+        payload = self._switches.to_json()
         temp: Path | None = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,26 +133,27 @@ class State:
         if role not in ROLES:
             raise ConfigError("'%s'은(는) 없는 역할입니다. 쓸 수 있는 역할: %s" % (role, ", ".join(ROLES)))
         self._check_model(model)
-        self._change(roles={**self.roles, role: model})
+        preset = self.cfg.presets[self.preset]
+        self._change(roles=_with(self._switches.roles, role, model, preset[role]))
 
     def use_preset(self, name: str) -> None:
         if name not in self.cfg.presets:
             raise ConfigError(
                 "'%s'은(는) 없는 프리셋입니다. 쓸 수 있는 프리셋: %s" % (name, ", ".join(self.cfg.presets))
             )
-        self._change(preset=name, roles={role: self.cfg.presets[name][role] for role in ROLES})
+        self._change(preset="" if name == self.cfg.default_preset else name, roles={})
 
     def set_parallel(self, model: str, n: int) -> None:
         self._check_model(model)
         if not _valid_parallel(n):
             raise ConfigError("동시 요청 수는 %d부터 %d까지의 정수여야 합니다." % (PARALLEL_MIN, PARALLEL_MAX))
-        self._change(parallel={**self.parallel, model: n})
+        self._change(parallel=_with(self._switches.parallel, model, n, self.cfg.models[model].parallel))
 
     def set_translate(self, model: str, on: bool) -> None:
         self._check_model(model)
         if on and model == self.cfg.translation.translator:
             raise ConfigError("'%s'은(는) 번역을 맡은 모델이라 영어 변환을 켤 수 없습니다." % model)
-        self._change(translate={**self.translate, model: on})
+        self._change(translate=_with(self._switches.translate, model, on, self.cfg.models[model].translate))
 
     def _check_model(self, model: str) -> None:
         if model not in self.cfg.models:
@@ -151,12 +161,11 @@ class State:
 
     def _change(self, **values: Any) -> None:
         """Set and save. When saving fails, the old values stay in use."""
-        before = {name: getattr(self, name) for name in values}
-        for name, value in values.items():
-            setattr(self, name, value)
+        before = self._switches
+        self._switches = replace(before, **values)
         try:
             self.save()
         except ConfigError:
-            for name, value in before.items():
-                setattr(self, name, value)
+            self._switches = before
             raise
+        self.reconcile(self.cfg)
