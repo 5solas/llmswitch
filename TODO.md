@@ -1,0 +1,136 @@
+# TODO: 이어서 작업할 사람(또는 LLM)을 위한 기록
+
+기록 시각: 2026-12-17 05:55. **이 문서보다 `git log`가 우선입니다.** 시작하기 전에 아래 "지금 상태 확인"을 먼저 실행하세요.
+
+## 한눈에 보기
+
+llmswitch는 여러 AI 도구(Hermes, omo, opencode2, omp, Claude Code)가 쓰는 모델을 한 곳에서 바꾸는 로컬 중계기입니다
+(127.0.0.1:8791). 기능 구현은 끝났고, **최종 검토에서 나온 문제를 고치는 단계**입니다.
+
+| 브랜치 | 내용 |
+|---|---|
+| `main` | 뼈대와 계획서만 있음. 아직 아무것도 합치지 않음 |
+| `build-v1` | 구현 전체. 테스트 1,105개 통과(`3b662c6`), 그 뒤 속도 수정 `878e54f` |
+| `task/final` | `build-v1`에서 갈라진 최종 수정. **진행 중** (작업 폴더 `.worktrees/final`) |
+
+## 먼저 읽을 것 (순서대로)
+
+1. `README.md`: 무엇을 하고 어떻게 쓰는지
+2. `docs/superpowers/plans/2026-12-17-llmswitch.md`: 승인된 계획. "Global Constraints"는 반드시 지킬 것
+3. `docs/contracts.md`: 모듈 사이의 이름과 JSON 형식
+4. `docs/verified/*.md`: 다섯 도구를 실제로 실행해 확인한 설정. 계획과 다르면 이쪽이 맞음
+5. `docs/handoff/final-findings.md`: 지금 고치고 있는 문제의 전체 목록과 결정(C 항목이 우선)
+
+## 지금 상태 확인
+
+```sh
+git log --oneline build-v1..task/final
+git -C .worktrees/final status --short      # 저장하지 않은 수정이 있는지
+```
+
+저장하지 않은 수정이 있고 계속 바뀐다면 다른 작업자가 아직 일하는 중입니다. 같은 폴더를 동시에 고치지 마세요.
+
+## 할 일
+
+### 1. 최종 수정 마치기 (`task/final`)
+
+A와 D의 번호는 `docs/handoff/final-findings.md`의 번호입니다.
+
+- [x] A1 마지막 후보 모델은 남은 시간을 모두 쓴다 (`805cb97`)
+- [x] A2 숫자나 코드 이름이 빠진 번역은 쓰지 않는다 (`42f0d03`)
+- [x] A3 이 PC에 없는 도구는 실패가 아니라 건너뜀 (`8dea83f`)
+- [x] A4 Hermes `.env`를 복사하지 않고, 복원하면 설치별 백업을 지운다 (`621d078`)
+- [x] A5 thinking 끄기를 거절하는 서버에서도 번역된다 (`7df7463`)
+- [ ] A6 `llm check` 7번: "서버가 거절함"과 "계속 생각함"을 구분 (`7df7463`에 들어갔는지 확인)
+- [x] A7 번역 대기 시간을 기록하고 보여준다 (`4806a5f`)
+- [ ] A8 503 문구에 원래 맡은 모델 이름도 적는다 (`805cb97`에 들어갔는지 확인)
+- [ ] A9 `llm` 명령을 설치하기 전에는 `uv run llm ...`으로 안내
+- [ ] A10 `llm restore`가 자동 시작 파일도 지운다
+- [ ] A11 번역 저장소의 오래된 질문을 지운다 (05:52에 작업 중)
+- [ ] A12 최근 1시간 번역 경고를 기록 500개가 아니라 전체에서 센다 (05:52에 작업 중)
+- [ ] A13 쓰지 않는 코드 삭제
+- [ ] B 작은 문제 12건 (잘못된 요청에 400으로 답하기, count_tokens 검사, 안내 문구, 회사 설정 안내 등)
+- [ ] D1 `llm translate --check` 11번 문장의 올바른 번역을 실패로 보지 않기. 9번은 계속 실패여야 함
+- [ ] D2 `llm test`의 hermes quick이 늘 "확인 못 함"이 되는 문제
+- [ ] D3, D4 README에 번역 지연, 번역 모델 선택, `claude-local` 작업자의 한계 적기
+- [ ] 전체 테스트와 세 가지 검사 (아래 명령)
+
+A14~A16(구조 정리)은 **이번에 고치지 않기로** 했습니다.
+
+### 2. 재검토
+
+- [ ] 수정한 사람이 아닌 검토자가 `git diff 878e54f..task/final`만 한 번 재검토
+- [ ] 심각한 문제만 고치고, 나머지는 이 문서의 "나중에" 목록에 남기기
+
+### 3. 합치고 실제 환경에서 마지막 확인
+
+- [ ] `task/final`을 `build-v1`에 합치고 전체 테스트 다시 실행
+- [ ] README에 추가: Gemma(`quick`)는 Claude Code에서 파일 수정을 맡기에 맞지 않음. 권한이 거절된 명령을 끝없이 되풀이함
+- [ ] `llm stop` → `llm start`로 새 코드 적용 (실행 중인 중계기는 예전 코드를 계속 씀)
+- [ ] `llm check`(실패 0), `llm test`, `llm test --parallel 48`
+- [ ] `llm restore` 뒤 원래 설정과 같은지 확인. 원본 사본은 `.superpowers/sdd/orig/`, 해시는 `.superpowers/sdd/before.txt`, 비교 도구는 `.superpowers/sdd/snap.sh` (이 PC에만 있음)
+- [ ] 다시 `llm install` → `llm check`
+- [ ] 새 폴더에 복사해 `config.toml`의 ①~④만 바꾸고, OpenAI 방식만 되는 가짜 서버로 `llm check` 통과 확인
+
+### 4. 마무리
+
+- [ ] 사용자에게 물어볼 것: `build-v1`을 `main`에 합칠지, 다시 푸시할지
+- [ ] 아래 "결정한 것"과 "나중에"를 마지막 보고에 모두 적기
+- [ ] 끝난 작업 폴더와 브랜치 정리 (`git worktree remove .worktrees/final`), 이 문서와 `docs/handoff/` 삭제
+
+## 명령
+
+```sh
+uv run --frozen python -m unittest discover -s tests -t .    # 4~5분
+ruff check .
+ruff format --check .
+ty check
+```
+
+## 반드시 지킬 것
+
+- 키 값을 화면, 파일, 로그, 채팅에 절대 남기지 않는다. 환경 변수 이름만 쓴다.
+- `~/.claude` 아래와 Claude Code 로그인은 건드리지 않는다.
+- `D:\work\llmmanager`는 읽기만 한다. 저장하지 않은 사용자 수정이 있다.
+- 실제 중계기(8791)와 설치된 도구 설정은 사용 중이다. 개발용 시험은 `LLMSWITCH_HOME`, `LLMSWITCH_CONFIG`를 임시 폴더로 바꾸고 다른 포트에서 한다.
+- 이 저장소는 공개되어 있다. 회사 주소, 모델 서버 정보, 키를 커밋하지 않는다. `config.toml`은 git에서 제외되어 있다.
+- 푸시는 사용자가 요청할 때만 한다.
+- 사용자에게 보이는 글은 AI를 모르는 사람도 이해할 쉬운 한국어로, 코드와 주석과 커밋은 영어로 쓴다.
+- 동작을 바꾸면 실패하는 테스트부터 쓴다. 의존성은 httpx, starlette, uvicorn 세 개만 쓴다.
+
+## 실제로 확인한 것 (DeepInfra, 2026-12-17)
+
+| 시험 | 결과 |
+|---|---|
+| `llm install` 뒤 `llm check` | 16개 모두 정상 |
+| `llm test` | 19개 중 18개 정상, 1개 확인 못 함(D2) |
+| 동시 24개, 48개 | 모두 성공 |
+| Hermes가 세 작업자에게 병렬로 맡기고 도중에 모델 변경 | 성공, 오류 없음 |
+| 5분 30초 걸리는 작업 4개를 동시에 | 네 결과 모두 돌아옴 |
+| omo를 중계기 밖으로 연결 | 화면, check, test가 모두 감지 |
+| `anthropic = "convert"`의 Claude Code | lead, review 성공. quick(Gemma)은 반복에 빠짐. 변환된 요청은 정확했음 |
+| 검토 모델, 번역 모델 비교 | `docs/research/2026-12-17-live-comparisons.md` |
+| 중계기 속도 | `docs/research/2026-12-17-relay-speed.md` |
+
+아직 확인하지 못한 것: 실제 회사 서버, 오프라인 묶음으로 처음부터 설치, 실제 환경의 `llm restore`.
+
+## 결정한 것 (이유 / 틀렸을 때의 비용)
+
+- Python 유지 / 실측으로 충분 / 서버가 초당 약 19,000토큰을 넘게 보내면 `exchange.py`를 다시 써야 함
+- `docs/verified`가 계획의 설정 표보다 우선 / 설치된 버전에서 실측 / 다른 버전에서는 틀릴 수 있음
+- Claude Code의 Explore는 `lead`를 씀 / 강제로 바꾸면 작은 호출도 `quick`에서 벗어남 / lead 사용량 증가
+- 모델마다 작업 24개에 lead 몫 2개를 추가 / 작업이 몰려도 lead가 막히지 않음 / 모델마다 최대 2개 더 보냄
+- `sniffio`를 설치하지 않고 "없음"으로 표시 / 의존성 세 개 제한 / httpcore가 바뀌면 한 곳 수정
+- A14~A16은 지금 고치지 않음 / 사용 직전의 큰 정리는 위험 / 다음 모델 변경 때 네 곳을 고칠 수 있음
+- 중계기에 자체 비밀번호 없음 / 이 PC에서만 접속 가능 / 같은 사용자의 다른 프로그램도 쓸 수 있음
+- 첫 글자 제한 75초, 전체 240초 유지 / 반대되는 측정 없음 / `config.toml`에서 한 줄씩 수정
+- `claude-local` 작업자는 파일 수정과 확인 명령만 허용, 커밋은 Hermes가 함 / 가장 안전했던 방식 / 다른 명령이 필요한 일은 omo, opencode, omp에 맡겨야 함
+- 번역 기본 모델은 Gemma, 검토 기본 모델은 Inkling / 비교 시험 결과 / Inkling이 빠르면 번역도 Inkling이 더 정확함
+
+## 나중에
+
+- A14 모델 요청을 만드는 코드가 네 곳에 나뉘어 있음
+- A15 같은 작은 로직이 여러 파일에 복사되어 있음
+- A16 `tools/miniyaml.py`: 직접 만든 YAML 처리. 도구 버전마다 시험 파일을 추가하면 좋음
+- omo가 Windows에서 보조 프로그램(lsp daemon)을 남겨, 지운 작업 폴더가 빈 채로 남을 수 있음
+- 요청 취소 처리는 일반 HTTP로만 시험함. TLS나 프록시를 거치는 경우는 시험하지 않음
