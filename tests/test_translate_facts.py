@@ -23,6 +23,11 @@ LOST = (
     ("값을 1로 바꿔", "Change a value", ["1"]),
     ("0.5를 곱해", "Multiply by 5", ["0.5"]),
     ("-1을 반환해", "Return 1", ["1"]),
+    ("-1 대신 0을 반환해", "Return 0 instead of 1", ["1"]),
+    ("-1 또는 0이야", "It is 1 or 0", ["1"]),
+    ("-1 이면 실패야", "1 means failure", ["1"]),
+    ("-5 보다 크면 멈춰", "Stop if it is greater than 5", ["5"]),
+    ("-1인 경우 건너뛰어", "Skip it if it is 1", ["1"]),
     ("userId를 쓰지 마", "Do not use the user ID", ["userId"]),
     ("max_tokens=4096으로 해", "Set the maximum to 4096 tokens", ["max_tokens"]),
     ("max_tokens=4096으로 해", "Set max_tokens to 8192", ["4096"]),
@@ -42,6 +47,91 @@ LOST = (
     ("dev@example.com으로 보내", "Send it by mail", ["dev@example.com"]),
     ("C++로 짜 줘", "Write it in C", ["C++"]),
     ("5천 건만 처리해", "Process only 5 items", ["5"]),
+    # a list of numbers
+    ("443,8080 포트를 열어 줘", "Open port 443.", ["8080"]),
+    ("400,401,403 에러는 재시도하지 마", "Do not retry 400 and 401 errors.", ["400,401,403"]),
+    ("1,024개를 지워", "Delete 1 and 24 items", ["1,024"]),
+    ("1,024개를 지워", "Delete 1, 024 items", ["1,024"]),
+    ("1,024개를 지워", "Delete 1 item and 24 items", ["1,024"]),
+    ("1,500원으로 바꿔", "Change it to 1 or 500 won", ["1,500"]),
+    ("100,200번 이슈를 닫아 줘", "Close issue #100.", ["100,200"]),
+    # a grouped number must not be found in a larger one, nor in an amount with a scale
+    ("1,500만 원을 입금해", "Deposit 1,500,000 won.", ["1,500"]),
+    ("1,200만 명이 썼어", "1,200,000 people used it.", ["1,200"]),
+    ("1,500원으로 바꿔", "Change it to 1,500,000 won.", ["1,500"]),
+    ("200,300개를 지워", "Delete 1,200,300 items", ["200,300"]),
+    ("좌표 (100,200)로 이동", "Move to the coordinates (100, 300).", ["100,200"]),
+    # names of options
+    ("--max_tokens 옵션을 써", "Use the --max option", ["--max_tokens"]),
+    ("--batch_size 32로 실행해", "Run it with a batch size of 32", ["--batch_size"]),
+    ("--max_tokens 옵션을 4096으로 바꿔", "Change the --max_tokens option to 40960.", ["4096"]),
+    # C++ with a version
+    ("C++17로 빌드해 줘", "Build it with C++.", ["17"]),
+    ("C++20 문법을 써", "Use C syntax", ["C++", "20"]),
+    ("-std=c++17 플래그", "the -std=c++ flag", ["17"]),
+    ("-std=c++17 플래그", "the -std=c++20 flag", ["17"]),
+    # months
+    ("1월 15일에 배포해", "Deploy it on February 15.", ["1"]),
+    ("2025-01-15까지 끝내 줘", "Finish it by February 15, 2025.", ["01"]),
+    ("2025년 1월 자료만 남겨", "Keep only the data from February 2025.", ["1"]),
+    # a dash that is a bullet
+    ("-DB 연결 확인\n-API 응답 수정", "- Check the connection\n- Fix the API response", ["DB"]),
+    ("-login 페이지 수정", "- Modify the page", ["login"]),
+    ("-DB 연결 확인", "Check the connection", ["DB"]),
+    ("-3번 항목 삭제", "Delete the item", ["3"]),
+    ("-테스트 추가\n-README.md 수정", "- Add tests\n- Modify the readme", ["README.md"]),
+    ("-rf 옵션은 쓰지 마", "- Do not use the option", ["-rf"]),
+    ("-rf 옵션은 쓰지 마", "- Do not use the -r option", ["-rf"]),
+    ("-it 옵션은 빼 줘\n-테스트 실행", "- Leave out the option\n- Run the tests", ["-it"]),
+    ("실패하면\n-1을 반환해", "- If it fails, return 1", ["1"]),
+    ("-3번 항목 삭제", "- Delete the item", ["3"]),
+    ("-3번 항목 삭제", "- Delete item 4", ["3"]),
+    ("-v 옵션을 빼", "- Remove the option", ["-v"]),
+    ("-v 옵션을 빼", "Remove the option v", ["-v"]),
+    ("-rf 옵션을 빼", "Remove the option", ["-rf"]),
+    ("-1을 반환해", "- Return 1", ["1"]),  # a number with a particle is a negative number, not a bullet
+    ("--name 을 써", "- Use the name", ["--name"]),
+    # a bullet whose word is followed directly by Korean text, or by a sign
+    ("-API를 수정해 줘", "- Fix it", ["API"]),
+    ("-README.md를 수정", "- Modify it", ["README.md"]),
+    ("-Redis에 세션을 저장해", "- Store the session", ["Redis"]),
+    ("-DB연결 확인", "- Check the connection", ["DB"]),
+    ("-API: 응답 수정", "- Fix the response", ["API"]),
+    ("-API(v2) 수정", "- Fix it", ["API", "v2"]),
+    ("-C++ 코드 수정", "- Modify the code", ["C++"]),
+    ("-C# 코드 수정", "- Modify the code", ["C#"]),
+    ("-rf를 쓰지 마", "- Do not use it", ["-rf"]),
+    ("-db 연결 확인", "- Check the connection", ["db"]),
+    ("-pr 생성", "- Create it", ["pr"]),
+    # a bullet whose number is followed by Korean text
+    ("-404 에러 처리", "- Handle errors", ["404"]),
+    ("-30초 타임아웃 추가", "- Add a 20-second timeout", ["30"]),
+    ("-2024년 자료 삭제", "- Delete the 2023 data", ["2024"]),
+    ("-3월 자료 삭제", "- Delete the April data", ["3"]),
+    ("-5분마다 실행", "- Run it every 6 minutes", ["5"]),
+    ("-100만 건 처리", "- Process 2 million records", ["100"]),
+    ("-1차 배포", "- Deployment", ["1"]),
+    # number bases
+    ("16진수로 바꿔", "Convert it to decimal", ["16"]),
+    ("2진수로 바꿔", "Convert it to hexadecimal", ["2"]),
+    ("16진수로 바꿔", "Convert it", ["16"]),
+    # other ways to say a number
+    ("2번째 서버를 추가해", "Add a server.", ["2"]),
+    ("3분의 2로 줄여", "Reduce it to one third.", ["2"]),
+    ("2개 이상 골라", "Select one.", ["2"]),
+    ("2개 골라", "Select more than one.", ["2"]),
+    # names of products and code
+    ("MacOS에서 실행해", "Run it on Windows", ["MacOS"]),
+    ("userId를 쓰지 마", "Do not use userid", ["userId"]),
+    ("userId를 쓰지 마", "Do not use user Id", ["userId"]),
+    ("retry_count를 늘려", "Increase Retry Count", ["retry_count"]),
+    ("retry_count를 늘려", "Increase retry-count", ["retry_count"]),
+    ("MAX_RETRY를 늘려", "Increase Max-Retry", ["MAX_RETRY"]),
+    ("VSCode를 열어", "Open the editor", ["VSCode"]),
+    ("QRCode를 만들어", "Make a qr code.", ["QRCode"]),
+    ("getUser2를 고쳐", "Fix get User 2", ["getUser2"]),
+    ("userID2를 써", "Use the user ID 2", ["userID2"]),
+    ("WIFI를 켜", "Turn on the network", ["WIFI"]),
 )
 
 KEPT = (
@@ -117,6 +207,95 @@ KEPT = (
     ("dev@example.com으로 보내", "Send it to dev@example.com."),
     ("numpy.ndarray를 반환해", "Return a numpy.ndarray."),
     ("AM 9시에 시작해", "Start at 9 a.m."),
+    # a list of numbers
+    ("443,8080 포트를 열어 줘", "Open ports 443,8080."),
+    ("3000,8080 포트를 열어 줘", "Open ports 3000 and 8080."),
+    ("500,1000,1500 중에 골라", "Choose from 500, 1000 and 1500."),
+    ("80,443,8080 포트를 열어 줘", "Open ports 80, 443, and 8080."),
+    ("400,401,403 에러는 재시도하지 마", "Do not retry 400, 401, and 403 errors."),
+    ("좌표 (100,200)로 이동", "Move to the coordinates (100, 200)."),
+    ("1,024개를 지워", "Delete 1,024 items"),
+    ("100,200번 이슈를 닫아 줘", "Close issues #100 and #200."),
+    ("100,200번 줄을 고쳐", "Fix line 100 and line 200."),
+    ("400,404 에러는 무시해", "Ignore `400` and `404` errors."),
+    ("500,502,503 에러", "HTTP 500/502/503 errors"),
+    # names of options
+    ("--max_tokens 옵션을 4096으로 바꿔", "Change the --max_tokens option to 4096."),
+    ("--batch_size 32로 실행해", "Run it with --batch_size 32."),
+    # C++ with a version
+    ("C++17로 빌드해 줘", "Build it with C++17."),
+    ("C++20 문법을 써", "Use C++20 syntax."),
+    ("-std=c++17 플래그", "the -std=c++17 flag"),
+    # months
+    ("1월 15일에 배포해", "Deploy it on January 15."),
+    ("2025-01-15까지 끝내 줘", "Finish it by January 15, 2025."),
+    ("2025년 1월 자료만 남겨", "Keep only the data from January 2025."),
+    # a dash that is a bullet
+    ("-DB 연결 확인\n-API 응답 수정", "- Check the DB connection\n- Fix the API response"),
+    ("-login 페이지 수정", "- Modify the login page"),
+    ("-3번 항목 삭제", "- Delete item 3"),
+    ("-DB 연결 확인\n-API 응답 수정", "-Check the DB connection\n-Fix the API response"),
+    ("-DB 연결 확인", "Check the DB connection"),
+    ("-login 페이지 수정", "Modify the login page"),
+    ("-3번 항목 삭제", "Delete item 3"),
+    ("-테스트 추가\n-README.md 수정", "- Add tests\n- Modify README.md"),
+    ("-git push 하지 마", "- Do not git push"),
+    ("-API, DB 수정", "- Fix the API and DB"),
+    ("-user-service 수정", "- Fix user-service"),
+    ("-10,000건 처리", "- Process 10,000 records"),
+    ("-1.5배로 늘려", "- Increase it 1.5 times"),
+    ("-v 옵션을 빼", "Remove the -v option"),
+    ("--name 옵션을 써", "- Use the --name option"),
+    ("-1을 반환해", "Return -1"),
+    ("-1 대신 0을 반환해", "Return 0 instead of -1"),
+    ("문장 속에 -1이 있어", "There is -1 in the sentence"),
+    ("-API를 수정해 줘", "- Fix the API"),
+    ("-README를 업데이트해 줘", "- Update the README"),
+    ("-README.md를 수정", "- Modify README.md"),
+    ("-Redis에 세션을 저장해", "- Store the session in Redis"),
+    ("-JWT로 인증", "- Authenticate with JWT"),
+    ("-DB연결 확인", "- Check the DB connection"),
+    ("-API: 응답 수정", "- Fix the API response"),
+    ("-API(v2) 수정", "- Fix the API (v2)"),
+    ("-C++ 코드 수정", "- Modify the C++ code"),
+    ("-C# 코드 수정", "- Modify the C# code"),
+    ("-db 연결 확인", "- Check the database connection"),
+    ("-email 발송 기능 추가", "- Add an e-mail sending feature"),
+    ("-query 수정", "- Fix the queries"),
+    ("-frontend 수정", "- Fix the front end"),
+    ("-pr 생성", "- Create a pull request"),
+    ("-404 에러 처리", "- Handle 404 errors"),
+    ("-30초 타임아웃 추가", "- Add a 30-second timeout"),
+    ("-2024년 자료 삭제", "- Delete the 2024 data"),
+    ("-3월 자료 삭제", "- Delete the March data"),
+    ("-5분마다 실행", "- Run it every 5 minutes"),
+    ("-2시간 안에 끝내", "- Finish within 2 hours"),
+    ("-3일 안에 끝내", "- Finish within 3 days"),
+    ("-100만 건 처리", "- Process 1 million records"),
+    ("-1차 배포", "- First deployment"),
+    ("-rf를 쓰지 마", "Do not use -rf"),
+    # number bases
+    ("16진수로 바꿔", "Convert it to hexadecimal"),
+    ("16진수로 바꿔", "Convert it to hex"),
+    ("2진수로 바꿔", "Convert it to binary"),
+    ("10진수로 바꿔", "Convert it to decimal"),
+    ("8진수로 바꿔", "Convert it to octal"),
+    # other ways to say a number
+    ("2번째 서버를 추가해", "Add a second server."),
+    ("3분의 2로 줄여", "Reduce it to two thirds."),
+    ("3분의 2로 줄여", "Reduce it to two-thirds."),
+    ("2개 이상 골라", "Select more than one."),
+    # names of products and code
+    ("MacOS에서 실행해", "Run it on macOS"),
+    ("VSCode를 열어", "Open VS Code"),
+    ("iPhone15에서 실행해", "Run it on an iPhone 15"),
+    ("WIFI를 켜", "Turn on Wi-Fi"),
+    ("QRCode를 만들어", "Make a QR code."),
+    ("MacOS14에서 실행해", "Run it on macOS 14"),
+    ("IPhone15에서 실행해", "Run it on an iPhone 15"),
+    ("VScode를 열어", "Open VS Code"),
+    ("GitHub를 써", "Use Github"),
+    ("userId를 쓰지 마", "Do not use `userId`"),
 )
 
 # Recorded from the real models, see docs/research/2026-12-17-live-comparisons.md.
@@ -163,8 +342,40 @@ class TestMissing(unittest.TestCase):
         self.assertEqual(missing(source, "Leave ⟦0⟧ and fix ⟦1⟧"), [])
         self.assertEqual(missing("⟦0⟧에서 30을 찾아", "Find it in ⟦0⟧"), ["30"])
 
+    def test_missing_numbers_in_long_texts_take_no_time(self) -> None:
+        for source, english in (
+            ("100,200 " * 12500, "200 100 " * 12500),
+            ("123,456 " * 12500, "x " + "123 " * 25000),
+            ("-ab " * 25000, "- ab " * 25000),
+            ("\n-ab 한" * 20000, "- x" * 20000),
+            ("-ab" * 30000, "x"),
+        ):
+            with self.subTest(source=source[:10]):
+                started = time.monotonic()
+                missing(source + "한국어", english)
+                self.assertLess(time.monotonic() - started, 2)
+
     def test_long_texts_take_no_time(self) -> None:
-        for text in ("a_b " * 5000, "1" * 50000, "a." * 20000, "3 " * 20000, "a * " * 5000, "-" * 50000):
+        for text in (
+            "a_b " * 5000,
+            "1" * 50000,
+            "a." * 20000,
+            "3 " * 20000,
+            "a * " * 5000,
+            "-" * 50000,
+            "1," * 25000,
+            "111," * 25000,
+            "1,000" * 20000,
+            "\n-" * 25000,
+            "\n-a" * 25000,
+            "-a " * 25000,
+            "aA " * 30000,
+            "WIFI " * 20000,
+            "--a_ " * 20000,
+            "C++ " * 25000,
+            "111," * 25000,
+            "16진수" * 10000,
+        ):
             with self.subTest(text=text[:10]):
                 started = time.monotonic()
                 self.assertEqual(missing(text + "한국어", text + "English"), [])

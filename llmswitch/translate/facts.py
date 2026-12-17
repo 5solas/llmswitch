@@ -13,7 +13,7 @@ _PLACEHOLDER_RE = re.compile(r"⟦\d+⟧")
 _START, _END = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
 _WORD = r"[A-Za-z_][A-Za-z0-9_]*"
 
-_OPTION = r"(?<![\w-])--?[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*"
+_OPTION = r"(?<![\w-])--?[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*"
 _ADDRESS = r"(?:(?<![A-Za-z0-9._+-])[A-Za-z0-9._+-]{1,64})?@[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*"
 _CHAIN = _START + _WORD + r"(?:(?:\.|::)" + _WORD + r")+"
 _CALL = _START + _WORD + r"(?=\(\))"
@@ -26,6 +26,18 @@ _TOKEN_RE = re.compile(
 _INITIALS_RE = re.compile(r"(?:[A-Za-z]\.)+[A-Za-z]")  # "e.g", "p.m"
 _HUMP_RE = re.compile(r"[a-z][A-Z]|[A-Z]{2}[a-z]{2}")  # userId, HTTPServer, but not APIs
 _VERSION_RE = re.compile(r"[vV]\d+(?:\.\d+)*")
+# A dash that starts a line and goes on with a word or a number and Korean text, as in "-DB 연결 확인".
+# Not an option ("-rf 옵션", "-rf를") and not a negative number ("-1을"). A word may be followed directly by Korean
+# text only if it is no short lowercase word that could be an option: it holds a capital or a dot, or has 4 letters.
+_PARTICLE = "으?로|[을를은는과와에이의인]|보다|부터|까지"
+_AFTER_NUMBER = "이상|이하|미만|초과|도|대신|또는|이면|보다"  # what follows a negative number after a space
+_BULLET_RE = re.compile(
+    r"^([ \t]*)-(?=(?:(?P<direct>(?=[A-Za-z0-9_]*[A-Z]|[A-Za-z0-9_]{4}|[A-Za-z0-9_]*\.))?"
+    r"(?P<word>[A-Za-z_][A-Za-z0-9_]+|[A-Za-z](?:\+\+|\#))(?:[.,/+:()#-][A-Za-z0-9_.,/+:()#-]*)?"
+    r"(?:(?:[ \t]+[A-Za-z0-9_.,/+:()#-]+){0,3}[ \t]+(?!옵션|플래그|스위치)[가-힣]|(?(direct)(?!옵션|플래그|스위치)[가-힣]|(?!)))"
+    r"|\d[\d,.]*+(?:[ \t]+(?!%s)|(?!%s|도))[가-힣]))" % (_AFTER_NUMBER, _PARTICLE),
+    re.MULTILINE,
+)
 _LOOSE_RE = re.compile(r"[\s\-_]+")
 # What people write out in English.
 _LONG_FORMS = {
@@ -79,14 +91,15 @@ _SAID_AS = {
 }
 _MARKS_RE = re.compile(r"[\s`'\"“”‘’]+")
 
-_DIGITS = r"(?<!\d)(?>\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
+_GROUPED = r"\d{1,3}(?:,\d{3}){1,6}(?!\d)"  # no more groups: a long run of "111," must not be read again and again
+_DIGITS = r"(?<!\d)(?>%s|\d+)" % _GROUPED
 _NUMBER_RE = re.compile(r"(?:%s)(?:\.\d+)*" % _DIGITS)
 _DATE_RE = re.compile(r"(?<!\d)(?:19|20)\d\d([-./])\s?(\d{1,2})\1\s?\d{1,2}(?!\d)")
 _SCALES = {"십": 10, "백": 100, "천": 1000, "만": 10**4, "억": 10**8, "조": 10**12}
 _AMOUNT_RE = re.compile(r"((?:%s)(?:\.\d+)?)([십백천만억조]+)" % _DIGITS)
 _AMOUNTS_RE = re.compile(r"(?:(?:%s)(?:\.\d+)?[십백천만억조]+\s?)+" % _DIGITS)
 _MAYBE_SCALES = ("만", "조")  # also the word "only" and a group of people
-_PARTICLE_RE = re.compile("으?로|[을를은는과와에이]|보다|부터|까지")
+_PARTICLE_RE = re.compile(_PARTICLE)
 _SIGNED_RE = re.compile(r"(?<![\w)\]%~.,:-])[-−](?=\d)")
 
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
@@ -94,6 +107,9 @@ _ONE_RE = re.compile(
     r"\b(?:an?|one|once|first|single|singular|each|every|per|another|initial\w*|top|primary|hourly|daily|weekly"
     r"|monthly|yearly|annual\w*)\b",
     re.IGNORECASE,
+)
+_MORE_THAN_ONE_RE = re.compile(
+    r"\b(?:(?:more|greater|larger|over|above) than (?:one|1|a single)|multiple|several)\b", re.I
 )
 _SAME_TIME = {
     (24, "시간"): "day|clock",
@@ -104,6 +120,14 @@ _SAME_TIME = {
     (60, "분"): "hour",
     (60, "초"): "minute",
     (100, "%"): "complete|full|entire|absolute|total",
+    (2, "진수"): "binary",
+    (8, "진수"): "octal",
+    (10, "진수"): "decimal",
+    (16, "진수"): "hex",
+    (2, "진법"): "binary",
+    (8, "진법"): "octal",
+    (10, "진법"): "decimal",
+    (16, "진법"): "hex",
 }
 
 _ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
@@ -113,6 +137,7 @@ _ORDINALS = "first second third fourth fifth sixth seventh eighth ninth tenth el
 _ORDINALS += " fifteenth sixteenth seventeenth eighteenth nineteenth twentieth"
 _PLAIN: dict[str, int] = {word: value for value, word in enumerate(_ONES.split())}
 _PLAIN |= {word: value for value, word in enumerate(_ORDINALS.split(), 1)}
+_PLAIN |= {word + "s": value for value, word in enumerate(_ORDINALS.split(), 1) if value > 2}  # "two thirds"
 _PLAIN |= {word: 10 * value for value, word in enumerate(_TENS.split(), 2)}
 _LARGE = {"hundred": 100, "thousand": 1000, "million": 10**6, "billion": 10**9, "trillion": 10**12}
 _LARGE |= {"k": 1000, "m": 10**6, "b": 10**9}
@@ -142,7 +167,7 @@ _OTHER_WORDS: dict[str, tuple[float, ...]] = {
     "noon": (12,),
     "midnight": (0, 12, 24),
 }
-_WORDS_RE = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?|[a-z]+|[^\sa-z\d-]", re.IGNORECASE)
+_WORDS_RE = re.compile(r"(?:%s|\d+)(?:\.\d+)?|[a-z]+|[^\sa-z\d-]" % _GROUPED, re.IGNORECASE)
 
 
 def missing(source: str, english: str) -> list[str]:
@@ -152,15 +177,32 @@ def missing(source: str, english: str) -> list[str]:
     """
     source = _PLACEHOLDER_RE.sub(" ⟦⟧ ", source)
     english = _PLACEHOLDER_RE.sub(" ⟦⟧ ", english)
+    # "-DB 연결" is a list item, not an option: the word after the dash is checked without it
+    bullets = [word for word in (match.group("word") for match in _BULLET_RE.finditer(source)) if word]
+    source = _BULLET_RE.sub(r"\1 ", source)
     lost = _lost_operators(source, english)
+    for word in dict.fromkeys(bullets):  # a plain word passes elsewhere, but the item is about this word
+        if word.isalpha() and not word.isupper() and not _word_kept(word, english):
+            lost.append(word)
     rest = list(source)
+    kept: dict[tuple[str, str], bool] = {}  # the same name again and again must not search the translation again
     for match in _TOKEN_RE.finditer(source):
         kind = str(match.lastgroup)
         text = match.group()
-        if not _name_kept(kind, text, english):
+        if (kind, text) not in kept:
+            kept[kind, text] = _name_kept(kind, text, english)
+        if not kept[kind, text]:
             lost.append(text)
         rest[match.start() : match.end()] = "_" * len(text)  # its digits are no number
     return list(dict.fromkeys(lost + _lost_numbers("".join(rest), english)))
+
+
+def _word_kept(word: str, english: str) -> bool:
+    """A word that heads a list item: a short one must be there as it is, a longer one may change its form."""
+    if re.search(_START + word, english, re.IGNORECASE) or _has(_LONG_FORMS.get(word.upper(), "(?!)"), english):
+        return True
+    stem = word[:-1] if len(word) > 4 and word[-1] in "ye" else word
+    return len(word) > 3 and _LOOSE_RE.sub("", stem).casefold() in _LOOSE_RE.sub("", english).casefold()
 
 
 def _name_kept(kind: str, name: str, english: str) -> bool:
@@ -168,15 +210,41 @@ def _name_kept(kind: str, name: str, english: str) -> bool:
         return re.search(r"(?<![\w-])%s(?![A-Za-z0-9_-])" % re.escape(name), english) is not None
     if _INITIALS_RE.fullmatch(name):
         return True
-    if kind != "name" or ("_" in name and name.strip("_")) or _HUMP_RE.search(name):
-        return re.search(_START + re.escape(name) + r"(?:s|es)?" + _END, english) is not None
+    if kind == "symbol":  # "C++17" holds the version, which is checked as a number
+        return re.search(_START + re.escape(name) + r"(?![A-Za-z_])", english) is not None
+    if kind != "name" or ("_" in name and name.strip("_")):
+        return _exact(name, english)
+    if _HUMP_RE.search(name):
+        return _product_kept(name, english)
     if any(map(str.isdigit, name)):  # "python3" may become "Python 3", and "utf8" "UTF-8"
         if _LOOSE_RE.sub("", name).casefold() in _LOOSE_RE.sub("", english).casefold():
             return True
         return _VERSION_RE.fullmatch(name) is not None and _has("version " + re.escape(name[1:]), english)
     if name.isupper() and len(name) > 1:
-        return _has(re.escape(name) + "s?", english) or _has(r"(?:%s)\w*" % _LONG_FORMS.get(name, "(?!)"), english)
+        spread = "[ -]?".join(map(re.escape, name)) if 3 < len(name) <= 64 else re.escape(name)  # "WIFI" -> "Wi-Fi"
+        return _has(spread + "s?", english) or _has(r"(?:%s)\w*" % _LONG_FORMS.get(name, "(?!)"), english)
     return True  # a plain word
+
+
+def _exact(name: str, english: str) -> bool:
+    return re.search(_START + re.escape(name) + r"(?:s|es)?" + _END, english) is not None
+
+
+def _product_kept(name: str, english: str) -> bool:
+    """A mixed-case name is a product ("MacOS", "VSCode", "iPhone15") or a code name ("userId").
+
+    A name that begins with a capital may differ in case, spaces and hyphens, but must keep a capital ("QR code").
+    Any other name must stay as it is, except for a space between its letters and its last digits ("iPhone 15").
+    """
+    if _exact(name, english):
+        return True
+    if len(name) > 64:
+        return False
+    if name[0].isupper():
+        spread = _START + "[ -]?".join(map(re.escape, name)) + r"(?:s|es)?" + _END
+        return any(any(map(str.isupper, found.group())) for found in re.finditer(spread, english, re.IGNORECASE))
+    tail = re.fullmatch(r"(\D+)(\d+)", name)
+    return tail is not None and re.search(_START + re.escape(tail[1]) + "[ -]?" + tail[2] + _END, english) is not None
 
 
 def _has(pattern: str, english: str) -> bool:
@@ -209,12 +277,12 @@ def _lost_numbers(source: str, english: str) -> list[str]:
     lost = []
     for match in numbers:
         start, text = match.start(), match.group()
-        after = "월" if start in months else source[match.end() :]
+        after = "월" if start in months else source[match.end() : match.end() + 32]
         if start in amounts:
             scale = after[: len(after) - len(after.lstrip("".join(_SCALES)))]
             kept = bool(amounts[start] & said)
             if not kept and scale in _MAYBE_SCALES:
-                kept = _value_kept(text, after[1:], said, english)
+                kept = _value_kept(text, after[1:], said, english, listed=False)
         else:
             kept = _value_kept(text, after, said, english) or (text.count(".") == 2 and _date_kept(text, said, english))
         if kept and start in signs:
@@ -224,13 +292,25 @@ def _lost_numbers(source: str, english: str) -> list[str]:
     return lost
 
 
+def _parts_kept(text: str, said: set[float]) -> bool:
+    """Whether "400,401,403" is in the translation as a list of the numbers it is made of.
+
+    "1,024" is one number, so "1 and 24" is no list: no part may begin with a zero, and the first has two digits at
+    least, so that "1,500" is no "1 or 500".
+    """
+    parts = text.split(",")
+    if "." in text or len(parts[0]) < 2 or any(part.startswith("0") for part in parts):
+        return False
+    return all(float(part) in said for part in parts)
+
+
 def _date_kept(text: str, said: set[float], english: str) -> bool:
     """Whether "2024.12.17" is in the translation as a date with the name of the month."""
     year, month, day = text.split(".")
     return len(year) == 4 and {float(year), float(day)} <= said and _value_kept(month, "월", said, english)
 
 
-def _value_kept(text: str, after: str, said: set[float], english: str) -> bool:
+def _value_kept(text: str, after: str, said: set[float], english: str, listed: bool = True) -> bool:
     """Whether the number ``text`` is in the translation. ``after`` is the text that follows it in the source."""
     if text.count(".") > 1:
         return re.search(r"(?<![\d.])%s(?!\.?\d)" % re.escape(text), english) is not None
@@ -238,10 +318,16 @@ def _value_kept(text: str, after: str, said: set[float], english: str) -> bool:
     if value in said or (value % 1 == 0.5 and 0.5 in said):
         return True
     unit = after.lstrip()
-    if value == 1 and re.match("[가-힣]", unit) and not _PARTICLE_RE.match(unit):
-        return _ONE_RE.search(english) is not None  # "1시간마다" -> "every hour"
+    if listed and "," in text and _parts_kept(text, said):
+        return True
     if unit.startswith("월") and 1 <= value <= 12:
         return re.search(r"\b" + _MONTHS[int(value) - 1], english, re.IGNORECASE) is not None
+    if value == 2 and unit.startswith("번째") and re.search(r"\bsecond\b", english, re.IGNORECASE):
+        return True  # "a second server" is no length of time
+    if value == 2 and re.match(r"[가-힣]?\s?이상", unit):
+        return _MORE_THAN_ONE_RE.search(english) is not None
+    if value == 1 and re.match("[가-힣]", unit) and not _PARTICLE_RE.match(unit):
+        return _ONE_RE.search(english) is not None  # "1시간마다" -> "every hour"
     if re.match("시(?!간)|:", unit) and 12 < value <= 24:
         return value - 12 in said
     if unit.startswith("년") and value < 100:
