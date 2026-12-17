@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -127,6 +128,38 @@ class TestDrift(unittest.TestCase):
         originals_dir().rename(originals_dir().with_name("originals-old"))
         self.install()
         self.assertEqual(self.look().warnings, [])
+
+    def damaged_message(self) -> str:
+        self.install()
+        (originals_dir() / INDEX).write_text("{broken", encoding="utf-8")
+        (warning,) = self.look().warnings
+        return warning
+
+    def test_the_oldest_install_folder_that_is_not_kept_is_named(self) -> None:
+        backups = originals_dir().parent
+        backups.mkdir(parents=True)
+        for name in ("20240101-000000-install", "20250101-000000-edited-after-install"):
+            (backups / name).mkdir()
+        (backups / "20240101-000000-install" / "kept").touch()
+        for name in ("20260101-000000-install-100", "20260101-000000-install-99"):
+            (backups / name).mkdir()
+        (backups / "20260101-000000-install" / "kept").parent.mkdir()
+        (backups / "20260101-000000-install" / "kept").touch()
+        warning = self.damaged_message()
+        self.assertIn(str(backups / "20260101-000000-install-99"), warning)
+        for other in ("20240101", "20250101", "install-100"):
+            self.assertNotIn(other, warning)
+        self.assertIn("복사", warning)
+
+    def test_without_an_install_folder_the_message_names_none(self) -> None:
+        self.install()
+        for folder in originals_dir().parent.iterdir():
+            if folder.name != originals_dir().name:
+                shutil.rmtree(folder)
+        (originals_dir() / INDEX).write_text("{broken", encoding="utf-8")
+        (warning,) = self.look().warnings
+        self.assertNotIn("복사", warning)
+        self.assertIn("originals-old", warning)
 
     def test_a_record_that_cannot_be_opened_is_not_called_damaged(self) -> None:
         self.install()
