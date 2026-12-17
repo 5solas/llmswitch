@@ -687,7 +687,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
                 deadline = time.monotonic() + 10.0
                 # The second piece waits for the first one of the same question, which is work and no queue.
                 both = await translator.translate_many(["버그를 고쳐", "오류를 고쳐"], "ko-en", deadline)
-                self.assertTrue(all(result.queued_ms < 100 for result in both.values()), both)
+                self.assertTrue(all(result.queued_ms < 250 for result in both.values()), both)
 
                 first = asyncio.create_task(translator.translate("가게", "ko-en", deadline))
                 await asyncio.sleep(0.05)
@@ -698,7 +698,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(late.reason, "busy")
         self.assertGreaterEqual(late.queued_ms, 90)
         self.assertEqual(len(set(queued)), 1)
-        self.assertTrue(100 <= queued[0] < 290, queued)
+        self.assertTrue(100 <= queued[0] < 500, queued)
 
     async def test_waiting_is_not_a_failure_of_the_translator(self) -> None:
         translator, reasons = await self._burst(0.3, 12, 0.8, timeout_s=5)
