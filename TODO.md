@@ -1,17 +1,17 @@
 # TODO: 이어서 작업할 사람(또는 LLM)을 위한 기록
 
-기록 시각: 2026-12-17 05:55. **이 문서보다 `git log`가 우선입니다.** 시작하기 전에 아래 "지금 상태 확인"을 먼저 실행하세요.
+기록 시각: 2026-12-18 05:20. **이 문서보다 `git log`가 우선입니다.** 시작하기 전에 아래 "지금 상태 확인"을 먼저 실행하세요.
 
 ## 한눈에 보기
 
 llmswitch는 여러 AI 도구(Hermes, omo, opencode2, omp, Claude Code)가 쓰는 모델을 한 곳에서 바꾸는 로컬 중계기입니다
-(127.0.0.1:8791). 기능 구현은 끝났고, **최종 검토에서 나온 문제를 고치는 단계**입니다.
+(127.0.0.1:8791). 구현, 최종 수정, 실제 환경 확인이 끝났고 **마무리(4번)만 남았습니다.**
 
 | 브랜치 | 내용 |
 |---|---|
 | `main` | 뼈대와 계획서만 있음. 아직 아무것도 합치지 않음 |
-| `build-v1` | 구현 전체. 테스트 1,105개 통과(`3b662c6`), 그 뒤 속도 수정 `878e54f` |
-| `task/final` | `build-v1`에서 갈라진 최종 수정. **진행 중** (작업 폴더 `.worktrees/final`) |
+| `build-v1` | 구현과 최종 수정 전체. 테스트 1,188개 통과 |
+| `task/final`, `task/company` | 모두 `build-v1`에 합침. 더 할 일 없음 |
 
 ## 먼저 읽을 것 (순서대로)
 
@@ -19,7 +19,7 @@ llmswitch는 여러 AI 도구(Hermes, omo, opencode2, omp, Claude Code)가 쓰�
 2. `docs/superpowers/plans/2026-12-17-llmswitch.md`: 승인된 계획. "Global Constraints"는 반드시 지킬 것
 3. `docs/contracts.md`: 모듈 사이의 이름과 JSON 형식
 4. `docs/verified/*.md`: 다섯 도구를 실제로 실행해 확인한 설정. 계획과 다르면 이쪽이 맞음
-5. `docs/handoff/final-findings.md`: 지금 고치고 있는 문제의 전체 목록과 결정(C 항목이 우선)
+5. `docs/handoff/final-findings.md`: 고친 문제의 전체 목록과 결정(C 항목이 우선)
 
 ## 지금 상태 확인
 
@@ -44,48 +44,53 @@ A와 D의 번호는 `docs/handoff/final-findings.md`의 번호입니다.
 - [x] A6 `llm check` 7번: "서버가 거절함"과 "계속 생각함"을 구분 (`7df7463`)
 - [x] A7 번역 대기 시간을 기록하고 보여준다 (`4806a5f`)
 - [x] A8 503 문구에 원래 맡은 모델 이름도 적는다 (`805cb97`)
-- [ ] A9 `llm` 명령을 설치하기 전에는 `uv run llm ...`으로 안내
-- [ ] A10 `llm restore`가 자동 시작 파일도 지운다
-- [ ] A11 번역 저장소의 오래된 질문을 지운다 (05:52에 작업 중)
-- [ ] A12 최근 1시간 번역 경고를 기록 500개가 아니라 전체에서 센다 (05:52에 작업 중)
-- [ ] A13 쓰지 않는 코드 삭제
-- [ ] B 작은 문제 12건 (잘못된 요청에 400으로 답하기, count_tokens 검사, 안내 문구, 회사 설정 안내 등)
-- [ ] D1 `llm translate --check` 11번 문장의 올바른 번역을 실패로 보지 않기. 9번은 계속 실패여야 함
-- [ ] D2 `llm test`의 hermes quick이 늘 "확인 못 함"이 되는 문제
-- [ ] D3, D4 README에 번역 지연, 번역 모델 선택, `claude-local` 작업자의 한계 적기
-- [ ] 전체 테스트와 세 가지 검사 (아래 명령)
+- [x] A9 `llm` 명령을 설치하기 전에는 `uv run llm ...`으로 안내
+- [x] A10 `llm restore`가 자동 시작 파일도 지운다
+- [x] A11 번역 저장소의 오래된 질문을 지운다
+- [x] A12 최근 1시간 번역 경고를 기록 500개가 아니라 전체에서 센다
+- [x] A13 쓰지 않는 코드 삭제
+- [x] B 작은 문제 12건 (잘못된 요청에 400으로 답하기, count_tokens 검사, 안내 문구, 회사 설정 안내 등)
+- [x] D1 `llm translate --check` 11번 문장의 올바른 번역을 실패로 보지 않기. 9번은 계속 실패여야 함
+- [x] D2 `llm test`의 hermes quick이 늘 "확인 못 함"이 되는 문제
+- [x] D3, D4 README에 번역 지연, 번역 모델 선택, `claude-local` 작업자의 한계 적기
+- [x] 전체 테스트와 세 가지 검사 (아래 명령)
 
 A14~A16(구조 정리)은 **이번에 고치지 않기로** 했습니다.
 
 ### 2. 재검토
 
-- [ ] 수정한 사람이 아닌 검토자가 `git diff 878e54f..task/final`만 한 번 재검토
-- [ ] 심각한 문제만 고치고, 나머지는 이 문서의 "나중에" 목록에 남기기
+- [x] 수정한 사람이 아닌 검토자가 `git diff 878e54f..task/final`만 한 번 재검토
+- [x] 심각한 문제만 고치고, 나머지는 이 문서의 "나중에" 목록에 남기기
 
 ### 3. 합치고 실제 환경에서 마지막 확인
 
-- [ ] `task/final`을 `build-v1`에 합치고 전체 테스트 다시 실행
-- [ ] README에 추가: Gemma(`quick`)는 Claude Code에서 파일 수정을 맡기에 맞지 않음. 권한이 거절된 명령을 끝없이 되풀이함
-- [ ] `llm stop` → `llm start`로 새 코드 적용 (실행 중인 중계기는 예전 코드를 계속 씀)
-- [ ] `llm check`(실패 0), `llm test`, `llm test --parallel 48`
-- [ ] `llm restore` 뒤 원래 설정과 같은지 확인. 원본 사본은 `.superpowers/sdd/orig/`, 해시는 `.superpowers/sdd/before.txt`, 비교 도구는 `.superpowers/sdd/snap.sh` (이 PC에만 있음)
-- [ ] 다시 `llm install` → `llm check`
-- [ ] 새 폴더에 복사해 `config.toml`의 ①~④만 바꾸고, OpenAI 방식만 되는 가짜 서버로 `llm check` 통과 확인
+- [x] `task/final`을 `build-v1`에 합치고 전체 테스트 다시 실행
+- [x] README에 추가: Gemma(`quick`)는 Claude Code에서 파일 수정을 맡기에 맞지 않음. 권한이 거절된 명령을 끝없이 되풀이함
+- [x] `llm stop` → `llm start`로 새 코드 적용 (실행 중인 중계기는 예전 코드를 계속 씀)
+- [x] `llm check`(실패 0), `llm test`, `llm test --parallel 48`
+- [x] `llm restore` 뒤 원래 설정과 같은지 확인. 원본 사본은 `.superpowers/sdd/orig/`, 해시는 `.superpowers/sdd/before.txt`, 비교 도구는 `.superpowers/sdd/snap.sh` (이 PC에만 있음)
+- [x] 다시 `llm install` → `llm check`
+- [x] 새 폴더에 복사해 `config.toml`의 ①~④만 바꾸고, OpenAI 방식만 되는 가짜 서버로 `llm check` 통과 확인
+- [x] 인터넷 없이 쓰는 설치 묶음으로 처음부터 설치 (임시 폴더에서 연습)
+- [x] 연습에서 나온 문제 고치기 (`cfa651b`, `6b2f3c5`)
 
 ### 4. 마무리
 
 - [ ] 사용자에게 물어볼 것: `build-v1`을 `main`에 합칠지, 다시 푸시할지
 - [ ] 아래 "결정한 것"과 "나중에"를 마지막 보고에 모두 적기
-- [ ] 끝난 작업 폴더와 브랜치 정리 (`git worktree remove .worktrees/final`), 이 문서와 `docs/handoff/` 삭제
+- [ ] 끝난 작업 폴더와 브랜치 정리 (`.worktrees/final`, `.worktrees/company`), 이 문서와 `docs/handoff/` 삭제
 
 ## 명령
 
 ```sh
-uv run --frozen python -m unittest discover -s tests -t .    # 4~5분
+uv run --frozen python scripts/test-parallel.py              # 약 16초. 평소에는 이것을 씁니다
+uv run --frozen python -m unittest discover -s tests -t .    # 약 100초
 ruff check .
 ruff format --check .
 ty check
 ```
+
+PC가 다른 일로 바쁘면 시간에 민감한 테스트가 실패할 수 있습니다. 조용할 때 다시 실행해 보세요.
 
 ## 반드시 지킬 것
 
@@ -112,7 +117,20 @@ ty check
 | 검토 모델, 번역 모델 비교 | `docs/research/2026-12-17-live-comparisons.md` |
 | 중계기 속도 | `docs/research/2026-12-17-relay-speed.md` |
 
-아직 확인하지 못한 것: 실제 회사 서버, 오프라인 묶음으로 처음부터 설치, 실제 환경의 `llm restore`.
+2026-12-18에 다시 확인한 것:
+
+| 시험 | 결과 |
+|---|---|
+| `llm restore` | 설정 파일이 첫 설치 전과 모두 같음 |
+| 다시 `llm install` → `llm check` | 첫 설치 때와 같은 파일, 17개 모두 정상 |
+| `llm test` | 19개 모두 정상. 단, Hermes는 아래 문제를 피해서 시험함 |
+| 테스트 시간 | 45초 → 약 16초(동시에), 258초 → 약 100초(차례로). 49개 모듈의 커버리지 손실 없음 |
+
+**이 PC의 Hermes 문제 (llmswitch와 무관):** `hermes`는 Python 3.14로 실행되지만 `%APPDATA%\uv\tools\hermes-agent`의
+3.13용 부품을 불러옵니다. 그래서 gateway가 HTTP 500을 내고 질문이 나가지 않습니다. `hermes pm repair`로는 고쳐지지 않았습니다.
+`%LOCALAPPDATA%\hermes\installs\*\environments\*\venv`의 Python으로 gateway를 띄우면 그동안은 정상입니다.
+
+아직 확인하지 못한 것: 실제 회사 서버, Python이 전혀 없는 PC에서의 오프라인 설치.
 
 ## 결정한 것 (이유 / 틀렸을 때의 비용)
 
@@ -134,3 +152,11 @@ ty check
 - A16 `tools/miniyaml.py`: 직접 만든 YAML 처리. 도구 버전마다 시험 파일을 추가하면 좋음
 - omo가 Windows에서 보조 프로그램(lsp daemon)을 남겨, 지운 작업 폴더가 빈 채로 남을 수 있음
 - 요청 취소 처리는 일반 HTTP로만 시험함. TLS나 프록시를 거치는 경우는 시험하지 않음
+- 번역을 기다리는 동안 도구가 연결을 끊으면 그 요청의 번역 대기 시간은 기록되지 않음
+- `cache.sqlite3`가 손상되면 같은 경고가 날마다 기록될 수 있음
+- `-10% 할인 적용`, `-10:30 회의`, `-3~5개`처럼 빈칸 없이 빼기로 시작하는 목록은 번역하지 않고 원문을 보냄
+- `llm install --dry-run`은 바뀔 것이 없어도 Hermes를 늘 "바꿈"으로 표시함
+- `total_wait_s`를 바꾼 뒤 Hermes를 다시 설치해야 한다는 것을 `llm status`가 알려주지 않음
+- 백업 폴더 이름의 시각이 한국 시각이 아니라 세계 표준시(UTC)임
+- `llm restore`가 지운 파일도 "되돌린 파일"로 표시함
+- 설치 기록이 손상되었을 때 `llm check` 14번이 11번보다 먼저 할 일처럼 `llm install`을 안내함
