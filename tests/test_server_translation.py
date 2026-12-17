@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import sqlite3
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from llmswitch import answercheck
 from llmswitch.config import data_dir
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
+from llmswitch.translation import Translation
 from tests.fakes.fake_model_server import Call
 from tests.server_helpers import chat, content_of, wait_until
 from tests.translation_helpers import (
@@ -545,6 +549,65 @@ class TestTimeAndSlots(TranslationCase):
         await asyncio.wait_for(self.upstream.calls[0].closed.wait(), 2)
         self.assertRegex((await self.record())["error"], "도구")
         self.assertEqual(self.asked, [])
+
+
+class TestOldTextsLeave(TranslationCase):
+    """The README promises that old questions go away, also while translation is off."""
+
+    def make_file(self, rows: dict[str, float]) -> Path:
+        """Each row gets its own source text, so a search of the bytes can tell old from recent."""
+        path = data_dir() / "cache.sqlite3"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute(
+                "CREATE TABLE translations (key TEXT PRIMARY KEY, direction TEXT NOT NULL, source TEXT NOT NULL,"
+                " target TEXT NOT NULL, created REAL NOT NULL, used REAL NOT NULL)"
+            )
+            for key, used in rows.items():
+                connection.execute(
+                    "INSERT INTO translations VALUES (?, 'ko-en', ?, 'x', ?, ?)", (key, key + QUESTION, used, used)
+                )
+            connection.commit()
+        return path
+
+    def keys(self, path: Path) -> list[str]:
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            return [row[0] for row in connection.execute("SELECT key FROM translations ORDER BY key")]
+
+    async def test_old_row_is_deleted_at_start_and_recent_one_stays(self):
+        path = self.make_file({"old": time.time() - 31 * 86400, "recent": time.time() - 86400})
+        await self.start_relay()
+        await wait_until(lambda: self.keys(path) == ["recent"])
+        # the relay still runs: the old text must be gone from the main file, not only from the log beside it
+        self.assertNotIn(("old" + QUESTION).encode(), path.read_bytes())
+
+    async def test_cleaning_does_not_keep_a_locked_file_as_memory(self):
+        translation = Translation(mock.Mock())
+        path = self.make_file({"old": time.time() - 31 * 86400})
+        with mock.patch("llmswitch.translation.TranslationCache") as cache_class:
+            cache_class.return_value.memory_fallback = True
+            translation._clean_once(path)
+        self.assertIsNone(translation._cache)
+        cache_class.return_value.close.assert_called_once()
+
+    async def test_cleaning_after_close_opens_nothing(self):
+        translation = Translation(mock.Mock())
+        path = self.make_file({"old": time.time() - 31 * 86400})
+        translation.close()
+        translation._clean_once(path)
+        self.assertIsNone(translation._cache)
+
+    async def test_missing_file_stays_missing(self):
+        await self.start_relay()
+        await self.stop_relay()
+        self.assertFalse((data_dir() / "cache.sqlite3").exists())
+
+    async def test_damaged_file_does_not_stop_the_relay(self):
+        path = data_dir() / "cache.sqlite3"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"this is not a database" * 100)
+        await self.start_relay()
+        self.assertEqual((await self.client.get("/health")).status_code, 200)
 
 
 if __name__ == "__main__":

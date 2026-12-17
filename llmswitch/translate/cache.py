@@ -145,7 +145,13 @@ class TranslationCache:
             return
         self._connection.execute("DELETE FROM translations WHERE used < ?", (now - KEEP_DAYS * DAY_S,))
         self._connection.commit()
+        self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the old texts leave the main file too
         self._cleaned = now
+
+    def delete_old(self) -> None:
+        """For the relay's own daily cleaning, which does not wait for a translation."""
+        with self._lock:
+            self._delete_old(time.time())
 
     async def get_many(self, keys: list[str]) -> dict[str, str]:
         if not keys:

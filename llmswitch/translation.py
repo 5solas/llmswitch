@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -17,7 +18,7 @@ import httpx
 
 from llmswitch.config import Config, ModelSpec, data_dir
 from llmswitch.keys import KeyProblem, usable_key
-from llmswitch.translate.cache import TranslationCache, cache_key
+from llmswitch.translate.cache import DAY_S, TranslationCache, cache_key
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
 from llmswitch.translate.hangul import is_hangul
 from llmswitch.translate.mask import mask
@@ -32,6 +33,8 @@ from llmswitch.translate.messages import (
 from llmswitch.translate.translator import Slots, Translator
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from llmswitch.dialect import Dialect
     from llmswitch.records import Pairs, Record
 
@@ -52,6 +55,9 @@ class Translation:
         self._cache: TranslationCache | None = None
         self._in_use: tuple[ModelSpec, str, Translator] | None = None
         self._problem = ""  # the last one that was logged
+        self._store_lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._cleaner: threading.Thread | None = None
 
     @property
     def waiting(self) -> int:
@@ -104,9 +110,43 @@ class Translation:
         result = await translator.translate(text, "en-ko", until)
         return result.text if result.ok else None
 
+    def start_cleaning(self) -> None:
+        """Delete old questions now and once a day, in a thread, so a bad file cannot hold up the relay."""
+        if self._cleaner is None:
+            self._cleaner = threading.Thread(target=self._clean_daily, name="cache-cleaning", daemon=True)
+            self._cleaner.start()
+
+    def _clean_daily(self) -> None:
+        while not self._stopped.is_set():
+            path = data_dir() / "cache.sqlite3"
+            try:
+                if path.is_file():  # a file is never made only to be cleaned
+                    self._clean_once(path)
+            except (OSError, sqlite3.Error) as exc:
+                if not self._stopped.is_set():
+                    self._warn(
+                        "번역 보관 파일(cache.sqlite3)에서 오래된 글을 지우지 못했습니다(%s)." % type(exc).__name__
+                    )
+            self._stopped.wait(DAY_S)
+
+    def _clean_once(self, path: Path) -> None:
+        with self._store_lock:
+            if self._stopped.is_set():
+                return
+            if self._cache is None:
+                cache = TranslationCache(path)
+                if cache.memory_fallback:  # the file is locked for now: try again the next time
+                    cache.close()
+                    return
+                self._cache = cache
+            cache = self._cache
+        cache.delete_old()
+
     def close(self) -> None:
-        if self._cache is not None:
-            self._cache.close()
+        self._stopped.set()
+        with self._store_lock:
+            if self._cache is not None:
+                self._cache.close()
 
     def _translator(self, cfg: Config) -> Translator | None:
         spec = cfg.models[cfg.translation.translator]
@@ -132,9 +172,10 @@ class Translation:
             logger.warning("%s", problem)
 
     def _store(self) -> TranslationCache:
-        if self._cache is None:
-            self._cache = TranslationCache(data_dir() / "cache.sqlite3")
-        return self._cache
+        with self._store_lock:
+            if self._cache is None:
+                self._cache = TranslationCache(data_dir() / "cache.sqlite3")
+            return self._cache
 
     def _key(self, cfg: Config, text: str) -> str:
         return cache_key("ko-en", cfg.models[cfg.translation.translator].model_id, text)
