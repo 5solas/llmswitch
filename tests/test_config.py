@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from llmswitch import winenv
-from llmswitch.config import ROLES, Config, ModelSpec, TranslationConfig, advertised_context, load_config
+from llmswitch.config import ROLES, Config, ModelSpec, TranslationConfig, advertised_context, context_for, load_config
 from llmswitch.errors import ConfigError
 from tests.helpers import make_spec
 
@@ -125,6 +125,13 @@ class LoadTest(ConfigCase):
     def test_bom_and_windows_line_ends(self) -> None:
         self.path.write_bytes(b"\xef\xbb\xbf" + EXAMPLE_TEXT.replace("\n", "\r\n").encode("utf-8"))
         self.assertEqual(load_config(self.path).default_preset, "nemotron")
+
+    def test_context_for_is_the_smallest_that_advertises_enough(self) -> None:
+        for advertised, output in ((64000, 16384), (64000, 1), (1000, 4096)):
+            with self.subTest(advertised=advertised, output=output):
+                need = context_for(advertised, output)
+                self.assertGreaterEqual((need - output) * 95 // 100, advertised)
+                self.assertLess((need - 1 - output) * 95 // 100, advertised)
 
     def test_advertised_context_uses_the_worst_model(self) -> None:
         text = self.edited(

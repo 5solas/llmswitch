@@ -197,6 +197,11 @@ def _load(path: Path) -> Config:
     )
 
 
+# Hermes refuses to start when it is told less (agent/agent_init.py _enforce_minimum_context, read in its source;
+# no exception for provider "custom").
+HERMES_MINIMUM_CONTEXT = 64_000
+
+
 def advertised_context(cfg: Config) -> int:
     """Context length told to every tool: safe whichever model a role is switched to."""
     return _shared_context(cfg.models.values())
@@ -206,6 +211,11 @@ def _shared_context(models: Iterable[ModelSpec]) -> int:
     """The smallest context minus the largest answer, and 5 % less because models count tokens differently."""
     models = list(models)
     return (min(spec.context for spec in models) - max(spec.output for spec in models)) * 95 // 100
+
+
+def context_for(advertised: int, output: int) -> int:
+    """The smallest context for which ``advertised_context`` gives at least ``advertised``, with this longest answer."""
+    return output + -(-advertised * 100 // 95)
 
 
 def _provider(name: str, table: Table) -> Provider:

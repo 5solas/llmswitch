@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import os
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -54,7 +55,7 @@ def look(cfg: Config) -> Drift:
         warnings.append(problem)
     else:
         compared = [tool for tool in TOOLS if tool in installed and not direct[tool]]
-        warnings += _comparison_warnings({TOOL_TITLES[tool]: _is_old(cfg, tool) for tool in compared})
+        warnings += _comparison_warnings({TOOL_TITLES[tool]: is_old(cfg, tool) for tool in compared})
     for name in ADDRESS_VARIABLES:
         value = _for_new_programs(name).strip()
         if not value:
@@ -68,6 +69,15 @@ def look(cfg: Config) -> Drift:
             )
             warnings.append(text % name)
     return Drift(routes, warnings)
+
+
+def outdated(cfg: Config, tools: Iterable[str]) -> dict[str, bool | None]:
+    """For each of ``tools`` that the install record lists: whether an install would change its files (None: unknown).
+
+    Raises ``UnreadableRecord``. This is the comparison of ``look``, for `llm check`.
+    """
+    installed = {entry.tool for entry in Originals.load().entries.values()}
+    return {tool: is_old(cfg, tool) for tool in tools if tool in installed}
 
 
 def _comparison_warnings(old: dict[str, bool | None]) -> list[str]:
@@ -100,7 +110,7 @@ def _routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
         return [("설정 파일 (읽을 수 없음)", False)]
 
 
-def _is_old(cfg: Config, tool: str) -> bool | None:
+def is_old(cfg: Config, tool: str) -> bool | None:
     """Whether an install would change a file of ``tool``, or None when that cannot be found out.
 
     Hermes is left out because its build starts a program. The context it is told is written for Claude Code too.

@@ -41,9 +41,22 @@ from llmswitch.advice import (
     unknown_id,
 )
 from llmswitch.bypass import Routes
-from llmswitch.config import HOST, PORT, ROLES, TOOLS, Config, ModelSpec, Provider, advertised_context
+from llmswitch.config import (
+    HERMES_MINIMUM_CONTEXT,
+    HOST,
+    PORT,
+    ROLES,
+    TOOLS,
+    Config,
+    ModelSpec,
+    Provider,
+    advertised_context,
+    context_for,
+)
 from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
+from llmswitch.install import drift
+from llmswitch.install.originals import UnreadableRecord
 from llmswitch.modelnames import resembling, short_name
 from llmswitch.network import proxy_setting
 from llmswitch.probe import Facts, ModelList, TimeLimits
@@ -55,6 +68,8 @@ from llmswitch.winenv import HERE, MACHINE, USER
 SLOW_MS = 8000
 MANY_MODELS = 20  # a longer list is a public catalogue: only relatives of the configured models are shown
 SHOWN_MODELS = 10
+MINIMUM_OUTPUT = 2048  # a shorter answer limit would make every tool useless: not offered as a way out
+INSTALL_AGAIN = "그다음 도구 설정도 새 값으로 바꾸세요:\n  llm install"
 REOPEN = "터미널(명령 창)을 모두 닫고 새로 여세요."
 FREE_PORT = """\
 중계기는 이 포트가 비어 있어야 켤 수 있습니다. 먼저 누가 쓰는지 보세요:
@@ -78,13 +93,14 @@ def run_checks(
     routes: Callable[[Config, str], Routes | None] = bypass.installed_routes,
     limits: TimeLimits | None = None,
     which: Callable[[str], str | None] = shutil.which,
+    outdated: Callable[[Config, Iterable[str]], dict[str, bool | None]] = drift.outdated,
 ) -> list[Finding]:
     """The fourteen items in order. ``env`` and ``stored`` work as in ``ModelSpec.api_key``.
 
     ``saved`` gives the user's and the machine's value of a variable, like ``winenv.saved_env``.
     """
     missing = {tool for tool in TOOLS if which(COMMANDS[tool].program) is None}
-    checker = _Checker(cfg, _Machine(env, stored, saved), relay(), bypass.ask_tools(cfg, routes), missing)
+    checker = _Checker(cfg, _Machine(env, stored, saved), relay(), bypass.ask_tools(cfg, routes), missing, outdated)
     checker.ask_servers(limits or TimeLimits())
     items = (
         ("설정 파일의 빈칸", checker.placeholders),
@@ -181,8 +197,10 @@ class _Checker:
         relay: RelayStatus,
         routes: dict[str, Routes | str | None],
         missing: set[str],
+        outdated: Callable[[Config, Iterable[str]], dict[str, bool | None]],
     ) -> None:
         self.cfg = cfg
+        self.outdated = outdated
         self.machine = machine
         self.relay_status = relay
         self.routes = {tool: found for tool, found in routes.items() if tool not in missing}
@@ -270,7 +288,7 @@ class _Checker:
         return Result(provider.name, OK, "%s에 연결했습니다." % provider.base_url)
 
     def _contexts(self, spec: ModelSpec) -> dict[str, int | None]:
-        return self.facts.lists[spec.provider.name].contexts or {}
+        return self.facts.lists.get(spec.provider.name, ModelList()).contexts or {}
 
     def model_ids(self) -> list[Result]:
         results = []
@@ -310,14 +328,68 @@ class _Checker:
                     request %= (spec.model_id, spec.context)
                     fix = paragraphs(request, meanwhile(self.cfg, spec.name, bad))
                 else:
-                    if shared < advertised_context(self.cfg):
-                        detail += " 맞추면 모든 도구의 최대 입력 길이가 %d(으)로 줄어듭니다." % shared
                     change = line(self.cfg, "models", spec.name, "context = %d" % limit)
                     fix = paragraphs(change, "그다음 도구 설정도 새 값으로 바꾸세요:\n  llm install")
+                    if shared < advertised_context(self.cfg):
+                        detail += (
+                            " 맞추면 모든 도구의 최대 입력 길이가 줄어듭니다(새 값: %d)."
+                            " %d에서 답에 쓸 길이와 약간의 여유를 뺀 값입니다." % (shared, limit)
+                        )
+                        if self._hermes_here() and shared < HERMES_MINIMUM_CONTEXT:  # not into the trap unwarned
+                            detail += " 그러면 Hermes가 시작하지 않습니다(최소 %d 필요)." % HERMES_MINIMUM_CONTEXT
+                            fix = paragraphs(change, self._hermes_help()[0], INSTALL_AGAIN)
                 results.append(Result(spec.name, FAIL, detail, fix))
             else:
                 results.append(Result(spec.name, OK, "서버가 받는 길이 안에 있습니다."))
+        if self._hermes_here() and advertised_context(self.cfg) < HERMES_MINIMUM_CONTEXT:
+            detail = (
+                "Hermes는 최대 입력 길이가 %d보다 작으면 시작하지 않습니다. 지금 모든 도구에 알려 주는 길이는 %d입니다."
+                " 설정한 가장 짧은 길이에서 답에 쓸 길이와 약간의 여유를 뺀 값입니다."
+            )
+            detail %= (HERMES_MINIMUM_CONTEXT, advertised_context(self.cfg))
+            text, editable = self._hermes_help()
+            results.append(Result("hermes", FAIL, detail, paragraphs(text, INSTALL_AGAIN) if editable else text))
         return results
+
+    def _hermes_here(self) -> bool:
+        return "hermes" not in self.missing
+
+    def _hermes_help(self) -> tuple[str, bool]:
+        """What lets Hermes start, and whether it is something to edit (then llm install follows).
+
+        A longer context, or a shorter answer; or nothing, when the server allows no more.
+        """
+        specs = list(self.cfg.models.values())
+        output = max(spec.output for spec in specs)
+        # What every model can be set to: only where the server told a limit. A silent or unreached one sets none.
+        told = [limit for spec in specs if (limit := self._contexts(spec).get(spec.model_id))]
+        reach = min(told) if told else None
+        silent = len(told) < len(specs)
+        spare = context_for(HERMES_MINIMUM_CONTEXT, 0)  # what a context must exceed by the longest answer
+        need = context_for(HERMES_MINIMUM_CONTEXT, output)
+        every = "%s의 모든 [models.…] 묶음에서" % self.cfg.path.name
+        other = "다른 도구는 그대로 쓸 수 있습니다."
+        if reach is not None and reach < need:
+            shorter = reach - spare  # the longest answer that still leaves enough
+            if shorter < MINIMUM_OUTPUT:  # a tiny answer would spoil every tool
+                text = "이 서버가 받는 길이(%d)로는 Hermes를 쓸 수 없습니다. " % reach
+                text += "Hermes를 쓰려면 서버 담당자에게 최대 입력 길이를 %d 이상으로 늘려 달라고 하세요. " % need
+                return text + other, False
+            text = "Hermes를 쓰려면 %s context를 %d에 맞추고 output = %d 줄을 넣거나 고치세요(없으면 추가)."
+            text += " 그러면 모든 도구에서 모델의 답이 짧아집니다. 그렇게 할 수 없으면 이 서버에서는 Hermes를 쓸 수 없습니다. "
+            return (text % (every, reach, shorter)) + other, True
+        text = "Hermes를 쓰려면 %s context를 %d 이상으로 바꾸세요." % (every, need)
+        if silent:
+            text += " 서버가 최대 길이를 알려주지 않는 모델이 있으니, 서버 담당자에게 이 길이를 받는지 물어보세요."
+        else:
+            text += " 서버는 %d까지 받습니다." % reach
+        shorter = min(spec.context for spec in specs) - spare
+        if MINIMUM_OUTPUT <= shorter < output:
+            text += (
+                " 또는 %s output = %d 줄을 넣거나 고치세요(없으면 추가). 그러면 모든 도구에서 모델의 답이 짧아집니다."
+                % (every, shorter)
+            )
+        return text, True
 
     def _shared_at_limit(self, spec: ModelSpec) -> int:
         """The length all tools would be told if ``spec`` were set to what its server accepts."""
@@ -446,15 +518,37 @@ class _Checker:
         if not self.routes:
             return [Result("", FAIL, NO_TOOLS % ", ".join(self.missing), GET_TOOL)]
         results = self._skipped("이 PC에서 명령을 찾을 수 없습니다. 쓰지 않는 도구라면 할 일이 없습니다.")
+        relayed = [
+            tool
+            for tool, routes in self.routes.items()
+            if isinstance(routes, list) and any(relayed for _, relayed in routes)
+        ]
+        old: dict[str, bool | None] = {}
+        record = ""
+        try:
+            old = self.outdated(self.cfg, relayed)
+        except UnreadableRecord as exc:  # the same comparison as `llm status`, which stops here too
+            record = drift.NO_RECORD % exc.step
+        if record:
+            install = record  # llm install stops until the record is repaired: its repair step comes first
         for tool, routes in self.routes.items():
             if routes is None:
                 results.append(Result(tool, UNKNOWN, "설치된 설정을 읽지 못했습니다."))
             elif isinstance(routes, str):
                 results.append(Result(tool, FAIL, routes, install))
-            elif any(relayed for _, relayed in routes):
-                results.append(Result(tool, OK, "중계기용 설정이 설치되어 있습니다."))
-            else:
+            elif tool not in relayed:
                 results.append(Result(tool, FAIL, "중계기를 쓰도록 설정되어 있지 않습니다.", install))
+            elif record:
+                results.append(Result(tool, UNKNOWN, record))
+            elif old.get(tool) is None and tool in old:
+                detail = "도구 설정이 지금 config.toml과 같은지 확인하지 못했습니다. llm install --dry-run을 실행하면 이유를 볼 수 있습니다."
+                results.append(Result(tool, UNKNOWN, detail))
+            elif old.get(tool):
+                results.append(Result(tool, WARN, "도구 설정이 지금 config.toml과 다릅니다.", install))
+            else:
+                results.append(Result(tool, OK, "중계기용 설정이 설치되어 있습니다."))
+        if record and not relayed:  # no tool line carries the problem
+            results.append(Result("", UNKNOWN, record))
         return results
 
     def _skipped(self, detail: str) -> list[Result]:
@@ -588,7 +682,10 @@ def _new_model(cfg: Config, provider: Provider, name: str, model_id: str, limit:
     if limit is None:
         detail = "서버가 최대 길이를 알려주지 않습니다. 아래 context 값이 맞는지 서버 담당자에게 물어보세요."
     elif allowed < advertised_context(cfg):
-        detail = "이 모델을 추가하면 모든 도구의 최대 입력 길이가 %d(으)로 줄어듭니다." % allowed
+        detail = (
+            "이 모델을 추가하면 모든 도구의 최대 입력 길이가 줄어듭니다(새 값: %d). "
+            "context에서 답에 쓸 길이와 약간의 여유를 뺀 값입니다." % allowed
+        )
     lines = ["[models.%s]" % name, "model_id = %s" % quoted(model_id)]
     if len(_providers(cfg)) > 1:
         lines.append("provider = %s" % quoted(provider.name))

@@ -547,7 +547,8 @@ class TestInstall(CliCase):
         self.assertTrue((self.home / ".local" / "bin" / "llm.cmd").exists())
         out = self.works("restore")
         self.assertIn("settings.json", out)
-        self.assertIn("uv run llm", out)
+        self.assertIn("  llm install", out)  # the launcher is gone: the command comes from llm_command()
+        self.assertNotIn("uv run", out)
         self.assertFalse((self.home / ".local" / "bin" / "llm.cmd").exists())
         self.assertIn("첫 설치 전으로 되돌렸습니다", out.splitlines()[-1])
         out = self.works("restore")
@@ -569,6 +570,23 @@ class TestInstall(CliCase):
         self.assertIn("첫 설치 전으로 되돌렸습니다", out.splitlines()[-1])
         self.works("install")
         self.assertNotIn("자동으로", self.works("restore"))  # it was off
+
+    def test_restore_names_the_command_that_works_without_uv(self) -> None:
+        self.program.return_value = r".venv\Scripts\llm"
+        self.works("install")
+        out = self.works("restore")
+        self.assertIn(r"  .venv\Scripts\llm install", out)
+        self.assertNotIn("uv run", out)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_restore_names_the_command_that_ends_the_automatic_start(self) -> None:
+        self.program.return_value = r".venv\Scripts\llm"
+        self.works("autostart", "on")
+        self.works("install")
+        with mock.patch.object(daemon, "set_autostart", side_effect=OSError("no")):
+            out = self.works("restore")
+        self.assertIn(r".venv\Scripts\llm autostart off", out)
+        self.assertNotIn("uv run", out)
 
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_restore_leaves_a_foreign_file_in_the_startup_folder(self) -> None:

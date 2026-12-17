@@ -415,7 +415,7 @@ def _end_autostart() -> None:
     except LlmSwitchError:
         pass  # a file of the user with the same name
     except OSError:
-        print("중계기의 자동 시작은 끄지 못했습니다. 이 명령으로 끄세요: uv run llm autostart off")
+        print("중계기의 자동 시작은 끄지 못했습니다. 이 명령으로 끄세요: %s autostart off" % llm_command())
 
 
 def _list_restored(restored: Sequence[Path]) -> None:
@@ -423,8 +423,8 @@ def _list_restored(restored: Sequence[Path]) -> None:
     print("\n".join("  - %s" % path for path in restored))
     if any(path.stem == "llm" and not path.exists() for path in restored):
         folder = Path(__file__).resolve().parent.parent
-        print("llm 명령 파일도 지웠습니다. 다시 쓰려면 %s 폴더에서 앞에 uv run을 붙이세요:" % folder)
-        print("  uv run llm install")
+        print("llm 명령 파일도 지웠습니다. 다시 쓰려면 %s 폴더에서 이 명령을 실행하세요:" % folder)
+        print("  %s install" % llm_command())  # asked now: the launcher is gone
     print("도구 설정을 모두 첫 설치 전으로 되돌렸습니다.")
 
 
