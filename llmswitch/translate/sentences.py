@@ -106,7 +106,8 @@ def _only_on(action: str, what: str, reverse: str) -> Rule:
 
 _THIS_FILE = r"this\s+(?:(?!other)\w+\s+)?(?:file|one)\b"
 _NO_FILE_BUT_THIS = (
-    _NOT + _CHANGE + r"\s+(?:any\s+)?files?\s+(?:other than|except(?:\s+for)?|besides|apart from)\s+" + _THIS_FILE
+    r"(?:%s%s\s+(?:(?:any\s+)?files?|anything)|(?<!not )(?<!never )(?<!n['’]t )%s\s+(?:no files?|nothing))"
+    r"\s+(?:other than|except(?:\s+for)?|besides|apart from)\s+%s" % (_NOT, _CHANGE, _CHANGE, _THIS_FILE)
 )
 _ONLY_THIS_FILE = _only_on(
     _CHANGE, _THIS_FILE, _NOT + r"(?:\w+\s+)?" + _CHANGE + r"\s+(?:only\s+|just\s+)?" + _THIS_FILE
@@ -288,7 +289,8 @@ SENTENCES = (
             Rule("37개 남기기", r"%s\s+%s37\b|\b(?:all but|except(?:\s+for)?) 37\b" % (_KEEP, _words(4)), _NOT + _KEEP),
             Rule(
                 "나머지 삭제",
-                r"%s\s+%s(?:%s|all but\b)|\b%s\s+%s%s" % (_DELETE, _words(3), _REST, _REST, _words(3), _DELETE),
+                r"%s\s+%s(?:%s|all but\b|(?:all|everything) except\b)|\b%s\s+%s%s"
+                % (_DELETE, _words(3), _REST, _REST, _words(3), _DELETE),
                 _NOT + _DELETE,
             ),
         ),
