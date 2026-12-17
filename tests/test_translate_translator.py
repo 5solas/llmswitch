@@ -55,6 +55,11 @@ def _unused_loopback_port() -> int:
 
 
 class TestTranslator(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        # The debug mode of asyncio keeps the stack of every task and callback; checking the files for changes on each
+        # of them takes most of the time of a test. The files do not change while the tests run.
+        self.enterContext(patch("linecache.checkcache"))
+
     async def test_request_body(self) -> None:
         source = "`a.py` 파일의 버그를 고쳐 주세요"
         expected_masked = mask(source, "ko-en").text
@@ -218,34 +223,37 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
             ),
         ]
 
-        async with httpx.AsyncClient(trust_env=False) as client:
-            for name, source, expected_reason, server_kwargs in cases:
-                with self.subTest(case=name):
-                    with FakeOpenAIServer(**server_kwargs) as server:
+        with FakeOpenAIServer() as server:
+            async with httpx.AsyncClient(trust_env=False) as client:
+                for name, source, expected_reason, server_kwargs in cases:
+                    with self.subTest(case=name):
                         translator = Translator(make_spec(server.base_url), _make_translation(), client, api_key=None)
+                        server.responder = server_kwargs.get("responder")  # one server, set up for each case
+                        server.fail_status = server_kwargs.get("fail_status")
                         result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
+                        self.assertFalse(result.ok)
+                        self.assertEqual(result.reason, expected_reason)
+                        self.assertEqual(result.text, source)
+
+                with self.subTest(case="connect"):
+                    closed_port = _unused_loopback_port()
+                    source = "버그를 고쳐 주세요"
+                    spec = make_spec("http://127.0.0.1:%d/v1" % closed_port)
+                    translator = Translator(spec, _make_translation(), client, api_key=None)
+                    result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
                     self.assertFalse(result.ok)
-                    self.assertEqual(result.reason, expected_reason)
+                    self.assertEqual(result.reason, "connect")
                     self.assertEqual(result.text, source)
 
-            with self.subTest(case="connect"):
-                closed_port = _unused_loopback_port()
-                source = "버그를 고쳐 주세요"
-                spec = make_spec("http://127.0.0.1:%d/v1" % closed_port)
-                translator = Translator(spec, _make_translation(), client, api_key=None)
-                result = await translator.translate(source, "ko-en", time.monotonic() + 10.0)
-                self.assertFalse(result.ok)
-                self.assertEqual(result.reason, "connect")
-                self.assertEqual(result.text, source)
-
-            with self.subTest(case="en-ko-language"):
-                source = "Please fix the bug in this function."
-                with FakeOpenAIServer(responder=lambda body: _completion("Please fix the bug.")) as server:
+                with self.subTest(case="en-ko-language"):
+                    source = "Please fix the bug in this function."
+                    server.responder = lambda body: _completion("Please fix the bug.")
+                    server.fail_status = None
                     translator = Translator(make_spec(server.base_url), _make_translation(), client, api_key=None)
                     result = await translator.translate(source, "en-ko", time.monotonic() + 10.0)
-                self.assertFalse(result.ok)
-                self.assertEqual(result.reason, "language")
-                self.assertEqual(result.text, source)
+                    self.assertFalse(result.ok)
+                    self.assertEqual(result.reason, "language")
+                    self.assertEqual(result.text, source)
 
     async def test_language_check_ignores_masked_quotes(self) -> None:
         source = '"저장" 버튼 라벨을 바꿔'
@@ -417,8 +425,10 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(max_in_flight, parallel)
         self.assertEqual(len(result.text.split("\n\n")), len(expected_chunks))
 
+        ended = threading.Event()  # the slow translator is let go when the call has ended
+
         def slow_responder(body: dict[str, Any]) -> dict[str, Any]:
-            time.sleep(0.4)
+            ended.wait(0.4)
             return _completion("Slow English translation text for chunk.")
 
         timeout_s = 0.2
@@ -429,6 +439,7 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
                 started = time.monotonic()
                 timed_out = await translator.translate(long_text, "ko-en", started + timeout_s)
                 elapsed = time.monotonic() - started
+                ended.set()
 
         self.assertFalse(timed_out.ok)
         self.assertEqual(timed_out.reason, "timeout")
@@ -658,7 +669,13 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
 
     async def _burst(self, seconds: float, count: int, deadline_s: float, **settings: Any) -> tuple[Any, list[str]]:
         """Many translations at once by a translator that takes ``seconds`` for each."""
-        with FakeOpenAIServer(responder=lambda body: time.sleep(seconds) or _completion("Fix the bug")) as server:
+        done = threading.Event()  # set when all calls ended: a translator that is still working then answers
+
+        def responder(body: dict[str, Any]) -> dict[str, Any]:
+            done.wait(seconds)
+            return _completion("Fix the bug")
+
+        with FakeOpenAIServer(responder=responder) as server:
             async with httpx.AsyncClient(trust_env=False) as client:
                 translation = _make_translation(input={"parallel": 2, **settings})
                 translator = Translator(make_spec(server.base_url), translation, client, api_key=None)
@@ -667,7 +684,10 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
                     translator.translate("버그 %s 고쳐" % chr(ord("가") + number), "ko-en", deadline)
                     for number in range(count)
                 )
-                results = await asyncio.gather(*calls)
+                try:
+                    results = await asyncio.gather(*calls)
+                finally:
+                    done.set()
         return translator, [result.reason for result in results]
 
     async def test_time_limit_starts_with_the_call(self) -> None:
@@ -698,24 +718,27 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(late.reason, "busy")
         self.assertGreaterEqual(late.queued_ms, 90)
         self.assertEqual(len(set(queued)), 1)
-        self.assertTrue(100 <= queued[0] < 500, queued)
+        self.assertTrue(100 <= queued[0] < 450, queued)
 
     async def test_waiting_is_not_a_failure_of_the_translator(self) -> None:
-        translator, reasons = await self._burst(0.3, 12, 0.8, timeout_s=5)
+        translator, reasons = await self._burst(0.15, 12, 0.5, timeout_s=5)
         self.assertEqual(set(reasons), {"", "busy"})
         self.assertFalse(translator.breaker_open(time.monotonic()))
 
     async def test_queue_ends_when_the_breaker_opens(self) -> None:
         started = time.monotonic()
-        translator, reasons = await self._burst(1.0, 20, 10.0, timeout_s=0.3)
+        translator, reasons = await self._burst(5.0, 20, 10.0, timeout_s=0.2)
         self.assertTrue(translator.breaker_open(time.monotonic()))
         self.assertEqual(set(reasons), {"timeout", "circuit-open"})
         self.assertLess(time.monotonic() - started, 3)
 
     async def test_trial_that_never_reached_the_translator_proves_nothing(self) -> None:
-        async with httpx.AsyncClient(trust_env=False) as client:
+        def refuse(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=request)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(refuse), trust_env=False) as client:
             slots = asyncio.Semaphore(1)
-            spec = make_spec("http://127.0.0.1:%d/v1" % _unused_loopback_port())
+            spec = make_spec("http://127.0.0.1:1/v1")
             translation = _make_translation(input={"breaker_failures": 1, "breaker_s": 0.1})
             translator = Translator(spec, translation, client, None, slots)
             self.assertEqual((await translator.translate("가", "ko-en", time.monotonic() + 10)).reason, "connect")
@@ -801,9 +824,10 @@ class TestTranslator(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result.ok, msg=result.reason)
         self.assertEqual(len(seen_chunks), 2)
-        self.assertTrue(seen_chunks[0].startswith("    "))
-        self.assertTrue(seen_chunks[1].startswith("\t"))
-        self.assertTrue(seen_chunks[1].endswith("   "))
+        first, second = sorted(seen_chunks, key=lambda chunk: "첫 번째" not in chunk)  # sent at once: any order
+        self.assertTrue(first.startswith("    "))
+        self.assertTrue(second.startswith("\t"))
+        self.assertTrue(second.endswith("   "))
         self.assertEqual(
             result.text,
             "    Fix the first indented sentence.\n\n\tFix the second sentence.   ",

@@ -20,6 +20,7 @@ class FakeRelay:
         self.translate = {"nemotron": True, "gemma": False, "inkling": False}
         self.slots = dict.fromkeys(self.translate, 24)  # requests a model serves at once
         self.delay_s = 0.0  # until the first output
+        self.hold_until = 0  # no answer starts before this many questions have arrived
         self.slow: dict[str, float] = {}  # model -> its own delay_s
         self.fallback: dict[str, str] = {}  # model -> the model that answers instead
         self.broken: dict[str, str] = {}  # model -> "503" | "cut" | "silent" | "endless"
@@ -35,11 +36,13 @@ class FakeRelay:
     def __enter__(self) -> FakeRelay:
         self._server = _Server(("127.0.0.1", 0), _handler(self))
         self.address = "http://127.0.0.1:%d" % self._server.server_address[1]
-        threading.Thread(target=self._server.serve_forever, args=(0.02,), daemon=True).start()
+        threading.Thread(target=self._server.serve_forever, args=(0.005,), daemon=True).start()
         return self
 
     def __exit__(self, *exc: object) -> None:
         self._closing.set()
+        with self._lock:
+            self._lock.notify_all()
         self._server.shutdown()
         self._server.server_close()
 
@@ -88,6 +91,7 @@ class FakeRelay:
         model = self.fallback.get(assigned, assigned)
         with self._lock:
             self.asked.append(body)
+            self._lock.notify_all()
             self._lock.wait_for(lambda: self._running[model] < self.slots[model])
             self._running[model] += 1
             self.most_at_once = max(self.most_at_once, self._running.total())
@@ -97,6 +101,11 @@ class FakeRelay:
             "model": model,
         }
         try:
+            with self._lock:
+                if not self._lock.wait_for(
+                    lambda: len(self.asked) >= self.hold_until or self._closing.is_set(), timeout=5
+                ):
+                    self.hold_until = 0  # the questions are not sent together: no later one waits again
             self._closing.wait(self.slow.get(model, self.delay_s))
             self._answer(model, fields, send)
         finally:

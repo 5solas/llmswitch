@@ -189,12 +189,12 @@ class TestEnglishAnswers(TranslationCase):
         async def translate(call: Call) -> None:
             if to_korean(call):
                 slots.append(self.slots_used())
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.25)
             await self.translate_well(call)
 
         async def answer(call: Call) -> None:
             await call.start()
-            for _ in range(30):
+            for _ in range(15):
                 await call.event(delta(content=ENGLISH))
                 await asyncio.sleep(0.02)  # it never falls silent, but the tool gets nothing
             await call.event(finish())
@@ -203,7 +203,7 @@ class TestEnglishAnswers(TranslationCase):
         self.translate = translate
         self.answer = answer
         await self.start_relay()
-        with mock.patch.object(exchange, "KEEPALIVE_S", 0.1):
+        with mock.patch.object(exchange, "KEEPALIVE_S", 0.05):
             response = await self.post(chat("nemotron", QUESTION))
         self.assertEqual(slots, [0])
         self.assertIn(response.content.count(b": keep-alive\n\n"), range(6, 20))

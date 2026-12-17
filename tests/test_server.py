@@ -122,9 +122,10 @@ class TestRouting(RelayCase):
 
     async def test_unreachable_server(self):
         await self.start_relay(base_url="http://127.0.0.1:9/v1")
-        for stream in (True, False):
+        # Windows needs about 2 s to report a refused port, so both ask at the same time
+        answers = await asyncio.gather(*(self.post(chat("gemma", stream=stream)) for stream in (True, False)))
+        for stream, response in zip((True, False), answers, strict=True):
             with self.subTest(stream=stream):
-                response = await self.post(chat("gemma", stream=stream))
                 self.assertEqual(response.status_code, 502)
                 self.assertRegex(response.json()["error"]["message"], "연결")
 
@@ -150,13 +151,13 @@ class TestRouting(RelayCase):
             await call.start()
             await call.event(delta(role="assistant", content=""))
             await call.event(delta(reasoning="thinking"))
-            await asyncio.sleep(0.8)  # longer than the time allowed for a first output
+            await asyncio.sleep(0.7)  # longer than the time allowed for a first output
             await call.event(delta(content="done"))
             await call.event(finish())
             await call.end()
 
         self.upstream.answer = answer
-        await self.start_relay(first_output_timeout_s=0.5)
+        await self.start_relay(first_output_timeout_s=0.17)
         body = chat("lead", max_tokens=32000)
         body["messages"].insert(0, {"role": "developer", "content": "x"})
         response = await self.post(body)
@@ -179,7 +180,7 @@ class TestFirstOutput(RelayCase):
             await call.closed.wait()
 
         self.upstream.answer = answer
-        await self.start_relay(first_output_timeout_s=0.5)
+        await self.start_relay(first_output_timeout_s=0.2)
         response = await self.post(chat("lead"))
         self.assertEqual(content_of(response.content), "from gemma")
         self.assertEqual(self.upstream.models_called(), ["nemotron", "inkling", "gemma"])
@@ -246,7 +247,7 @@ class TestFirstOutput(RelayCase):
         await self.start_relay()
         request = self.client.build_request("POST", "/omo/v1/chat/completions", json=chat("lead"))
         sending = asyncio.create_task(self.client.send(request, stream=True))
-        done, _ = await asyncio.wait({sending}, timeout=0.5)
+        done, _ = await asyncio.wait({sending}, timeout=0.25)
         self.assertEqual((len(self.upstream.calls), len(done)), (1, 0))
         go_on.set()
         await (await sending).aclose()
@@ -265,14 +266,14 @@ class TestFirstOutput(RelayCase):
     async def test_direct_name_that_stays_silent(self):
         """Nobody can take over, so it gets all the time there is. Having had its full time, it counts as failing."""
         self.upstream.answer = stay_silent
-        await self.start_relay(first_output_timeout_s=0.2, total_wait_s=0.8)
+        await self.start_relay(first_output_timeout_s=0.1, total_wait_s=0.4)
         started = time.monotonic()
         response = await self.post(chat("inkling"))
-        self.assertGreaterEqual(time.monotonic() - started, 0.7)
+        self.assertGreaterEqual(time.monotonic() - started, 0.35)
         self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
         self.assertIn("inkling", response.json()["error"]["message"])
         self.assertIn(
-            "0.8초 안에 답을 시작하지 않았습니다(config.toml의 total_wait_s)", response.json()["error"]["message"]
+            "0.4초 안에 답을 시작하지 않았습니다(config.toml의 total_wait_s)", response.json()["error"]["message"]
         )
         self.assertEqual(self.relay.health._models["inkling"].failures, 1)
 
@@ -282,7 +283,7 @@ class TestFirstOutput(RelayCase):
             await answer_ok(call)
 
         self.upstream.answer = slow
-        await self.start_relay(first_output_timeout_s=0.3, total_wait_s=5)
+        await self.start_relay(first_output_timeout_s=0.17, total_wait_s=5)
         with self.subTest("a role: the others had their time"):
             response = await self.post(chat("lead"))
             self.assertEqual((response.status_code, content_of(response.content)), (200, "from gemma"))
@@ -294,7 +295,7 @@ class TestFirstOutput(RelayCase):
 
     async def test_models_without_a_key_do_not_count_as_left(self):
         async def slow(call: Call) -> None:
-            await asyncio.sleep(0.7)
+            await asyncio.sleep(0.4)
             await answer_ok(call)
 
         self.upstream.answer = slow
@@ -304,7 +305,7 @@ class TestFirstOutput(RelayCase):
         for name in ("gemma", "inkling"):
             text = text.replace('"org/%s"' % name, '"org/%s"\nprovider = "other"' % name)
         with mock.patch.object(type(self), "write_config", lambda case, **values: None):
-            text = text.replace("first_output_timeout_s = 5", "first_output_timeout_s = 0.3")
+            text = text.replace("first_output_timeout_s = 5", "first_output_timeout_s = 0.1")
             self.cfg_path.write_text(text, encoding="utf-8")
             await self.start_relay()
         response = await self.post(chat("lead"))
@@ -317,26 +318,29 @@ class TestFirstOutput(RelayCase):
             await call.start()
             for _ in range(8):
                 await call.chunk(b": still alive\n\n")
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(0.05)
             await call.event(delta(content="late"))
             await asyncio.sleep(0.5)
             await call.event(finish())
             await call.end()
 
         self.upstream.answer = answer
-        await self.start_relay(first_output_timeout_s=0.3, total_wait_s=5)
-        with mock.patch.object(exchange, "KEEPALIVE_S", 0.1):
+        await self.start_relay(first_output_timeout_s=0.1, total_wait_s=5)
+        with mock.patch.object(exchange, "KEEPALIVE_S", 0.05):
             response = await self.post(chat("gemma"))
         self.assertEqual((response.status_code, content_of(response.content)), (200, "late"))
         self.assertEqual(response.content.count(b": still alive\n\n"), 8)
         self.assertGreaterEqual(response.content.partition(b"late")[2].count(b": keep-alive\n\n"), 2)
 
     async def test_refusal_names_the_assigned_model_and_all_that_were_asked(self):
-        for answer, status, reason in ((stay_silent, 503, "total_wait_s"), (cut_off, 502, "연결")):
+        await self.start_relay()
+        for answer, status, reason in ((cut_off, 502, "연결"), (stay_silent, 503, "total_wait_s")):
             with self.subTest(status=status):
                 self.upstream.answer = answer
                 if status == 503:
-                    await self.start_relay(first_output_timeout_s=0.2, total_wait_s=0.8)
+                    await self.stop_relay()
+                    self.sent = 0  # the new relay has no records yet
+                    await self.start_relay(first_output_timeout_s=0.1, total_wait_s=0.4)
                 response = await self.post(chat("lead"))
                 self.assertEqual(response.status_code, status)
                 message = response.json()["error"]["message"]
@@ -441,7 +445,7 @@ class TestRelaying(RelayCase):
 
         self.upstream.answer = answer
         await self.start_relay()
-        with mock.patch.object(exchange, "KEEPALIVE_S", 0.1):
+        with mock.patch.object(exchange, "KEEPALIVE_S", 0.05):
             response = await self.post(chat("lead"))
         self.assertGreaterEqual(response.content.count(b": keep-alive\n\n"), 2)
         rest = response.content.replace(b": keep-alive\n\n", b"")
@@ -460,14 +464,14 @@ class TestRelaying(RelayCase):
         self.assertEqual(exchange.WHOLE_ANSWER_S, 600)
 
         async def answer(call: Call) -> None:
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.4)
             await answer_ok(call)
 
         self.upstream.answer = answer
-        await self.start_relay(first_output_timeout_s=0.1, total_wait_s=0.2)
+        await self.start_relay(first_output_timeout_s=0.05, total_wait_s=0.1)
         self.assertEqual((await self.post(chat("lead", stream=False))).status_code, 200)
         self.assertEqual(self.upstream.models_called(), ["nemotron"])
-        with mock.patch.object(exchange, "WHOLE_ANSWER_S", 0.2):
+        with mock.patch.object(exchange, "WHOLE_ANSWER_S", 0.1):
             response = await self.post(chat("lead", stream=False))
         self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
 

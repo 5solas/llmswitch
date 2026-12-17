@@ -6,6 +6,7 @@ import hashlib
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
+from unittest import mock
 
 from llmswitch.translate.common import SYSTEM_PROMPTS
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
@@ -55,6 +56,9 @@ class TranslationCase(RelayCase):
 
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
+        # The debug mode of asyncio keeps the stack of every task and callback; checking the files for changes on each
+        # of them takes most of the time of a test. The files do not change while the tests run.
+        self.enterContext(mock.patch("linecache.checkcache"))
         self.text = KOREAN  # what the asked models answer
         self.asked: list[Call] = []  # all but the translator's calls
         self.sources: list[str] = []  # what the translator was given

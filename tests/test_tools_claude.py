@@ -9,10 +9,14 @@ import shutil
 import subprocess
 import sys
 import unittest
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
 from llmswitch.config import advertised_context
+from llmswitch.contracts import ProcResult
 from llmswitch.errors import InstallError
 from llmswitch.install import proc
 from llmswitch.install.apply import Change
@@ -35,6 +39,15 @@ def find_sh() -> str | None:
 
 
 SH = find_sh()
+# The python of the launchers under test and of the stand-in: not the one of the virtual environment, whose
+# python.exe starts the real one as a second process and so makes every start slower.
+PYTHON: str = getattr(sys, "_base_executable", sys.executable)
+
+
+def together[T](*calls: Callable[[], T]) -> list[T]:
+    """The results of independent commands that run at the same time: each start costs a few hundred ms."""
+    with ThreadPoolExecutor(len(calls)) as pool:
+        return [future.result() for future in [pool.submit(call) for call in calls]]
 
 
 class LauncherCase(unittest.TestCase):
@@ -50,7 +63,9 @@ class LauncherCase(unittest.TestCase):
 
     def install(self) -> None:
         self.bin.mkdir(parents=True)
-        for change in self.build().values():
+        with mock.patch.object(sys, "executable", PYTHON):
+            changes = self.build()
+        for change in changes.values():
             assert change.content is not None
             change.path.write_bytes(change.content)
             change.path.chmod(0o755)
@@ -111,12 +126,12 @@ class TestRunning(LauncherCase):
         self.fake.mkdir()
         script = self.fake / "print_env.py"
         script.write_text(PRINT_ENV, encoding="utf-8")
-        python = Path(sys.executable).as_posix()
+        python = Path(PYTHON).as_posix()
         (self.fake / "claude").write_text(
             '#!/bin/sh\nexec "%s" "%s" "$@"\n' % (python, script.as_posix()), newline="\n"
         )
         (self.fake / "claude").chmod(0o755)
-        (self.fake / "claude.cmd").write_text('@"%s" "%s" %%*\r\n@exit /b 7\r\n' % (sys.executable, script), newline="")
+        (self.fake / "claude.cmd").write_text('@"%s" "%s" %%*\r\n@exit /b 7\r\n' % (PYTHON, script), newline="")
         self.expected = {
             name: value
             for name, value in re.findall(r"^(\w+)=(.*)$", SAMPLE.read_text(encoding="utf-8"), re.MULTILINE)
@@ -130,22 +145,39 @@ class TestRunning(LauncherCase):
         path = os.pathsep.join([str(self.fake), os.environ["PATH"]])
         return {"PATH": path, "ANTHROPIC_API_KEY": "real-key", "ANTHROPIC_BASE_URL": "https://example.com", **more}
 
+    TASK = 'first line\n둘째 줄 "quoted" $HOME %PATH%\n'
+    OWN_NO_PROXY = (("", ""), ("corp.example", ",corp.example"))
+
+    def starts(self, argv: list[str]) -> list[Callable[[], ProcResult]]:
+        return [
+            partial(
+                proc.run,
+                argv + ["-p", "--model", "build"],
+                env=self.env(NO_PROXY=own),
+                input_text=self.TASK,
+                timeout=60,
+            )
+            for own, _ in self.OWN_NO_PROXY
+        ]
+
     def check(self, argv: list[str], returncode: int) -> None:
-        task = 'first line\n둘째 줄 "quoted" $HOME %PATH%\n'
-        for own, no_proxy in (("", ""), ("corp.example", ",corp.example")):
-            result = proc.run(
-                argv + ["-p", "--model", "build"], env=self.env(NO_PROXY=own), input_text=task, timeout=60
-            )
-            self.assertEqual(result.returncode, returncode, result.stderr)
-            env, args, stdin = json.loads(result.stdout)
-            self.assertEqual(
-                {name: env.get(name) for name in self.expected} | {"NO_PROXY": ""}, self.expected | {"NO_PROXY": ""}
-            )
-            self.assertEqual(env["NO_PROXY"], "127.0.0.1,localhost" + no_proxy)
-            self.assertFalse(env.get("ANTHROPIC_API_KEY"))
-            self.assertNotIn("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", env)
-            self.assertEqual(args, ["-p", "--model", "build"])
-            self.assertEqual(stdin.replace("\r\n", "\n"), task)
+        self.verify(together(*self.starts(argv)), returncode)
+
+    def verify(self, results: list[ProcResult], returncode: int) -> None:
+        task = self.TASK
+        for (own, no_proxy), result in zip(self.OWN_NO_PROXY, results, strict=True):
+            with self.subTest(no_proxy=own):
+                self.assertEqual(result.returncode, returncode, result.stderr)
+                env, args, stdin = json.loads(result.stdout)
+                self.assertEqual(
+                    {name: env.get(name) for name in self.expected} | {"NO_PROXY": ""},
+                    self.expected | {"NO_PROXY": ""},
+                )
+                self.assertEqual(env["NO_PROXY"], "127.0.0.1,localhost" + no_proxy)
+                self.assertFalse(env.get("ANTHROPIC_API_KEY"))
+                self.assertNotIn("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", env)
+                self.assertEqual(args, ["-p", "--model", "build"])
+                self.assertEqual(stdin.replace("\r\n", "\n"), task)
 
     @unittest.skipUnless(os.name == "nt", "a batch file")
     def test_claude_local_cmd(self) -> None:
@@ -155,13 +187,16 @@ class TestRunning(LauncherCase):
     def test_claude_local_sh_keeps_a_task_of_several_lines_as_one_argument(self) -> None:
         assert SH
         script = (self.bin / "claude-local").as_posix()
-        self.check([SH, script], 0)
-        result = proc.run([SH, script], env=self.env(no_proxy="corp.example"), timeout=60)  # the Unix spelling
+        task = 'one\ntwo "three" %PATH% 한국어'
+        *first, result, multi = together(
+            *self.starts([SH, script]),
+            partial(proc.run, [SH, script], env=self.env(no_proxy="corp.example"), timeout=60),  # the Unix spelling
+            partial(proc.run, [SH, script, "-p", task], env=self.env(), timeout=60),
+        )
+        self.verify(first, 0)
         seen = [value for name, value in json.loads(result.stdout)[0].items() if name.upper() == "NO_PROXY"]
         self.assertEqual(seen, ["127.0.0.1,localhost,corp.example"])
-        task = 'one\ntwo "three" %PATH% 한국어'
-        result = proc.run([SH, script, "-p", task], env=self.env(), timeout=60)
-        self.assertEqual(json.loads(result.stdout)[1], ["-p", task])
+        self.assertEqual(json.loads(multi.stdout)[1], ["-p", task])
 
     def check_llm(self, argv: list[str]) -> None:
         package = self.home / "package" / "llmswitch"
@@ -204,41 +239,52 @@ class TestRunning(LauncherCase):
         (package / "cli.py").write_text("def main():\n    return 3\n")
         env = os.environ | self.env(PYTHONPATH=str(package.parent))
         env.pop("PYTHONUTF8", None)
+        lines = "@echo off\r\nset > before.txt\r\n%s\r\necho code=%%errorlevel%%\r\nset > after.txt\r\n"
+        (self.home / "window.cmd").write_text(lines % 'call "%LLM%" use', newline="")
+        cases = []  # each with a folder of its own for the batch file and the two lists of variables
         for folder in ("python", "홍길동 100%"):
             link = self.home / folder
             self.link_python(link)
-            python = link / Path(sys.executable).relative_to(sys.prefix)
+            python = link / Path(PYTHON).relative_to(sys.base_prefix)
             with mock.patch.object(sys, "executable", str(python)):
                 content = self.build()["llm.cmd"].content
             assert content is not None
-            (self.bin / "llm.cmd").write_bytes(content)
-            lines = "@echo off\r\nset > before.txt\r\n%s\r\necho code=%%errorlevel%%\r\nset > after.txt\r\n"
-            (self.home / "window.cmd").write_text(lines % 'call "%LLM%" use', newline="")
             for argv, typed in (
                 (["cmd.exe", "/d", "/c", str(self.home / "window.cmd")], ""),
                 (["cmd.exe", "/d", "/q", "/k"], lines % '"%LLM%" use'),
             ):
-                with self.subTest(folder=folder, argv=argv):
-                    result = subprocess.run(
-                        argv,
-                        cwd=self.home,
-                        env=env | {"LLM": str(self.bin / "llm.cmd")},
-                        input=typed.encode(),
-                        capture_output=True,
-                        timeout=60,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                    self.assertIn(b"code=3", result.stdout, result.stderr)
-                    before, after = (
-                        [line for line in (self.home / name).read_bytes().splitlines() if not line.startswith(b"=")]
-                        for name in ("before.txt", "after.txt")
-                    )
-                    self.assertEqual(after, before)
+                work = self.home / ("case%d" % len(cases))
+                work.mkdir()
+                (work / "llm.cmd").write_bytes(content)
+                cases.append((folder, argv, typed, work))
+        results = together(
+            *[
+                partial(
+                    subprocess.run,
+                    argv,
+                    cwd=work,
+                    env=env | {"LLM": str(work / "llm.cmd")},
+                    input=typed.encode(),
+                    capture_output=True,
+                    timeout=60,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                for _, argv, typed, work in cases
+            ]
+        )
+        for (folder, argv, _, work), result in zip(cases, results, strict=True):
+            with self.subTest(folder=folder, argv=argv):
+                self.assertIn(b"code=3", result.stdout, result.stderr)
+                before, after = (
+                    [line for line in (work / name).read_bytes().splitlines() if not line.startswith(b"=")]
+                    for name in ("before.txt", "after.txt")
+                )
+                self.assertEqual(after, before)
 
     def link_python(self, link: Path) -> None:
         import _winapi
 
-        _winapi.CreateJunction(sys.prefix, str(link))
+        _winapi.CreateJunction(sys.base_prefix, str(link))
         self.addCleanup(os.unlink, link)  # only the link, before the folder around it is removed
 
     @unittest.skipUnless(os.name == "nt", "a batch file")
@@ -246,7 +292,7 @@ class TestRunning(LauncherCase):
         """Also with Python below a folder with a Korean name, which the batch file can only hold as UTF-8."""
         korean = self.home / "홍길동 100%"
         self.link_python(korean)
-        python = korean / Path(sys.executable).relative_to(sys.prefix)
+        python = korean / Path(PYTHON).relative_to(sys.base_prefix)
         with mock.patch.object(sys, "executable", str(python)):
             for change in self.build().values():
                 assert change.content is not None
@@ -262,22 +308,26 @@ class TestRunning(LauncherCase):
         window.write_text(
             '@chcp %CODE_PAGE% >nul\n@call "%STARTED%" use "a b" >&2\n@echo code=%errorlevel%\n@chcp\n', "utf-8"
         )
-        for name, code, page in (("llm.cmd", 3, "437"), ("llm.cmd", 3, "949"), ("claude-local.cmd", 7, "949")):
-            with self.subTest(name=name, page=page):
-                env = os.environ | self.env(
-                    STARTED=str(self.bin / name), CODE_PAGE=page, PYTHONPATH=str(package.parent)
-                )
-                # A console of its own: the code page of the one the tests run in must not change.
-                flags = subprocess.CREATE_NO_WINDOW
-                result = subprocess.run(
+        cases = (("llm.cmd", 3, "437"), ("llm.cmd", 3, "949"), ("claude-local.cmd", 7, "949"))
+        results = together(
+            *[
+                partial(
+                    subprocess.run,
                     [str(window)],
-                    env=env,
+                    env=os.environ
+                    | self.env(STARTED=str(self.bin / name), CODE_PAGE=page, PYTHONPATH=str(package.parent)),
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     errors="replace",
-                    creationflags=flags,
+                    # A console of its own: the code page of the one the tests run in must not change.
+                    creationflags=subprocess.CREATE_NO_WINDOW,
                 )
+                for name, _, page in cases
+            ]
+        )
+        for (name, code, page), result in zip(cases, results, strict=True):
+            with self.subTest(name=name, page=page):
                 self.assertRegex(result.stdout, r"\Acode=%d\s+\D*%s\D*\Z" % (code, page), result.stderr)
                 if name == "llm.cmd":
                     self.assertIn(ascii([str(python), ["use", "a b"]])[:-2], result.stderr)

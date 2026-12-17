@@ -321,10 +321,17 @@ class TestQuality(unittest.TestCase):
         off = {"polarity_check": False, "facts_check": False}
         unchecked = {**DEFAULT_TRANSLATION, "input": {**DEFAULT_TRANSLATION["input"], **off}}
         for turn in range(max(map(len, WRONG.values()))):
-            self.answers = {source: wrong[turn % len(wrong)] for source, wrong in WRONG.items()}
-            with patch.object(quality, "DEFAULT_TRANSLATION", unchecked):
+            # Turn after turn a sentence gets the next wrong answer; once all of them were given, they come round again,
+            # so that only the sentences that still have a new one are asked.
+            asked = {source: wrong[turn] for source, wrong in WRONG.items() if turn < len(wrong)}
+            self.answers = asked
+            sentences = [sentence for sentence in quality.SENTENCES if sentence.text in asked]
+            with (
+                patch.object(quality, "DEFAULT_TRANSLATION", unchecked),
+                patch.object(quality, "SENTENCES", sentences),
+            ):
                 findings = self.run_quality()
-            for finding, answer in zip(findings, self.answers.values(), strict=True):
+            for finding, answer in zip(findings, asked.values(), strict=True):
                 with self.subTest(answer=answer):
                     self.assertEqual(finding.status, "실패")
                     self.assertIn("빠지거나 바뀐 것", finding.detail)
@@ -559,7 +566,7 @@ class TestQuality(unittest.TestCase):
     def test_translator_out_of_reach_is_one_finding(self) -> None:
         for broken in ({"key": "another"}, {"hang": ("chat",)}):
             with self.subTest(broken=broken):
-                findings = self.run_quality(seconds=1, **broken)
+                findings = self.run_quality(seconds=0.3, **broken)
                 self.assertEqual([f.status for f in findings], ["실패"])
                 self.assertIn("llm check", findings[0].fix)
 

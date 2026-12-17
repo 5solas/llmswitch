@@ -25,34 +25,37 @@ from llmswitch.errors import LlmSwitchError
 
 REPO = Path(__file__).resolve().parent.parent
 
-# argv: port, folder for launch markers, seconds to wait before listening
+# Run as ``python -S``: the site import and http.server cost far more than the answer is worth.
+# argv: port, folder for launch markers, seconds to wait before listening, optional file that has to exist first
 FAKE_RELAY = """
-import json, os, sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import os, socket, sys, time
 
 port, marks, delay = int(sys.argv[1]), sys.argv[2], float(sys.argv[3])
 open(os.path.join(marks, "launch-%d" % os.getpid()), "w").close()
 print("가짜 중계기 준비", flush=True)
 time.sleep(delay)
+while len(sys.argv) > 4 and not os.path.exists(sys.argv[4]):
+    time.sleep(0.02)
 window = 0
-if os.name == "nt":
+if os.name == "nt" and "FAKE_RELAY_WINDOW" in os.environ:  # ctypes costs 50 ms
     import ctypes
     window = ctypes.windll.kernel32.GetConsoleWindow()
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = json.dumps({"app": "llmswitch", "version": "9.9", "pid": os.getpid(), "config_path": "c.toml",
-                           "window": window, "utf8": sys.flags.utf8_mode}).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args):
+body = ('{"app": "llmswitch", "version": "9.9", "pid": %d, "config_path": "c.toml", "window": %d, "utf8": %d}'
+        % (os.getpid(), window, sys.flags.utf8_mode)).encode()
+server = socket.create_server(("127.0.0.1", port))
+while True:
+    try:
+        connection, _ = server.accept()
+        with connection:
+            connection.recv(65536)
+            connection.sendall(b"HTTP/1.0 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n" % len(body) + body)
+    except OSError:  # the client gave up; http.server goes on too
         pass
-
-HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 """
+
+# The system python without the virtual environment's launcher: the helper programs need only the standard library.
+PYTHON = getattr(sys, "_base_executable", sys.executable)
 
 
 def free_port() -> int:
@@ -76,7 +79,7 @@ def answering(body: bytes) -> Generator[int]:
             pass
 
     server = ThreadingHTTPServer((HOST, 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield server.server_address[1]
@@ -95,6 +98,19 @@ def wait_for(check: Callable[[], bool], timeout: float = 10) -> bool:
     return False
 
 
+class FastClock:
+    """The ``time`` module as daemon.py sees it, with short sleeps. ``monotonic`` can be replaced per test."""
+
+    def __init__(self) -> None:
+        self.monotonic = time.monotonic
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds / 5)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(time, name)
+
+
 class DaemonCase(unittest.TestCase):
     def setUp(self) -> None:
         # A process that was just ended may hold its log file for a moment longer.
@@ -109,7 +125,17 @@ class DaemonCase(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"LLMSWITCH_HOME": str(self.tmp / "home")})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # A closed port is reported only after 2 s on Windows; the relay answers an open one at once.
+        timeout = mock.patch.object(daemon, "CONNECT_TIMEOUT_S", 0.1)
+        timeout.start()
+        self.addCleanup(timeout.stop)
+        # The polling loops of start() and stop() sleep 0.1 s between looks; the limits stay as they are.
+        self.clock = FastClock()
+        polling = mock.patch.object(daemon, "time", self.clock)
+        polling.start()
+        self.addCleanup(polling.stop)
         self.port = free_port()
+        self.python = PYTHON
         self.addCleanup(self.end_relay)
 
     def end_relay(self) -> None:
@@ -123,11 +149,12 @@ class DaemonCase(unittest.TestCase):
             with contextlib.suppress(OSError):
                 os.kill(health["pid"], signal.SIGTERM)
 
-    def command(self, delay: float = 0) -> list[str]:
-        return [sys.executable, str(self.script), str(self.port), str(self.marks), str(delay)]
+    def command(self, delay: float = 0, *gate: Path) -> list[str]:
+        return [self.python, "-S", str(self.script), str(self.port), str(self.marks), str(delay), *map(str, gate)]
 
-    def start(self, delay: float = 0, timeout: float = 20) -> daemon.RelayStatus:
-        return daemon.start(self.config, port=self.port, command=self.command(delay), timeout=timeout)
+    def start(self, delay: float = 0, timeout: float = 60, gate: Path | None = None) -> daemon.RelayStatus:
+        command = self.command(delay, *([gate] if gate else []))
+        return daemon.start(self.config, port=self.port, command=command, timeout=timeout)
 
     def launches(self) -> int:
         return len(list(self.marks.iterdir()))
@@ -138,7 +165,9 @@ class DaemonCase(unittest.TestCase):
 
 class StartTest(DaemonCase):
     def test_start_waits_until_the_relay_answers(self) -> None:
-        result = self.start(delay=0.7)
+        # The launcher of the virtual environment runs the relay in a child process: the recorded pid must be the answering one.
+        self.python = sys.executable
+        result = self.start(delay=0.2)
         self.assertTrue(result.running)
         health = daemon.read_health(self.port)
         assert health is not None
@@ -148,7 +177,8 @@ class StartTest(DaemonCase):
         self.assertIn("시작했습니다", result.message)
 
     def test_output_goes_to_the_log_file_and_no_window_opens(self) -> None:
-        self.start()
+        with mock.patch.dict(os.environ, {"FAKE_RELAY_WINDOW": "1"}):
+            self.start()
         health = daemon.read_health(self.port)
         assert health is not None
         self.assertEqual(health["window"], 0)
@@ -208,9 +238,9 @@ class StartTest(DaemonCase):
         log = data_dir() / "logs" / "relay.log"
         log.parent.mkdir(parents=True)
         log.write_text("어제의 기록\n", encoding="utf-8")
-        command = [sys.executable, "-c", "print('설정 파일이 없습니다'); raise SystemExit(3)"]
+        command = [PYTHON, "-S", "-c", "print('설정 파일이 없습니다'); raise SystemExit(3)"]
         with self.assertRaises(LlmSwitchError) as caught:
-            daemon.start(self.config, port=self.port, command=command, timeout=20)
+            daemon.start(self.config, port=self.port, command=command, timeout=60)
         text = str(caught.exception)
         self.assertIn("설정 파일이 없습니다", text)
         self.assertNotIn("어제의 기록", text)
@@ -219,12 +249,26 @@ class StartTest(DaemonCase):
         self.assertFalse(self.pid_file().exists())
 
     def test_relay_that_never_answers_is_ended(self) -> None:
-        with self.assertRaises(LlmSwitchError) as caught:
-            self.start(delay=2.5, timeout=1)
+        gate = self.tmp / "gate"  # the relay listens only after this file exists
+        # The limit starts to run when the relay has started, however busy the PC is.
+        began = time.monotonic()
+        self.clock.monotonic = lambda: time.monotonic() if self.launches() else began
+        launched: list[subprocess.Popen[bytes]] = []
+        launch = daemon._launch
+
+        def spy(command: list[str], log: Path) -> subprocess.Popen[bytes]:
+            launched.append(launch(command, log))
+            return launched[0]
+
+        with mock.patch.object(daemon, "_launch", spy), self.assertRaises(LlmSwitchError) as caught:
+            self.start(timeout=0.4, gate=gate)
+        self.addCleanup(launched[0].kill)
+        self.assertIsNotNone(launched[0].poll())  # ended by start(), not by luck or by the gate
         self.assertIn("relay.log", str(caught.exception))
         self.assertEqual(self.launches(), 1)
         self.assertFalse(self.pid_file().exists())
-        time.sleep(2.5)  # it would be listening by now
+        gate.write_text("", encoding="utf-8")
+        time.sleep(0.15)  # a relay that was not ended would be listening by now
         self.assertIsNone(daemon.read_health(self.port))
 
     def test_missing_program_is_explained(self) -> None:
@@ -244,7 +288,7 @@ class StartTest(DaemonCase):
         )
         try:
             # Ends only when nobody holds the pipe any more, so the relay must not have inherited it.
-            output, _ = starter.communicate(timeout=20)
+            output, _ = starter.communicate(timeout=60)
         except subprocess.TimeoutExpired:
             self.fail("the relay holds the output of the process that started it")
         self.assertEqual(starter.returncode, 0)
@@ -275,7 +319,7 @@ class StopAndStatusTest(DaemonCase):
         self.assertFalse(daemon.status(port=self.port).running)
 
     def bystander(self) -> subprocess.Popen[bytes]:
-        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        process = subprocess.Popen([PYTHON, "-I", "-S", "-c", "import time; time.sleep(60)"])
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         return process
@@ -343,12 +387,14 @@ class StopAndStatusTest(DaemonCase):
 
     @unittest.skipUnless(os.name == "nt", "the advice names Windows commands")
     def test_port_advice_lists_only_the_program_that_holds_the_port(self) -> None:
-        code = "import socket, sys; s = socket.create_connection(('127.0.0.1', int(sys.argv[1]))); sys.stdin.read()"
+        code = "import socket, sys; s = socket.create_connection(('127.0.0.1', int(sys.argv[1]))); print('up', flush=True); sys.stdin.read()"
         with answering(b"{}") as port:
-            client = subprocess.Popen([sys.executable, "-c", code, str(port)], stdin=subprocess.PIPE)
+            client = subprocess.Popen(
+                [PYTHON, "-I", "-S", "-c", code, str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            )
             self.addCleanup(client.communicate)
-            all_lines = "netstat -ano | findstr :%d" % port
-            self.assertTrue(wait_for(lambda: "ESTABLISHED" in self.shell(all_lines)))
+            assert client.stdout is not None
+            self.assertEqual(client.stdout.readline().strip(), b"up")  # connected, so the system lists it
             advice = re.search(r"netstat -ano( \| findstr \S+)+", daemon.status(port=port).message)
             assert advice is not None
             # A test port such as 7402 is also the start of 74021; 8791 is not the start of any port.
@@ -416,7 +462,7 @@ class AutostartTest(DaemonCase):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.run(["cmd.exe", "/d", "/c", str(path)], check=True, timeout=30, creationflags=flags)
         result = folder / "args.json"
-        self.assertTrue(wait_for(result.exists))
+        self.assertTrue(wait_for(result.exists, timeout=30))
         self.assertEqual(json.loads(result.read_text(encoding="utf-8")), [str(config)])
 
 

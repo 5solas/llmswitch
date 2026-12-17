@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from llmswitch import control
+from llmswitch import control, records
 from llmswitch.config import data_dir, load_config
 from llmswitch.install import drift
 from llmswitch.install.drift import Drift
@@ -225,18 +225,20 @@ class TestStatus(ControlCase):
         self.assertEqual([entry["id"] for entry in recent], [str(number) for number in range(119, 19, -1)])
 
     async def test_path_stays_confirmed_when_its_record_is_gone(self) -> None:
+        self.enterContext(mock.patch.object(records, "KEEP_RECENT", 10))  # 20 newer records push it out
         await self.start_relay()
         self.relay.records.add(Record(ts=5.0, tool="omo", role="review"))
         await self.status()
-        for _ in range(600):
+        for _ in range(20):
             self.relay.records.add(Record(ts=6.0, tool="omo", role="lead"))
         seen = {(entry["tool"], entry["role"]): entry["last_ts"] for entry in (await self.status())["seen"]}
         self.assertEqual((seen["omo", "review"], seen["omo", "lead"]), (5.0, 6.0))
 
     async def test_path_is_confirmed_while_nobody_looks_at_the_page(self) -> None:
+        self.enterContext(mock.patch.object(records, "KEEP_RECENT", 10))
         await self.start_relay()
         self.relay.records.add(Record(ts=5.0, tool="omo", role="review"))
-        for _ in range(600):
+        for _ in range(20):
             self.relay.records.add(Record(ts=6.0, tool="omo", role="lead"))
         self.relay.records.add(Record(ts=4.0, tool="omo", role="lead"))  # arrived earlier, took longer
         seen = {(entry["tool"], entry["role"]): entry["last_ts"] for entry in (await self.status())["seen"]}

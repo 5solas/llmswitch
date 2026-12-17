@@ -131,7 +131,8 @@ class TestProxyInTheWay(NetworkCase):
 
     def test_proxy_that_is_gone(self) -> None:
         self.write(CONFIG % {"url": ADDRESS})
-        finding = self.connection(self.computer(HTTP_PROXY="http://127.0.0.1:9"))
+        # 0.0.0.0 fails at once with the same httpx.ConnectError; a closed port on 127.0.0.1 takes Windows 2 s.
+        finding = self.connection(self.computer(HTTP_PROXY="http://0.0.0.0:9"))
         self.assertIn("HTTP_PROXY", finding.detail)
         self.assertIn('setx NO_PROXY "%s' % HOST, finding.fix)
 

@@ -8,6 +8,8 @@ import unittest
 from typing import Any
 from unittest import mock
 
+import httpx
+
 from llmswitch import exchange
 from tests.anthropic_helpers import (
     MESSAGES,
@@ -29,6 +31,14 @@ from tests.anthropic_helpers import (
 from tests.fakes.fake_model_server import Call
 from tests.server_helpers import KEY, NAMES, wait_until
 from tests.translation_helpers import ENGLISH, HANGUL_RE, INSTRUCTION, QUESTION, SECOND
+
+
+def setUpModule() -> None:
+    # Every relay start reads the certificates of the system (40 ms), and none of these tests connects with TLS.
+    patcher = mock.patch.object(httpx, "create_ssl_context", return_value=httpx.create_ssl_context())
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
 
 REMINDER = "<system-reminder>\n오늘 날짜는 12월 17일입니다.\n</system-reminder>"
 ENVIRONMENT = {"role": "system", "content": "# Environment\nplatform: win32"}
@@ -238,10 +248,10 @@ class TestFirstOutput(ClaudeCase):
             await start(call, opening(), block())
             while not call.closed.is_set():
                 await call.chunk(frame("ping"))
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.03)
 
         self.answer = answer
-        await self.start_relay(first_output_timeout_s=0.5)
+        await self.start_relay(first_output_timeout_s=0.2)
         self.assertEqual(text_of((await self.ask(ask("build"))).content), "from inkling")
 
     async def test_what_counts_as_output(self):
@@ -273,7 +283,7 @@ class TestAfterOutput(ClaudeCase):
     async def test_break_ends_in_an_error_event(self):
         async def cut(call: Call) -> None:
             await start(call, opening(), block(), piece("half"), b'event: content_block_delta\ndata: {"ty')
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.05)
             call.drop()
 
         async def stop(call: Call) -> None:
@@ -315,10 +325,14 @@ class TestAfterOutput(ClaudeCase):
 
         self.answer = answer
         await self.start_relay()
-        with mock.patch.object(exchange, "KEEPALIVE_S", 0.05):
-            async with self.open_stream(ask("build")) as response:
-                asyncio.get_running_loop().call_later(0.3, go_on.set)
-                events = events_of(await response.aread())
+        payload = b""
+        with mock.patch.object(exchange, "KEEPALIVE_S", 0.02):
+            async with asyncio.timeout(3), self.open_stream(ask("build")) as response:
+                async for part in response.aiter_bytes():
+                    payload += part
+                    if b'"ping"' in payload:
+                        go_on.set()  # the silence has been filled; now the rest may come
+        events = events_of(payload)
         self.assertIn({"type": "ping"}, events)
         rest = [event for event in events if event["type"] != "ping"]
         self.assertEqual(rest, events_of(opening() + block() + piece("first ") + second + closing()))

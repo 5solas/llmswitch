@@ -23,7 +23,7 @@ from typing import Any
 from unittest import mock
 
 from llmswitch import advice, cli, control, daemon, remote, winenv
-from llmswitch.config import data_dir
+from llmswitch.config import HOME_ENV, data_dir
 from llmswitch.contracts import Finding, ProcResult
 from llmswitch.install.drift import Drift
 from llmswitch.install.originals import Originals
@@ -62,7 +62,9 @@ def write_config(path: Path, base_url: str = "http://127.0.0.1:9/v1") -> None:
 
 
 class CliCase(unittest.TestCase):
-    """The relay is off."""
+    """The relay is off. Port 0 is refused at once, where a closed port takes Windows 2 s to report."""
+
+    port = 0
 
     def setUp(self) -> None:
         self.home = self.enterContext(temporary_home(**{KEY_ENV: KEY, "PATH": ""}))
@@ -70,7 +72,7 @@ class CliCase(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"LLMSWITCH_CONFIG": str(self.cfg_path)}))
         self.enterContext(mock.patch.object(winenv, "stored_env", lambda name: ""))
         self.enterContext(mock.patch.object(winenv, "saved_env", lambda name: ("", "")))
-        self.enterContext(mock.patch.object(remote, "PORT", self.enterContext(unused_port())))
+        self.enterContext(mock.patch.object(remote, "PORT", self.port))
         write_config(self.cfg_path)
         self.program = self.enterContext(mock.patch.object(cli, "llm_command", return_value="llm"))
 
@@ -210,7 +212,8 @@ class TestSwitchesWhileOff(CliCase):
         self.assertRegex(self.works(), r"lead +주력 +gemma")
 
     def test_status_says_that_it_is_off(self) -> None:
-        out = self.fails("status", code=1)
+        with unused_port() as port, mock.patch.object(remote, "PORT", port):  # a real refused connection
+            out = self.fails("status", code=1)
         self.assertIn("llm start", out)
         self.assertRegex(out, r"lead +주력 +nemotron")
 
@@ -240,8 +243,8 @@ class TestSwitchesWhileOff(CliCase):
         with socket.create_server(("127.0.0.1", 0)) as server:  # accepts and never answers
             with (
                 mock.patch.object(remote, "PORT", server.getsockname()[1]),
-                mock.patch.object(remote, "ANSWER_S", 0.2),
-                mock.patch.object(daemon, "ANSWER_TIMEOUT_S", 0.2),
+                mock.patch.object(remote, "ANSWER_S", 0.05),
+                mock.patch.object(daemon, "ANSWER_TIMEOUT_S", 0.05),
             ):
                 self.assertIn("netstat", self.fails("use", "inkling"))
         self.assertFalse((data_dir() / "state.json").exists())
@@ -395,7 +398,7 @@ class TestCache(CliCase):
         path = data_dir() / "cache.sqlite3"
         with TranslationCache(path), contextlib.closing(sqlite3.connect(path)) as other:
             other.execute("BEGIN IMMEDIATE")
-            with mock.patch.object(cache_module, "LOCK_WAIT_S", 0.1):
+            with mock.patch.object(cache_module, "LOCK_WAIT_S", 0.02):
                 out = self.fails("cache", "clear")
         self.assertIn("\n  llm stop\n  llm cache clear", out)
         self.assertNotIn("locked", out)
@@ -408,23 +411,32 @@ class TestCache(CliCase):
         for name in ("llm", "llm.cmd"):  # the installed command, for the process below
             (self.home / name).touch(0o755)
         env = os.environ | {"PATH": str(self.home), "PATHEXT": ".CMD"}
+        runs = []
         for name, content in (
             ("not a database", "망가진 파일".encode() * 500),
             ("pages overwritten", healthy[:4096] + b"\xff" * (len(healthy) - 4096)),
         ):
+            home = self.home / name.replace(" ", "-")  # a folder of its own, so that the processes run side by side
+            file = home / ".llmswitch" / "cache.sqlite3"
+            file.parent.mkdir(parents=True)
+            file.write_bytes(content)
+            # A process of its own: a log line without a handler goes to the real stderr.
+            command = [sys.executable, "-X", "utf8", "-m", "llmswitch.cli", "cache", "clear"]
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                env=env | {HOME_ENV: str(home)},
+            )
+            runs.append((name, file, process))
+        for name, file, process in runs:
             with self.subTest(name=name):
-                path.write_bytes(content)
-                # A process of its own: a log line without a handler goes to the real stderr.
-                done = subprocess.run(
-                    [sys.executable, "-X", "utf8", "-m", "llmswitch.cli", "cache", "clear"],
-                    capture_output=True,
-                    encoding="utf-8",
-                    env=env,
-                )
-                self.assertEqual((done.returncode, done.stdout), (2, ""))
-                self.assertIn("손상", done.stderr)
-                self.assertIn('\n  llm stop\n  del "%s*"\n  llm start' % path, done.stderr)
-                self.assertNotRegex(done.stderr.replace(str(path), ""), r"database|malformed|Traceback|\(")
+                stdout, stderr = process.communicate()
+                self.assertEqual((process.returncode, stdout), (2, ""))
+                self.assertIn("손상", stderr)
+                self.assertIn('\n  llm stop\n  del "%s*"\n  llm start' % file, stderr)
+                self.assertNotRegex(stderr.replace(str(file), ""), r"database|malformed|Traceback|\(")
 
     def test_file_without_a_table(self) -> None:
         path = data_dir() / "cache.sqlite3"

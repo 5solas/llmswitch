@@ -5,15 +5,17 @@ from __future__ import annotations
 import re
 import socket
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from llmswitch import check, daemon
+from llmswitch import check, daemon, probe
 from llmswitch.bypass import installed_routes
 from llmswitch.check import compare_models, format_findings, run_checks
 from llmswitch.config import ROLES, TOOLS, Config, load_config
@@ -21,7 +23,7 @@ from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
 from llmswitch.errors import InstallError
 from llmswitch.modelnames import closest, resembling, short_name
-from llmswitch.probe import TimeLimits
+from llmswitch.probe import Facts, TimeLimits
 from tests.fakes.fake_provider import FakeModel, FakeProvider
 
 KEY = "sk-very-secret-value"
@@ -113,8 +115,32 @@ def all_relayed(cfg: Config, tool: str) -> list[tuple[str, bool]]:
     return [("%s.model" % tool, True), ("%s.url" % tool, True)]
 
 
+class Started:
+    """A call that runs in a thread from the start of the module, so that its wait overlaps with the other tests."""
+
+    def __init__(self, call: Callable[[], list[Finding]]) -> None:
+        self._call = call
+        self._outcome: list[Finding] | BaseException = []
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            self._outcome = self._call()
+        except BaseException as exc:
+            self._outcome = exc
+
+    def result(self) -> list[Finding]:
+        self._thread.join()
+        if isinstance(self._outcome, BaseException):
+            raise self._outcome
+        return self._outcome
+
+
 class CheckCase(unittest.TestCase):
     def setUp(self) -> None:
+        # The default of 5 overflows when a check opens many connections at once; Windows then resends after 0.25 s.
+        self.enterContext(patch.object(ThreadingHTTPServer, "request_queue_size", 256))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "config.toml"
@@ -170,7 +196,7 @@ class CheckCase(unittest.TestCase):
 
 class TestHealthySetup(CheckCase):
     def test_fourteen_items_in_order_and_all_fine(self) -> None:
-        provider = self.serve(healthy())
+        provider = self.serve(healthy(**{name: FakeModel(first_delay_s=0.05) for name in IDS}))
         findings = self.run_checks()
         self.assert_fine(findings)
         self.assertEqual(list(dict.fromkeys(number(f) for f in findings)), list(range(1, 15)))
@@ -197,6 +223,23 @@ class TestHealthySetup(CheckCase):
 
 
 class TestAddressKeyAndConnection(CheckCase):
+    refused_port: Started
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """A closed port takes Windows 2 s to report as refused, which is the time of many other tests."""
+        folder = tempfile.TemporaryDirectory()
+        case = CheckCase("run_checks")
+        case.path = Path(folder.name) / "config.toml"
+        case.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
+
+        def run() -> list[Finding]:
+            with folder:
+                return case.run_checks()
+
+        cls.refused_port = Started(run)
+        cls.addClassCleanup(cls.refused_port.result)
+
     def test_placeholder_left_in_the_address(self) -> None:
         self.write(CONFIG % {"url": "http://CHANGE-ME:8000/v1"})
         finding = self.only(self.run_checks(), 1, FAIL, unknown=(3, 4, 5, 6, 7, 8, 9, 13))
@@ -261,8 +304,7 @@ class TestAddressKeyAndConnection(CheckCase):
                 self.assertNotIn("base_url", rejected.fix)
                 self.assertNotIn(wrong, format_findings(findings))
 
-        self.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
-        offline = self.only(self.run_checks(), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
+        offline = self.only(self.refused_port.result(), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
         self.assertIn("http://127.0.0.1:9/v1", offline.detail)
         self.assertRegex(offline.fix, r'\n  base_url = "')
         self.assertNotIn("setx", offline.fix)
@@ -309,15 +351,15 @@ class TestAddressKeyAndConnection(CheckCase):
                 provider.hang = (part,)
                 self.serve(provider)
                 started = time.monotonic()
-                findings = self.run_checks(limits=TimeLimits(models=1, chat=1, features=1))
-                self.assertLess(time.monotonic() - started, 5)
+                findings = self.run_checks(limits=TimeLimits(models=0.5, chat=0.5, features=0.5))
+                self.assertLess(time.monotonic() - started, 2.5)
                 self.only(findings, item, FAIL, unknown=unknown)
 
     def test_slow_feature_is_not_called_broken(self) -> None:
         provider = healthy()
         provider.hang = ("tools", "messages")
         self.serve(provider)
-        self.assert_unknown(self.run_checks(limits=TimeLimits(models=5, chat=5, features=1)), 6, 8)
+        self.assert_unknown(self.run_checks(limits=TimeLimits(models=1, chat=1, features=1)), 6, 8)
 
 
 class TestModels(CheckCase):
@@ -503,8 +545,8 @@ class TestFeatures(CheckCase):
         self.assert_fine(self.run_checks())
 
     def test_first_output_speed(self) -> None:
-        self.serve(healthy(inkling=FakeModel(first_delay_s=1.2)))
-        with patch.object(check, "SLOW_MS", 1000):
+        self.serve(healthy(inkling=FakeModel(first_delay_s=0.8)))
+        with patch.object(check, "SLOW_MS", 400):
             finding = self.only(self.run_checks(), 13, WARN)
         self.assertIn("inkling", finding.title)
         self.assertIn("\n  llm use no-inkling", finding.fix)
@@ -550,9 +592,38 @@ class TestFeatures(CheckCase):
 
 
 class TestRelayToolsAndEnvironment(CheckCase):
+    """These items never depend on what the server answers, so the server is asked once for all of them."""
+
+    facts: Facts
+    url: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        with patch.object(ThreadingHTTPServer, "request_queue_size", 256):
+            provider = healthy()
+            provider.__enter__()
+        cls.addClassCleanup(provider.__exit__)
+        cls.url = provider.base_url
+        original = probe.probe
+
+        async def ask(*args: Any) -> Facts:
+            cls.facts = await original(*args)
+            return cls.facts
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(probe, "probe", ask):
+            case = CheckCase("run_checks")
+            case.path = Path(folder) / "config.toml"
+            case.write(CONFIG % {"url": cls.url})
+            case.run_checks()
+
     def setUp(self) -> None:
         super().setUp()
-        self.serve(healthy())
+        self.write(CONFIG % {"url": self.url})
+
+        async def known(*args: Any) -> Facts:
+            return self.facts
+
+        self.enterContext(patch.object(probe, "probe", known))
 
     def test_relay_off(self) -> None:
         finding = self.only(self.run_checks(relay=lambda: RelayStatus(False, "꺼져 있습니다.")), 10, FAIL)
@@ -812,7 +883,8 @@ class TestCompareModels(CheckCase):
         self.assertIn("46694", half.detail)  # (65536 - 16384) * 95 %: what every tool would be limited to
 
     def test_unreachable_server(self) -> None:
-        self.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
+        # Nothing can connect to 0.0.0.0: Windows says so at once, while a closed port takes 2 s to be given up on.
+        self.write(CONFIG % {"url": "http://0.0.0.0:9/v1"})
         findings = self.compare()
         self.assertEqual([f.status for f in findings], [FAIL])
         self.assertIn("base_url", findings[0].fix)
