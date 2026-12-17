@@ -8,6 +8,8 @@ Run it on a Windows computer with internet:
 The zip holds the files git knows, the wheels that uv.lock names for Windows x86_64 and Python 3.14, the build backend
 (setuptools) that installing the project needs, and OFFLINE-INSTALL.txt in Korean. uv and Python are added when their
 paths are given.
+
+It needs git and the original repository folder (the one with .git), because the files that git knows are what it packs.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import os
 import re
 import sys
 import tempfile
+import tomllib
 import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from fnmatch import fnmatch
@@ -43,7 +46,8 @@ DOWNLOAD += ["--platform", "win_amd64", "--python-version", PYTHON_VERSION]
 # Never packed, wherever they come from and even when git lists them. Compared with every folder and the file name.
 PRIVATE = ("config.toml", ".env", ".env.*", ".git", ".venv", ".llmswitch", ".superpowers", "logs", "backups")
 PRIVATE += ("state.json", "*.jsonl", "*.log", "*.log.*", "*.sqlite3*", "*.pid", "*.key", "*.pfx")
-_KEY_NAME_RE = re.compile(r'^\s*api_key_env\s*=\s*"(\w+)"', re.MULTILINE)
+# Searched in every file, parsable or not: a name found twice or inside a comment only adds a name to look for.
+_KEY_NAME_RE = re.compile(r"""api_key_env["']?\s*=\s*["'](\w+)["']""")
 SHORTEST_KEY = 8  # a shorter value, such as "local", is a placeholder and stands in many files
 
 
@@ -152,10 +156,29 @@ def _files(folder: Path) -> Iterable[Path]:
 
 def _keys(root: Path, stored: Callable[[str], str]) -> list[tuple[str, bytes]]:
     """The API keys this computer knows, by the variable names in both config files."""
-    configs = [root / name for name in ("config.example.toml", "config.toml")]
-    text = "\n".join(path.read_text(encoding="utf-8-sig") for path in configs if path.is_file())
-    found = {(name, get(name).strip()) for name in _KEY_NAME_RE.findall(text) for get in (_here, stored)}
+    names: set[str] = set()
+    for path in (root / name for name in ("config.example.toml", "config.toml")):
+        if path.is_file():
+            names |= _variable_names(path.read_bytes())
+    found = {(name, get(name).strip()) for name in names for get in (_here, stored)}
     return [(name, key.encode()) for name, key in found if len(key) >= SHORTEST_KEY]
+
+
+def _variable_names(data: bytes) -> set[str]:
+    """Every api_key_env name: the ones tomllib reads under providers, plus every one a text search finds.
+
+    The text search runs on every file, so an oddly shaped or damaged file never weakens the check. NUL bytes are
+    dropped first, so a file saved as UTF-16 is searched too.
+    """
+    names = set(_KEY_NAME_RE.findall(data.replace(b"\0", b"").decode("utf-8-sig", errors="replace")))
+    try:
+        providers = tomllib.loads(data.decode("utf-8-sig")).get("providers")
+    except tomllib.TOMLDecodeError, UnicodeDecodeError:
+        return names
+    if isinstance(providers, dict):
+        values = (provider.get("api_key_env") for provider in providers.values() if isinstance(provider, dict))
+        names |= {name for name in values if isinstance(name, str) and name}
+    return names
 
 
 def _here(name: str) -> str:
