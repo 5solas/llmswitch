@@ -22,7 +22,21 @@ from typing import Any
 import httpx
 
 from llmswitch import daemon
-from llmswitch.advice import FAIL, OK, START_AGAIN, START_RELAY, UNKNOWN, WARN, Result, bare, joined, paragraphs
+from llmswitch.advice import (
+    FAIL,
+    GET_TOOL,
+    NO_TOOLS,
+    OK,
+    SKIPPED,
+    START_AGAIN,
+    START_RELAY,
+    UNKNOWN,
+    WARN,
+    Result,
+    bare,
+    joined,
+    paragraphs,
+)
 from llmswitch.config import HOST, MAX_PARALLEL, PORT, TOOLS, Config
 from llmswitch.contracts import Finding, ProcResult, RunCommand
 from llmswitch.daemon import RelayStatus
@@ -45,8 +59,11 @@ WAITED_MS = 100  # shorter waits are not noticeable
 SIDE_ROLE = "quick"  # gets what tools ask by themselves, for example a title; see ToolCommand.side_requests
 
 _TEST_AGAIN = "그다음 이 명령으로 다시 시험하세요:\n  llm test"
-_NO_TIME = "앞에 나온 문제를 먼저 고치세요. " + _TEST_AGAIN
 _FIND_CAUSE = "이 명령으로 원인을 찾으세요:\n  llm check"
+_NO_TIME = (
+    "위에 문제가 표시되어 있으면 그것을 먼저 고치세요.\n"
+    "표시된 문제가 없으면 답이 늦었을 뿐입니다. " + _FIND_CAUSE + "\n" + _TEST_AGAIN
+)
 _INSTALL = "이 명령으로 도구 설정을 다시 설치하세요:\n  llm install"
 _FIND_BYPASS = "이 명령의 14번(중계기 우회)에서 어느 설정인지 확인하세요:\n  llm check"
 
@@ -80,6 +97,8 @@ def run_tools(
             except BaseException:  # Ctrl+C reaches only this thread
                 proc.kill_all()
                 raise
+    if all(result.status == SKIPPED for results in answers for result in results):
+        return [Finding(FAIL, "도구", NO_TOOLS % ", ".join(TOOLS), GET_TOOL)]
     return [finding for tool, results in zip(TOOLS, answers, strict=True) for finding in joined(tool, results)]
 
 
@@ -162,12 +181,12 @@ class _ToolTest:
                     detail = "중계기가 시험 도중 꺼졌거나 응답하지 않습니다."
                     return results + [Result(left, FAIL, detail, START_RELAY) for left in roles[number:]]
                 if result is None:
-                    return results + [_missing(tool, left) for left in roles[number:]]
+                    return results + self._missing(tool, roles[number:])
                 results.append(result)
         return results
 
     def _ask(self, tool: str, role: str, folder: Path) -> Result | None:
-        """None when the tool is not installed."""
+        """None when the tool or its launcher is not on this PC."""
         left = self._deadline - self._clock()
         if left < LEAST_S:
             detail = "시험 전체에 정해 둔 시간 %d분을 앞의 시험이 다 써서 묻지 못했습니다." % (TOTAL_S // 60)
@@ -189,6 +208,15 @@ class _ToolTest:
             return _failed(tool, role, result, timeout, _without_side(tool, role, records)[0])
         return self._judge(tool, role, records, status)
 
+    def _missing(self, tool: str, roles: tuple[str, ...]) -> list[Result]:
+        command = COMMANDS[tool]
+        if command.starts and self._which(command.starts):
+            detail = "%s 명령을 찾을 수 없습니다. 이 명령은 llm install이 만듭니다." % command.argv("lead")[0]
+            fix = _INSTALL + "\n그다음 터미널(명령 창)을 모두 닫고 새로 여세요."
+            return [Result(role, FAIL, detail, fix) for role in roles]
+        detail = "이 PC에서 %s 명령을 찾을 수 없습니다. 쓰지 않는 도구라면 할 일이 없습니다." % command.program
+        return [Result("", SKIPPED, detail)]
+
     def _find(self, canary: str, tool: str, role: str) -> tuple[list[Record], dict[str, Any]]:
         """The relay's records of one question, and the status they came with.
 
@@ -208,8 +236,11 @@ class _ToolTest:
         answers = _answers(tool, records)
         others = [record for record in records if not _is_from(record, tool, role, SIDE_ROLE)]
         if not answers:
-            if role == SIDE_ROLE and not others and any(map(_is_answer, records)):
+            asked = [record for record in records if not _is_side(record, tool)]
+            if role == SIDE_ROLE and not others and not asked and any(map(_is_answer, records)):
                 return _unclear(role, len(records))
+            if role == SIDE_ROLE and asked:
+                return _bypass(role, asked, False)  # it offered tools, so it is the question and it failed
             return _bypass(role, *_without_side(tool, role, records))
         expected = [record for record in answers if _is_from(record, tool, role)]
         if others or not expected:
@@ -241,6 +272,11 @@ def _is_from(record: Record, tool: str, *roles: str) -> bool:
     return record["tool"] == tool and record["role"] in roles
 
 
+def _is_side(record: Record, tool: str) -> bool:
+    """A request that can be what the tool asked by itself. An older relay does not say, so it counts as one."""
+    return _is_from(record, tool, SIDE_ROLE) and not record.get("tools")
+
+
 def _is_answer(record: Record) -> bool:
     return record["status"] == 200 and not record["error"]
 
@@ -249,10 +285,10 @@ def _answers(tool: str, records: list[Record]) -> list[Record]:
     """The relay's complete answers to the question itself.
 
     What a tool asks ``SIDE_ROLE`` by itself has the same canary, so requests to that role count only when there are
-    more of them than the tool sends by itself.
+    more of them than the tool sends by itself. A request that offered tools is never one of those: a title has none.
     """
     answers = [record for record in records if _is_answer(record)]
-    side = [record for record in answers if _is_from(record, tool, SIDE_ROLE)]
+    side = [record for record in answers if _is_side(record, tool)]
     if len(side) > COMMANDS[tool].side_requests:
         return answers
     return [record for record in answers if record not in side]
@@ -262,7 +298,7 @@ def _without_side(tool: str, role: str, records: list[Record]) -> tuple[list[Rec
     """The records that can be the question, and whether there were others, which the tool asked by itself."""
     if role == SIDE_ROLE or not COMMANDS[tool].side_requests:
         return records, False
-    kept = [record for record in records if not _is_from(record, tool, SIDE_ROLE)]
+    kept = [record for record in records if not _is_side(record, tool)]
     return kept, len(kept) < len(records)
 
 
@@ -286,18 +322,11 @@ def _bypass(role: str, tried: list[Record], side: bool) -> Result:
 def _unclear(role: str, count: int) -> Result:
     detail = (
         "질문이 중계기를 거쳤는지 구분할 수 없습니다. 이 도구는 대화 제목 같은 작은 요청도 스스로 %s 역할로 보낼 수 "
-        "있는데, 중계기에 온 %s 역할 요청이 %d개뿐입니다." % (role, role, count)
+        "있는데, 중계기에 온 %s 역할 요청이 %d개뿐입니다. 이것만으로는 문제가 아니며, "
+        "llm check의 14번(중계기 우회)에 문제가 나오지 않으면 무해합니다." % (role, role, count)
     )
-    return Result(role, UNKNOWN, detail, _FIND_BYPASS)
-
-
-def _missing(tool: str, role: str) -> Result:
-    if tool == "claude":
-        detail = "claude-local 명령이나 Claude Code(claude)를 찾을 수 없습니다."
-    else:
-        detail = "%s 명령을 찾을 수 없습니다." % tool
-    fix = "이 도구를 쓰려면 먼저 설치하고, 터미널(명령 창)을 모두 닫고 새로 연 뒤 이 명령을 실행하세요:\n  llm install"
-    return Result(role, FAIL, detail, fix)
+    fix = "이 명령의 14번(중계기 우회)에 문제가 나오는지 확인하세요. 나오지 않으면 할 일이 없습니다:\n  llm check"
+    return Result(role, UNKNOWN, detail, fix)
 
 
 def _failed(tool: str, role: str, result: ProcResult, timeout: float, records: list[Record]) -> Result:

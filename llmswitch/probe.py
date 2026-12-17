@@ -79,6 +79,7 @@ class Chat(Result):
 @dataclass(frozen=True)
 class ThinkingOff(Result):
     style: str = ""  # the thinking_style that really stops the model from thinking, if any
+    refused: int = 0  # the HTTP status when the server refuses every way of switching it off
 
 
 @dataclass
@@ -258,6 +259,7 @@ class _Server:
     async def thinking_off(self, spec: ModelSpec, seconds: float) -> ThinkingOff:
         """Which way of switching the thinking off works; the configured way is tried first."""
         end = time.monotonic() + seconds
+        refused = []
         for style in sorted(("effort", "template"), key=lambda style: style != spec.thinking_style):
             trial = replace(spec, thinking_style=style)
             body = self._body(trial, "What is 17 * 23? Answer with the number only.", 256, "off")
@@ -266,7 +268,8 @@ class _Server:
                 return ThinkingOff(found.problem, found.status)
             if not found.problem and not _thought(found.data):
                 return ThinkingOff(style=style)
-        return ThinkingOff()
+            refused.append(found.status)
+        return ThinkingOff(refused=min(refused))  # 0 when one of them was taken
 
     async def messages(self, spec: ModelSpec, seconds: float) -> Result:
         """One call in the form Claude Code uses."""

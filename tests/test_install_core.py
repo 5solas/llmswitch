@@ -266,13 +266,10 @@ class TestHermesSet(unittest.TestCase):
         ) -> ProcResult:
             argv = list(cmd) if not isinstance(cmd, str) else [cmd]
             calls.append(argv)
-            if argv == ["hermes", "--version"]:
-                return ProcResult(argv, 0, "hermes 1.0", "", 0.01)
             if len(argv) >= 4 and argv[3] == "bad.key":
                 return ProcResult(argv, 1, "", "unknown config key: bad.key", 0.01)
             return ProcResult(argv, 0, "ok", "", 0.01)
 
-        self.assertTrue(hermesset.is_available(fake_run))
         settings = [
             HermesSetting("model.default", "nemotron"),
             HermesSetting("compression.enabled", True),
@@ -324,24 +321,16 @@ class TestHermesSet(unittest.TestCase):
         self.assertIn("no such key", results[1].message)
         self.assertEqual(results[2].message, "timed out")
 
-    def test_missing_hermes_not_available(self) -> None:
-        def missing_run(cmd, **kwargs) -> ProcResult:
-            return ProcResult(list(cmd), None, "", "", 0.0, error="No such file or directory: hermes")
-
-        self.assertFalse(hermesset.is_available(missing_run))
-
-    def test_is_available_relies_on_proc_error_and_forwards_env(self) -> None:
+    def test_env_is_passed_on(self) -> None:
         seen_envs: list[Any] = []
 
-        def nonzero_but_present(cmd, *, env=None, **kwargs) -> ProcResult:
+        def run(cmd, *, env=None, **kwargs) -> ProcResult:
             seen_envs.append(env)
-            return ProcResult(list(cmd), 1, "", "unknown flag --version", 0.01, error="")
+            return ProcResult(list(cmd), 0, "", "", 0.01)
 
         hermes_env = {"HERMES_HOME": "/tmp/sandbox/.hermes"}
-        self.assertTrue(hermesset.is_available(nonzero_but_present, env=hermes_env))
-        hermesset.apply_settings([HermesSetting("model.default", "m")], nonzero_but_present, env=hermes_env)
-        hermesset.run_config_check(nonzero_but_present, env=hermes_env)
-        self.assertEqual(seen_envs, [hermes_env, hermes_env, hermes_env])
+        hermesset.apply_settings([HermesSetting("model.default", "m")], run, env=hermes_env)
+        self.assertEqual(seen_envs, [hermes_env])
 
 
 if __name__ == "__main__":

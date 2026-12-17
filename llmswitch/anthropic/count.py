@@ -14,6 +14,7 @@ from starlette.responses import Response
 from llmswitch import network
 from llmswitch.anthropic.dialect import ANTHROPIC
 from llmswitch.config import ModelSpec
+from llmswitch.exchange import MAX_BODY, TOO_LARGE
 from llmswitch.keys import KeyProblem, usable_key
 from llmswitch.relay import Relay
 from llmswitch.router import UnknownModel, resolve
@@ -26,7 +27,12 @@ async def count_tokens(request: Request) -> Response:
     """The server's own count, or an estimate when it has none. Not recorded, because no model answers."""
     relay: Relay = request.app.state.relay
     try:
-        body = json.loads(await request.body())
+        content = bytearray()
+        async for chunk in request.stream():
+            content += chunk
+            if len(content) > MAX_BODY:
+                return _reply(413, ANTHROPIC.error(413, TOO_LARGE))
+        body = json.loads(content)
         requested = ANTHROPIC.model_name(body["model"])
     except ValueError, RecursionError, KeyError, TypeError:
         return _reply(400, ANTHROPIC.error(400, "요청에 모델 이름(model)이 없거나 JSON 형식이 아닙니다."))

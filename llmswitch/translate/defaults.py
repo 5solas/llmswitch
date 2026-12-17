@@ -17,6 +17,7 @@ DEFAULT_TRANSLATION: dict[str, Any] = {
         "chunk_chars": 4000,
         "parallel": 4,
         "polarity_check": True,
+        "facts_check": True,
         "breaker_failures": 3,
         "breaker_s": 60,
     },
@@ -32,8 +33,6 @@ DEFAULT_TRANSLATION: dict[str, Any] = {
         "hold_extend_s": 10.0,
         "min_letters": 20,
         "min_hangul_share": 0.3,
-        "remedy": "translate",
         "timeout_s": 60,
-        "failure_notice": False,
     },
 }

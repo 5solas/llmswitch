@@ -56,7 +56,13 @@ Hermes, omo, opencode2, omp, Claude Code
 
 ## 영어로 바꿔 보내는 모델
 
-처음에는 **Nemotron만** 질문을 영어로 받습니다. 번역은 Gemma가 하고, 코드와 파일 경로는 바꾸지 않습니다. Gemma와 Inkling은 한국어 원문을 그대로 받습니다. 번역에 실패하면 한국어 원문을 보냅니다.
+처음에는 **Nemotron만** 질문을 영어로 받습니다. Gemma와 Inkling은 한국어 원문을 그대로 받습니다. 번역은 Gemma가 합니다.
+
+- 코드 블록(```` ``` ````), 백틱(`` ` ``)이나 따옴표 안의 글, 파일 경로, 인터넷 주소는 번역하지 않고 그대로 보냅니다.
+- 그 밖의 숫자와 `retry_count` 같은 코드 이름은 번역한 뒤에 빠지지 않았는지 검사합니다. 빠졌으면 한 번 더 번역합니다.
+- 번역에 실패하거나 다시 해도 빠지면 한국어 원문을 보냅니다. 꼭 그대로 전해야 하는 코드는 백틱으로 감싸세요.
+- 한국어 질문에는 한국어로 답하는지 보려고 중계기가 답의 첫 200자를 먼저 읽습니다. 그래서 답의 첫 글자가 보통 0.3~1초, 대개 길어도 2초 늦게 나옵니다. 답이 코드로 시작하면 10초까지, 영어로 나온 답은 다 받아 한국어로 바꿀 때까지 기다립니다. 이 확인을 끄려면 `config.toml`의 `[translation]` 묶음에 있는 `answer_korean = true`를 `false`로 바꿉니다. Claude Code와 `quick` 역할의 답은 확인하지 않으므로 늦어지지 않습니다. 끄면 한국어로 답하라는 부탁도, 영어로 나온 답을 한국어로 바꾸는 일도 하지 않으므로 답이 영어로 나올 수 있습니다.
+- 번역을 더 잘하는 모델은 그만큼 기다리게 합니다. 정해 둔 문장 20개를 세 번씩 번역해 보니 `translator = "inkling"`은 틀린 곳이 없었고 Gemma는 한 문장을 늘 같게 틀렸습니다. 하지만 Inkling이 느린 날에는 한국어 질문마다 그 모델을 기다립니다. 자세한 내용은 [docs/research/2026-12-17-live-comparisons.md](docs/research/2026-12-17-live-comparisons.md)에 있습니다.
 
 | 하고 싶은 일 | 방법 |
 |---|---|
@@ -80,15 +86,16 @@ Hermes, omo, opencode2, omp, Claude Code
 
 ## 원래 설정으로 되돌리기
 
-아래 명령을 차례로 실행합니다. `restore`는 도구 설정을 `llm install`을 처음 실행하기 전으로 되돌립니다. `llm` 명령도 함께 지워지므로 마지막에 실행합니다.
+아래 명령을 차례로 실행합니다. `restore`는 도구 설정을 `llm install`을 처음 실행하기 전으로 되돌립니다. `llm` 명령과 자동 시작도 함께 없어지므로 마지막에 실행합니다.
 
 ```
-llm autostart off
 llm stop
 llm restore
 ```
 
-설치한 뒤에 직접 고친 내용이 있으면 따로 보관하고 그 폴더를 알려줍니다. 끝나면 도구를 닫았다가 여세요. 다시 쓰려면 `llmswitch` 폴더에서 `uv run llm install`과 `uv run llm start`를 실행합니다.
+설치한 뒤에 직접 고친 내용이 있으면 따로 보관하고 그 폴더를 알려줍니다. 설치할 때마다 만든 백업은 되돌리기가 끝나면 지웁니다. 끝나면 도구를 닫았다가 여세요. 다시 쓰려면 `llmswitch` 폴더에서 `uv run llm install`과 `uv run llm start`를 실행합니다.
+
+인터넷 없이 설치한 PC에서는 `uv run llm` 대신 `.venv\Scripts\llm`을 씁니다.
 
 ## 파일이 있는 곳
 
@@ -97,16 +104,18 @@ llm restore
 | `llmswitch` 폴더의 `config.toml` | 직접 고치는 유일한 설정 파일. 저장하면 다음 요청부터 적용됩니다. `context`나 모델 목록을 바꿨으면 `llm install`도 다시 실행합니다 |
 | `%USERPROFILE%\.llmswitch\state.json` | `llm use`, `llm set` 등으로 바꾼 값. `config.toml`보다 우선합니다 |
 | `%USERPROFILE%\.llmswitch\logs` | 요청 기록 30일치와 중계기 기록. 질문과 답변 내용은 남기지 않습니다 |
-| `%USERPROFILE%\.llmswitch\cache.sqlite3` | 번역한 문장과 그 원문. `llm cache clear`로 지웁니다 |
-| `%USERPROFILE%\.llmswitch\backups` | 도구들의 원래 설정. `llm restore`가 쓰므로 지우지 마세요 |
+| `%USERPROFILE%\.llmswitch\cache.sqlite3` | 번역한 문장과 그 원문. 30일 동안 쓰이지 않으면 저절로 지워집니다. 바로 모두 지우려면 `llm cache clear` |
+| `%USERPROFILE%\.llmswitch\backups` | 도구들의 원래 설정. 그 안에 적혀 있던 키도 그대로 들어 있으니 **다른 사람에게 보내지 마세요.** `llm restore`가 쓰므로 지우지도 마세요 |
 | `%USERPROFILE%\.local\bin` | `llm`과 `claude-local` 명령 |
 
-키는 어느 파일에도 적지 않습니다. 환경 변수에만 둡니다(집은 `DEEPINFRA_API_KEY`, 회사는 `LLMSWITCH_COMPANY_KEY`). 도구마다 바뀌는 설정 파일은 `llm install --dry-run`이 모두 보여줍니다.
+llmswitch는 키를 어느 설정 파일에도 적지 않고 환경 변수에서 읽습니다(집은 `DEEPINFRA_API_KEY`, 회사는 `LLMSWITCH_COMPANY_KEY`). 다만 설치 전의 도구 설정에 키가 적혀 있었다면 그 키는 위의 `backups` 폴더에 남습니다. Hermes의 `.env`는 설치가 실제로 바꿨을 때만 복사합니다. 도구마다 바뀌는 설정 파일은 `llm install --dry-run`이 모두 보여줍니다.
 
 ## 알아 둘 한계
 
 - **작업자 도구는 묻지 않고 일합니다.** Hermes가 부르는 omo, opencode, omp는 파일을 고치고 명령을 실행할 때 허락을 구하지 않습니다. 중요한 파일은 먼저 git에 커밋해 두세요.
 - **`claude-local`도 파일을 지울 수 있습니다.** `acceptEdits` 방식으로 실행하면 작업 폴더 안의 파일은 묻지 않고 고치고 지웁니다.
+- **Hermes의 작업자로 쓰는 `claude-local`은 작업 폴더 안의 파일을 고치고 지우는 일과 점검 명령 말고는 실행하지 못하고 커밋도 못 합니다.** 커밋은 Hermes가 대신 합니다. 작업자가 보고서에 "고쳤다"고 써도 실제로는 거절당했을 수 있으니, 점검 명령의 결과만 믿으세요.
+- **`quick`의 기본 모델인 Gemma는 Claude Code에서 파일을 고치는 일에 맞지 않습니다.** 거절당한 명령을 끝없이 되풀이한 적이 있습니다. 그런 일은 `claude-local --model build`나 `claude-local --model lead`처럼 `build`나 `lead`로 시키세요. 그냥 `claude-local`은 `lead`를 씁니다.
 - **opencode의 금지 명령은 완전하지 않습니다.** `git push` 같은 명령을 막아 두었지만 `git -C . push`처럼 다르게 쓰면 통과합니다. 실수를 줄여 줄 뿐입니다.
 - **중계기의 속도에는 끝이 있습니다.** Python 프로그램이라 모든 요청을 합쳐 1초에 약 19,000토큰(글자 조각)까지 전달합니다.
 - **중계기를 껐다 켜면 진행 중인 요청이 끊깁니다.** 모델만 바꿀 때는 끄지 말고 `llm use`나 `llm set`을 쓰세요.

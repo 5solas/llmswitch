@@ -26,7 +26,7 @@ class AnswerCheck:
     """One streamed answer. Once ``decided`` is true, the rest of the stream needs no check."""
 
     def __init__(self, now: float) -> None:
-        self._judge = AnswerJudge(_ANSWER, notice=False, now=now)
+        self._judge = AnswerJudge(_ANSWER, now=now)
 
     @property
     def decided(self) -> bool:

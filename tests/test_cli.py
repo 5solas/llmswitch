@@ -8,6 +8,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from llmswitch import cli, control, daemon, remote, winenv
+from llmswitch import advice, cli, control, daemon, remote, winenv
 from llmswitch.config import data_dir
 from llmswitch.contracts import Finding, ProcResult
 from llmswitch.install.drift import Drift
@@ -71,6 +72,7 @@ class CliCase(unittest.TestCase):
         self.enterContext(mock.patch.object(winenv, "saved_env", lambda name: ("", "")))
         self.enterContext(mock.patch.object(remote, "PORT", self.enterContext(unused_port())))
         write_config(self.cfg_path)
+        self.program = self.enterContext(mock.patch.object(cli, "llm_command", return_value="llm"))
 
     def saved(self) -> dict[str, Any]:
         return json.loads((data_dir() / "state.json").read_text(encoding="utf-8"))
@@ -322,7 +324,8 @@ class TestTranslate(CliCase):
     def serve(self, **fields: Any) -> FakeProvider:
         def translate(text: str, direction: str) -> str:
             path = text.split("⟦")[1].split("⟧")[0] if "⟦" in text else "0"
-            return "Fix only ⟦%s⟧." % path if direction == "ko-en" else "⟦%s⟧만 고치세요." % path
+            options = " ".join(re.findall(r"(?<!\S)--?[a-z]+", text))  # the translator must not lose them
+            return "Fix only ⟦%s⟧. %s" % (path, options) if direction == "ko-en" else "⟦%s⟧만 고치세요." % path
 
         models = {"org/gemma": FakeModel(), "org/nemotron": FakeModel()}
         provider = self.enterContext(FakeProvider(models, translate=translate, key=KEY, **fields))
@@ -402,6 +405,9 @@ class TestCache(CliCase):
         with TranslationCache(path) as cache:
             asyncio.run(cache.put(cache_key("ko-en", "m", "가"), "ko-en", "가", "a" * 20000))
         healthy = path.read_bytes()
+        for name in ("llm", "llm.cmd"):  # the installed command, for the process below
+            (self.home / name).touch(0o755)
+        env = os.environ | {"PATH": str(self.home), "PATHEXT": ".CMD"}
         for name, content in (
             ("not a database", "망가진 파일".encode() * 500),
             ("pages overwritten", healthy[:4096] + b"\xff" * (len(healthy) - 4096)),
@@ -413,6 +419,7 @@ class TestCache(CliCase):
                     [sys.executable, "-X", "utf8", "-m", "llmswitch.cli", "cache", "clear"],
                     capture_output=True,
                     encoding="utf-8",
+                    env=env,
                 )
                 self.assertEqual((done.returncode, done.stdout), (2, ""))
                 self.assertIn("손상", done.stderr)
@@ -424,6 +431,51 @@ class TestCache(CliCase):
         path.parent.mkdir()
         path.touch()
         self.assertIn("0개", self.works("cache", "clear"))
+
+
+class TestWorkingForm(CliCase):
+    """Before the first install there is no `llm` command, so what is printed must not tell to type it."""
+
+    def test_fixes_show_the_form_that_works(self) -> None:
+        fix = (
+            "이 명령으로 켜세요:\n  llm start\n새 터미널에서 llm check를 실행하세요. uv run llm install은 그대로입니다."
+        )
+        self.program.return_value = "uv run llm"
+        with mock.patch("llmswitch.check.run_checks", return_value=[Finding("실패", "항목", "", fix)]):
+            out = self.fails("check", code=1)
+        self.assertIn("\n      uv run llm start\n", out)
+        self.assertIn("새 터미널에서 uv run llm check를", out)
+        self.assertNotIn("uv run uv run", out)
+        self.assertIn("uv run llm start", self.fails("status", code=1))
+        self.assertIn("예: uv run llm limit nemotron 24", self.fails("limit"))
+        self.assertIn("llm 대신 uv run llm", self.works())
+
+    def test_command_is_looked_up_without_the_programs_own_folder(self) -> None:
+        own = self.home / "venv"
+        scripts, launchers = own / "Scripts", self.home / "bin"
+        for folder in (scripts, launchers):
+            folder.mkdir(parents=True)
+            for name in ("llm", "llm.cmd"):
+                (folder / name).write_text("")
+                (folder / name).chmod(0o755)
+        for path, uv, expected in (
+            ([scripts, launchers], True, "llm"),
+            ([scripts], True, "uv run llm"),
+            ([scripts], False, str(Path(".venv") / "Scripts" / "llm")),
+        ):
+            if uv:
+                for name in ("uv", "uv.cmd"):
+                    (scripts / name).write_text("")
+                    (scripts / name).chmod(0o755)
+            else:
+                for name in ("uv", "uv.cmd"):
+                    (scripts / name).unlink()
+            with (
+                self.subTest(path=path, uv=uv),
+                mock.patch.object(sys, "prefix", str(own)),
+                mock.patch.dict(os.environ, {"PATH": os.pathsep.join(map(str, path)), "PATHEXT": ".CMD;.EXE"}),
+            ):
+                self.assertEqual(advice.llm_command(), expected)
 
 
 class TestChecks(CliCase):
@@ -503,6 +555,29 @@ class TestInstall(CliCase):
         self.assertNotIn("첫 설치 전과 같습니다", out)  # nothing was compared
         self.assertNotIn("아직 중계기", out)
         self.assertIn("설치 기록이 없어 아무 파일도 바꾸지 않았습니다", out.splitlines()[-1])
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_restore_ends_the_automatic_start(self) -> None:
+        path = daemon.startup_folder() / daemon.AUTOSTART_NAME
+        self.works("autostart", "on")
+        self.works("restore")  # without a record nothing is put back, and tools may still need the relay
+        self.assertTrue(path.exists())
+        self.works("install")
+        out = self.works("restore")
+        self.assertFalse(path.exists())
+        self.assertIn("자동으로 켜지지 않습니다", out)
+        self.assertIn("첫 설치 전으로 되돌렸습니다", out.splitlines()[-1])
+        self.works("install")
+        self.assertNotIn("자동으로", self.works("restore"))  # it was off
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_restore_leaves_a_foreign_file_in_the_startup_folder(self) -> None:
+        path = daemon.startup_folder() / daemon.AUTOSTART_NAME
+        path.parent.mkdir(parents=True)
+        path.write_text("rem mine")
+        self.works("install")
+        self.assertNotIn("자동으로", self.works("restore"))
+        self.assertTrue(path.exists())
 
     def test_restore_without_the_record_does_not_claim_the_settings_are_back(self) -> None:
         self.works("install")

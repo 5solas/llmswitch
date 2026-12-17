@@ -6,10 +6,10 @@ could not be translated is sent as the user wrote it, and the record says so. Te
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -18,7 +18,7 @@ import httpx
 
 from llmswitch.config import Config, ModelSpec, data_dir
 from llmswitch.keys import KeyProblem, usable_key
-from llmswitch.translate.cache import TranslationCache, cache_key
+from llmswitch.translate.cache import DAY_S, TranslationCache, cache_key
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
 from llmswitch.translate.hangul import is_hangul
 from llmswitch.translate.mask import mask
@@ -30,9 +30,11 @@ from llmswitch.translate.messages import (
     plan_segments,
     strip_opt_out,
 )
-from llmswitch.translate.translator import Translator
+from llmswitch.translate.translator import Slots, Translator
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from llmswitch.dialect import Dialect
     from llmswitch.records import Pairs, Record
 
@@ -49,10 +51,18 @@ class Translation:
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
-        self._slots = asyncio.Semaphore(_INPUT["parallel"])
+        self._slots = Slots(_INPUT["parallel"])
         self._cache: TranslationCache | None = None
         self._in_use: tuple[ModelSpec, str, Translator] | None = None
         self._problem = ""  # the last one that was logged
+        self._store_lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._cleaner: threading.Thread | None = None
+
+    @property
+    def waiting(self) -> int:
+        """How many requests to the translator wait for one to end."""
+        return self._slots.waiting
 
     async def known(self, cfg: Config, texts: list[str]) -> dict[str, str]:
         """The translations there are already."""
@@ -64,17 +74,19 @@ class Translation:
             return {}
         return {keys[key]: english for key, english in found.items()}
 
-    async def to_english(self, cfg: Config, texts: list[str], until: float) -> dict[str, str]:
-        """Translations of ``texts``, without those that failed. The same texts at the same time are asked for once.
+    async def to_english(self, cfg: Config, texts: list[str], until: float) -> tuple[dict[str, str], int]:
+        """Translations of ``texts``, without those that failed, and the milliseconds spent in the translator's queue.
+
+        The same texts at the same time are asked for once.
 
         All are kept, because the next steps of a tool loop must send the same bytes as this one. Only one with Korean
         left in it makes way for another, and only for one without.
         """
 
-        async def make() -> dict[str, str]:
+        async def make() -> tuple[dict[str, str], int]:
             translator = self._translator(cfg)
             if translator is None:
-                return {}
+                return {}, 0
             results = await translator.translate_many(texts, "ko-en", until)
             done = {text: result.text for text, result in results.items() if result.ok}
             if len(done) == len(texts):
@@ -85,7 +97,7 @@ class Translation:
                     done[text] = kept[text]
                 else:
                     await self._keep(self._key(cfg, text), text, english)
-            return done
+            return done, max((result.queued_ms for result in results.values()), default=0)
 
         return await self._store().once("\0".join(self._key(cfg, text) for text in texts), make)
 
@@ -98,9 +110,43 @@ class Translation:
         result = await translator.translate(text, "en-ko", until)
         return result.text if result.ok else None
 
+    def start_cleaning(self) -> None:
+        """Delete old questions now and once a day, in a thread, so a bad file cannot hold up the relay."""
+        if self._cleaner is None:
+            self._cleaner = threading.Thread(target=self._clean_daily, name="cache-cleaning", daemon=True)
+            self._cleaner.start()
+
+    def _clean_daily(self) -> None:
+        while not self._stopped.is_set():
+            path = data_dir() / "cache.sqlite3"
+            try:
+                if path.is_file():  # a file is never made only to be cleaned
+                    self._clean_once(path)
+            except (OSError, sqlite3.Error) as exc:
+                if not self._stopped.is_set():
+                    self._warn(
+                        "번역 보관 파일(cache.sqlite3)에서 오래된 글을 지우지 못했습니다(%s)." % type(exc).__name__
+                    )
+            self._stopped.wait(DAY_S)
+
+    def _clean_once(self, path: Path) -> None:
+        with self._store_lock:
+            if self._stopped.is_set():
+                return
+            if self._cache is None:
+                cache = TranslationCache(path)
+                if cache.memory_fallback:  # the file is locked for now: try again the next time
+                    cache.close()
+                    return
+                self._cache = cache
+            cache = self._cache
+        cache.delete_old()
+
     def close(self) -> None:
-        if self._cache is not None:
-            self._cache.close()
+        self._stopped.set()
+        with self._store_lock:
+            if self._cache is not None:
+                self._cache.close()
 
     def _translator(self, cfg: Config) -> Translator | None:
         spec = cfg.models[cfg.translation.translator]
@@ -126,9 +172,10 @@ class Translation:
             logger.warning("%s", problem)
 
     def _store(self) -> TranslationCache:
-        if self._cache is None:
-            self._cache = TranslationCache(data_dir() / "cache.sqlite3")
-        return self._cache
+        with self._store_lock:
+            if self._cache is None:
+                self._cache = TranslationCache(data_dir() / "cache.sqlite3")
+            return self._cache
 
     def _key(self, cfg: Config, text: str) -> str:
         return cache_key("ko-en", cfg.models[cfg.translation.translator].model_id, text)
@@ -152,6 +199,7 @@ class _English:
     result: str  # for Record.input
     uncached: int  # for Record.history_uncached
     found: dict[str, str]
+    queued_ms: int  # for Record.wait_ms
 
 
 class Question:
@@ -186,6 +234,7 @@ class Question:
             until = min(deadline, now + max(_INPUT["timeout_s"], (deadline - now) / 2))
             self._english = await self._translate(cfg, until)
             self._remember(rec, self._english)
+            rec.wait_ms += self._english.queued_ms
         english = self._english
         rec.input = english.result
         rec.skipped = english.plan.korean_kept
@@ -223,13 +272,15 @@ class Question:
     async def _translate(self, cfg: Config, until: float) -> _English:
         plan = plan_segments(self._view, _MIN_SHARE)
         found: dict[str, str] = {}
+        queued_ms = 0
         if plan.segments:
             found = await self._translation.known(cfg, list(dict.fromkeys(s.text for s in plan.segments)))
         # Only a new question is worth a wait. In a tool loop the question has been sent, so its bytes must stay.
         latest = dict.fromkeys(s.text for s in plan.segments if s.latest)
         new = [text for text in latest if text not in found or _korean_left(text, found[text])]
         if new:
-            found |= await self._translation.to_english(cfg, new, until)
+            translated, queued_ms = await self._translation.to_english(cfg, new, until)
+            found |= translated
         past = {s.msg_index for s in plan.segments if not s.latest and s.text not in found}
         return _English(
             view=apply_translations(self._view, plan, found),
@@ -237,6 +288,7 @@ class Question:
             result=self._result(plan, found, bool(new)),
             uncached=len(past),
             found=found,
+            queued_ms=queued_ms,
         )
 
     def _result(self, plan: SegmentPlan, found: dict[str, str], asked_now: bool) -> str:

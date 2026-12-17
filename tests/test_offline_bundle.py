@@ -166,6 +166,75 @@ class TestContent(BundleTest):
         self.assertNotEqual(self.make(key=KEY), 0)
         self.assertFalse(self.out.exists())
 
+    def assert_key_found(self, config: str | bytes, name: str = "config.toml") -> None:
+        self.write("config.example.toml", "")
+        path = self.write(name, "")
+        if isinstance(config, bytes):
+            path.write_bytes(config)
+        else:
+            path.write_text(config, encoding="utf-8")
+        self.write("llmswitch/cli.py", KEY)
+        self.assertNotEqual(self.make(key=KEY), 0, self.output)
+        self.assertFalse(self.out.exists())
+        self.assertNotIn(KEY, self.output)
+
+    def test_a_variable_name_in_single_quotes_is_found(self) -> None:
+        self.assert_key_found("[providers.company]\napi_key_env = 'LLMSWITCH_COMPANY_KEY'\n")
+
+    def test_a_variable_name_in_an_inline_table_or_dotted_key_is_found(self) -> None:
+        for config in (
+            'providers.company = { api_key_env = "LLMSWITCH_COMPANY_KEY" }\n',
+            "[providers]\ncompany = { 'api_key_env' = 'LLMSWITCH_COMPANY_KEY' }\n",
+            'providers.company.api_key_env = "LLMSWITCH_COMPANY_KEY"\n',
+            '[providers."my.company"]\n"api_key_env" = "LLMSWITCH_COMPANY_KEY"\n',
+            '[providers.company]\napi_key_env = """LLMSWITCH_COMPANY_KEY"""\n',  # only tomllib reads this one
+        ):
+            with self.subTest(config=config):
+                self.assert_key_found(config)
+
+    def test_a_file_that_cannot_be_parsed_is_still_searched_with_both_quote_styles(self) -> None:
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                self.assert_key_found(
+                    "broken = [\n[providers.company]\napi_key_env = %sLLMSWITCH_COMPANY_KEY%s\n" % (quote, quote)
+                )
+
+    def test_a_file_with_a_byte_order_mark_is_read(self) -> None:
+        self.assert_key_found(b"\xef\xbb\xbf" + EXAMPLE.encode())
+        self.assert_key_found(b"\xef\xbb\xbf" + b"x = [\n" + EXAMPLE.encode())
+
+    def test_a_name_in_an_oddly_shaped_file_is_found(self) -> None:
+        for config in (
+            '[[providers]]\nname = "c"\napi_key_env = "LLMSWITCH_COMPANY_KEY"\n',
+            '[provider.company]\napi_key_env = "LLMSWITCH_COMPANY_KEY"\n',
+            '[providers.company.auth]\napi_key_env = "LLMSWITCH_COMPANY_KEY"\n',
+            'api_key_env = "LLMSWITCH_COMPANY_KEY"\n',
+            'providers = 3\napi_key_env = "LLMSWITCH_COMPANY_KEY"\n',
+            b"\xff\xfe\x00bad \xc3(\n" + EXAMPLE.encode(),
+            "[providers.company]\napi_key_env = 'LLMSWITCH_COMPANY_KEY'\n".encode("utf-16"),
+            "[providers.company]\napi_key_env = 'LLMSWITCH_COMPANY_KEY'\n".encode("utf-16-le"),
+            'x = [\nproviders.company = { api_key_env = "LLMSWITCH_COMPANY_KEY" }\n',
+            'x = [\n"api_key_env" = "LLMSWITCH_COMPANY_KEY"\n',
+        ):
+            with self.subTest(config=config):
+                self.assert_key_found(config)
+
+    def test_a_file_with_no_usable_name_does_not_crash(self) -> None:
+        for config in (
+            b"providers = 3\n",
+            b'[providers.company]\napi_key_env = 5\n[providers.other]\napi_key_env = ""\n',
+            b"[providers]\ncompany = 1\n",
+            b"\xff\xfe\x00bad \xc3(\n",
+        ):
+            with self.subTest(config=config):
+                self.write("config.example.toml", "")
+                self.write("config.toml", "").write_bytes(config)
+                self.write("llmswitch/cli.py", KEY)
+                code = self.make(key=KEY)
+                self.assertNotIn("Traceback", self.output)
+                self.assertNotIn(KEY, self.output)
+                self.assertEqual(code, 0, self.output)
+
     def test_a_failed_command_leaves_the_old_bundle_alone(self) -> None:
         for word in ("ls-files", "export", "download"):
             with self.subTest(word=word):

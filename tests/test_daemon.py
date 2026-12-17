@@ -118,7 +118,8 @@ class DaemonCase(unittest.TestCase):
             health = daemon.read_health(self.port)
         except Exception:  # another program of a finished test
             return
-        if health is not None:
+        # A test that runs at the same time may have got the port by now, and its relay tells the pid of that test.
+        if health is not None and (self.marks / ("launch-%d" % health["pid"])).exists():
             with contextlib.suppress(OSError):
                 os.kill(health["pid"], signal.SIGTERM)
 

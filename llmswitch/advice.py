@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import sys
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from llmswitch.config import HOST, ROLES, Config, ModelSpec, Provider
 from llmswitch.contracts import Finding
 from llmswitch.modelnames import closest
 
 OK, WARN, FAIL, UNKNOWN = "정상", "주의", "실패", "확인 못 함"
+SKIPPED = "설치 안 됨 (건너뜀)"  # a tool that is not on this PC; nothing is wrong
 PLACEHOLDER = "CHANGE-ME"
 LISTED_IDS = 10
 SETX_LIMIT = 1024  # setx cuts a longer value and saves what is left
@@ -20,10 +25,22 @@ RESTART_RELAY = (
     "새 터미널에서 이 명령을 차례로 실행해 중계기를 다시 켜세요. 켜져 있던 중계기는 예전 값을 계속 씁니다:\n"
     "  llm stop\n  llm start"
 )
+NO_TOOLS = "도구(%s)를 하나도 찾지 못했습니다."
+GET_TOOL = "쓰려는 도구를 먼저 설치하고, 터미널(명령 창)을 모두 닫고 새로 연 뒤 이 명령을 실행하세요:\n  llm install"
 START_RELAY = "이 명령으로 중계기를 켜세요:\n  llm start"
 START_AGAIN = "이 명령을 차례로 실행해 다시 켜세요:\n  llm stop\n  llm start"
 _DELETE = "  powershell -Command \"[Environment]::SetEnvironmentVariable('%s', [NullString]::Value, '%s')\""
 CHECK_AGAIN = "잠시 뒤 다시 확인하세요:\n  llm check"
+
+
+def llm_command() -> str:
+    """What to type for `llm` in this terminal. The launcher is there only after `llm install`."""
+    own = Path(sys.prefix).resolve()  # `uv run` puts the llm of this program on PATH, for itself only
+    folders = [Path(name) for name in os.environ.get("PATH", "").split(os.pathsep) if name]
+    others = os.pathsep.join(str(folder) for folder in folders if not folder.resolve().is_relative_to(own))
+    if others and shutil.which("llm", path=others):
+        return "llm"
+    return "uv run llm" if shutil.which("uv") else str(Path(".venv") / "Scripts" / "llm")
 
 
 @dataclass(frozen=True)

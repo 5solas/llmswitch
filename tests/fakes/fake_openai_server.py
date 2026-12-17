@@ -312,7 +312,7 @@ class FakeOpenAIServer:
                         self._send_stream(owner.status, response_value)
                         return
                     if isinstance(response_value, dict):
-                        self._send_json(owner.status, response_value, allow_gzip=True)
+                        self._send_json(response_value.pop("_status", owner.status), response_value, allow_gzip=True)
                         return
 
                 if owner.chat_stream is not None and body.get("stream") is not False:

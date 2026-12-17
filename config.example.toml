@@ -50,8 +50,8 @@ review = "nemotron"
 [routing]
 default_preset = "nemotron"
 fallback = ["nemotron", "inkling", "gemma"]
-first_output_timeout_s = 75                 # 이 시간 안에 첫 출력이 없으면 다음 모델로
-total_wait_s = 240                          # 대기와 모든 시도를 합친 한도
+first_output_timeout_s = 75                 # 이 시간 안에 첫 출력이 없으면 다음 모델로. 마지막 모델은 더 기다린다
+total_wait_s = 240                          # 대기와 모든 시도를 합친 한도. omo가 기다리는 300보다 작게 둔다
 
 [limits]
 parallel = 24                               # 모델마다 동시에 보내는 요청 수

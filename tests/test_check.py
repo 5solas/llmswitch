@@ -31,6 +31,7 @@ GEMMA = "google/gemma-4-26B-A4B-it"
 INKLING = "thinkingmachines/Inkling-2-Small"
 IDS = {"nemotron": NEMOTRON, "gemma": GEMMA, "inkling": INKLING}
 OK, WARN, FAIL, UNKNOWN = "정상", "주의", "실패", "확인 못 함"
+SKIPPED = "설치 안 됨 (건너뜀)"
 HERE, USER, MACHINE = "이 터미널", "사용자 환경 변수", "시스템 환경 변수"  # where a variable can be wrong
 
 CONFIG = """\
@@ -141,6 +142,7 @@ class CheckCase(unittest.TestCase):
             "env": {KEY_ENV: KEY},
             "relay": lambda: RelayStatus(True, "중계기가 실행 중입니다.", 1, "0.1.0", str(self.path)),
             "routes": all_relayed,
+            "which": lambda name: name,  # every tool is on this PC
         }
         findings = run_checks(load_config(self.path), **(options | changes))
         self.assertNotIn(KEY, format_findings(findings))
@@ -423,6 +425,30 @@ class TestFeatures(CheckCase):
                 self.follow(finding)
                 self.assertNotIn(FAIL, {f.status for f in self.run_checks()})
 
+    def test_server_that_refuses_to_switch_off_is_not_called_thinking_on(self) -> None:
+        self.serve(healthy(inkling=FakeModel(rejects_off=True)))
+        finding = self.only(self.run_checks(), 7, WARN)
+        self.assertIn("inkling", finding.title)
+        self.assertIn("받지 않습니다", finding.detail)
+        self.assertIn("400", finding.detail)
+        self.assertNotIn("생각을 계속", finding.detail)
+
+    def test_translator_that_cannot_switch_off_still_translates(self) -> None:
+        self.serve(healthy(gemma=FakeModel(rejects=("reasoning_effort", "chat_template_kwargs"))))
+        finding = self.only(self.run_checks(), 7, FAIL)
+        self.assertIn('\n  thinking = "default"', finding.fix)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_translation_that_fails_with_the_thinking_switch_points_to_it(self) -> None:
+        provider = healthy(gemma=FakeModel(off_switch="template"))
+        provider.translate = lambda text, direction: ""
+        self.serve(provider)
+        findings = [f for f in self.run_checks() if f.status == FAIL]
+        self.assertEqual([number(f) for f in findings], [7, 9])
+        self.assertTrue(findings[1].fix.startswith("먼저 7번(thinking 끄기)"), findings[1].fix)
+        self.assertIn("\n  llm translation nemotron off", findings[1].fix)
+
     def test_thinking_left_to_the_model_cannot_fail(self) -> None:
         both = ("reasoning_effort", "chat_template_kwargs")
         for model in (
@@ -556,6 +582,29 @@ class TestRelayToolsAndEnvironment(CheckCase):
 
         finding = self.only(self.run_checks(routes=routes), 11, FAIL, unknown=(14,))
         self.assertIn("omp", finding.title)
+        self.assertIn("\n  llm install", finding.fix)
+
+    def test_tool_that_is_not_on_this_pc_is_skipped(self) -> None:
+        def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
+            return [] if tool in ("hermes", "claude") else all_relayed(cfg, tool)
+
+        def which(name: str) -> str | None:
+            return None if name in ("hermes", "claude") else name
+
+        findings = self.run_checks(routes=routes, which=which)
+        skipped = [(number(f), f.status) for f in findings if f.status != OK]
+        self.assertEqual(skipped, [(11, SKIPPED), (14, SKIPPED)])
+        self.assertTrue(all("hermes, claude" in f.title for f in findings if f.status == SKIPPED))
+        self.assertIn("실패 0, 확인 못 함 0, 설치 안 됨 (건너뜀) 2", format_findings(findings))
+        self.assertNotIn("건너뜀", format_findings(self.run_checks()))
+
+    def test_no_tool_at_all(self) -> None:
+        finding = self.only(
+            [f for f in self.run_checks(routes=lambda cfg, tool: [], which=lambda name: None) if f.status != SKIPPED],
+            11,
+            FAIL,
+        )
+        self.assertIn("하나도", finding.detail)
         self.assertIn("\n  llm install", finding.fix)
 
     def test_tool_set_up_for_something_else(self) -> None:

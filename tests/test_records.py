@@ -35,7 +35,7 @@ class TestRecords(unittest.TestCase):
         self.assertEqual(
             list(self.records.recent(1)[0]),
             "ts id tool requested role model upstream_model fallback_from status error wait_ms first_ms total_ms "
-            "out_tokens input answer hangul_left skipped history_uncached canary".split(),
+            "out_tokens input answer hangul_left skipped history_uncached canary tools".split(),
         )
 
     def test_daily_file(self):
@@ -79,6 +79,19 @@ class TestRecords(unittest.TestCase):
             self.records.close()
         self.assertEqual(len(logs.output), 1)  # once, not for every request
         self.assertEqual(len(self.records.recent(5)), 2)
+
+    def test_translation_trouble_outlives_the_recent_list(self):
+        now = time.time()
+        for rec in (
+            Record(ts=now - 4000, input="failed"),  # too long ago
+            Record(ts=now, input="failed", hangul_left=True),
+            Record(ts=now, input="hangul-left", answer="failed"),
+            Record(ts=now, input="cached", hangul_left=True),
+        ):
+            self.records.add(rec)
+        for _ in range(600):  # more than recent() keeps
+            self.records.add(Record(ts=now, input="translated"))
+        self.assertEqual(self.records.translation_trouble(3600), {"failed": 1, "left": 2, "answer": 1})
 
     def test_by_role(self):
         now = time.time()

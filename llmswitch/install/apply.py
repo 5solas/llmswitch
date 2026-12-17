@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
 from collections.abc import Callable, Iterable, Sequence
@@ -12,9 +13,9 @@ from llmswitch.config import HOME_ENV, TOOLS, Config, home_dir
 from llmswitch.contracts import HermesSetting, RunCommand
 from llmswitch.errors import InstallError
 from llmswitch.install import files, proc
-from llmswitch.install.backup import create_backup
+from llmswitch.install.backup import add_version, create_backup
 from llmswitch.install.manifest import sha256_bytes
-from llmswitch.install.originals import Originals, backups_dir
+from llmswitch.install.originals import Originals, backups_dir, keep, key, remove_install_backups
 
 KIND_FILE = "file"
 KIND_HERMES = "hermes"
@@ -83,15 +84,29 @@ def apply(changes: Sequence[Change], *, run: RunCommand = proc.run, say: Callabl
     except OSError as exc:
         raise InstallError("바꿀 파일을 읽지 못해 멈췄습니다. 아무것도 바꾸지 않았습니다.\n  %s" % exc) from exc
     originals = Originals.load()
-    backup = _backup(tools, "install")
+    env_files = {path for path, tool in tools.items() if _is_env(path, tool)}
+    stuck = _drop_untouched(originals, env_files)
+    # Never copied before Hermes has really changed it: it holds keys, and no setting of ours belongs there.
+    spared = {path for path in env_files if key(path) not in originals.entries or path in stuck}
+    copied = [path for path in tools if path not in spared]
+    backup = _backup(copied, "install")
     added: list[Path] = []
     try:
-        added = originals.remember(before, tools)
+        added = originals.remember({path: before[path] for path in copied}, tools)
+        originals.note_edits({path: before[path] for path in copied}, backup, skip=added)
         for change in changes:
             _write(change, run, say)
-        originals.mark_installed(before, {path: files.read(path) for path in tools}, backup)
+        after = {path: files.read(path) for path in tools}
+        changed = [path for path in spared if after[path] != before[path]]
+        for path in changed:
+            data = before[path]
+            if data is not None:
+                add_version(backup, path, data)
+        added += originals.remember({path: before[path] for path in changed}, tools)
+        originals.note_edits({path: before[path] for path in changed}, backup, skip=added)
+        originals.mark_installed({path: after[path] for path in (*copied, *changed)})
     except BaseException as exc:  # Ctrl+C too: never leave a tool with half of its settings
-        outcome = _undo(before, folders, originals, added, backup)
+        outcome = _undo(before, tools, folders, originals, added, backup)
         if isinstance(exc, (InstallError, OSError)):
             raise InstallError("설치하지 못했습니다. %s\n%s" % (exc, outcome)) from exc
         say(outcome)
@@ -107,7 +122,9 @@ def restore(*, run: RunCommand = proc.run, say: Callable[[str], None] = print) -
     The record is kept until all of them are back, so a failed restore can be repeated.
     """
     originals = Originals.load()
-    entries = list(originals.entries.values())
+    recorded = [Path(entry.path) for entry in originals.entries.values() if _is_env(Path(entry.path), entry.tool)]
+    stuck = {key(path) for path in _drop_untouched(originals, recorded)}  # no install changed these
+    entries = [entry for entry in originals.entries.values() if key(Path(entry.path)) not in stuck]
     if not entries:
         say("되돌릴 설정이 없습니다. llm install로 설치한 기록이 없거나 이미 되돌렸습니다.")
         return []
@@ -134,6 +151,9 @@ def restore(*, run: RunCommand = proc.run, say: Callable[[str], None] = print) -
         say("다음 파일은 llm install을 다시 실행하기 전에도 바뀌어 있었습니다. 그때의 내용도 보관되어 있습니다.")
         for line in overwritten:
             say(line)
+        for folder in {Path(folder) for entry in entries for folder in entry.edited}:
+            if folder.is_dir():
+                keep(folder)
 
     failed = _put_all(targets)
     if failed:
@@ -148,6 +168,9 @@ def restore(*, run: RunCommand = proc.run, say: Callable[[str], None] = print) -
         raise InstallError(
             "파일은 모두 되돌렸지만 설치 기록을 지우지 못했습니다. llm restore를 다시 실행하세요.\n  %s" % exc
         ) from exc
+    left = remove_install_backups()
+    if left:
+        say("다음 백업 폴더는 지우지 못했습니다. 안에 키가 있을 수 있으니 직접 지우세요.\n%s" % _listed(left))
     tools = {entry.tool for entry in entries}
     if "opencode" in tools:
         _restart_opencode(run, say)
@@ -169,6 +192,17 @@ def _targets(change: Change) -> list[Path]:
     if change.kind == KIND_HERMES:
         return [change.path, change.path.with_name(".env")] if change.settings or change.unset else []
     return [change.path]
+
+
+def _is_env(path: Path, tool: str) -> bool:
+    return tool == "hermes" and path.name == ".env"
+
+
+def _drop_untouched(originals: Originals, paths: Iterable[Path]) -> list[Path]:
+    try:
+        return originals.drop_untouched(paths)
+    except OSError as exc:
+        raise InstallError("보관된 파일을 정리하지 못해 멈췄습니다. 설정은 바꾸지 않았습니다.\n  %s" % exc) from exc
 
 
 def _effect(change: Change) -> str:
@@ -231,7 +265,12 @@ def _put_all(targets: Iterable[tuple[Path, bytes | None]]) -> list[Path]:
 
 
 def _undo(
-    before: dict[Path, bytes | None], folders: list[Path], originals: Originals, added: list[Path], backup: Path
+    before: dict[Path, bytes | None],
+    tools: dict[Path, str],
+    folders: list[Path],
+    originals: Originals,
+    added: list[Path],
+    backup: Path,
 ) -> str:
     """Put back what this run changed and say in Korean how that went."""
     changed = []
@@ -245,14 +284,15 @@ def _undo(
     failed = _put_all(changed)
     files.remove_empty(folders)
     if failed:
+        with contextlib.suppress(OSError):  # .env, which was not copied when it seemed to stay as it was
+            originals.remember({path: before[path] for path in failed}, tools)
         return (
             "이번에 바꾼 파일 중 다음은 되돌리지 못했습니다. 이 파일을 쓰는 프로그램을 닫고 llm restore를 실행하면 "
             "첫 설치 전으로 돌아갑니다.\n%s\n이번 설치 직전의 파일은 %s 폴더에 있습니다." % (_listed(failed), backup)
         )
-    try:
-        originals.forget(added)
-    except OSError:
-        pass  # the files are back; the record only keeps originals it would not need
+    for take_back in (lambda: originals.unnote_edits(backup), lambda: originals.forget(added)):
+        with contextlib.suppress(OSError):  # the files are back; the record only keeps what it would not need
+            take_back()
     return "이번에 바꾼 파일은 모두 설치 직전으로 되돌렸습니다."
 
 

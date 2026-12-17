@@ -28,7 +28,8 @@ def translated(body: dict[str, Any]) -> str:
     if system == SYSTEM_PROMPTS["en-ko"]:
         return (CORRECTED + " ") * (len(source) // 12 + 1) + kept
     digest = hashlib.md5(source.encode("utf-8", "surrogatepass")).hexdigest()[:8]
-    return "Translated %s, not only" % digest + " text" * (len(source) // 5) + " " + kept
+    facts = " ".join(re.findall(r"[0-9A-Za-z_.,:*/-]+", re.sub(r"⟦\d+⟧", " ", source)))
+    return "Translated %s, not only" % digest + " text" * (len(source) // 5) + " %s %s" % (facts, kept)
 
 
 def completion(text: str, **message: Any) -> dict[str, Any]:
@@ -63,7 +64,11 @@ class TranslationCase(RelayCase):
 
     async def _reply(self, call: Call) -> None:
         messages = call.body.get("messages")
-        if messages and isinstance(messages[0], dict) and messages[0].get("content") in SYSTEM_PROMPTS.values():
+        if (
+            messages
+            and isinstance(messages[0], dict)
+            and str(messages[0].get("content")).startswith(tuple(SYSTEM_PROMPTS.values()))
+        ):
             self.sources.append(messages[1]["content"])
             await self.translate(call)
         else:

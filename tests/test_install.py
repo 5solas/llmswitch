@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import types
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -16,6 +18,8 @@ from llmswitch.errors import InstallError
 from llmswitch.install import apply as installer
 from llmswitch.install import files
 from llmswitch.install.apply import KIND_FILE, KIND_HERMES, Change
+from llmswitch.install.backup import create_backup
+from llmswitch.install.originals import Originals
 from tests.fakes.fake_hermes import FakeCommands
 from tests.helpers import example_config, temporary_home
 
@@ -181,15 +185,41 @@ class TestRestore(InstallCase):
         self.assertEqual(self.copies_named("a.json", b"second edit"), [second])
         self.assertNotIn(str(other), "\n".join(self.said))
 
+    def test_restore_removes_the_backups_of_the_installs(self) -> None:
+        path, backups = self.home / "a.json", data_dir() / "backups"
+        path.write_bytes(b"orig")
+        self.apply(file_change(path, b"1"))
+        self.apply(file_change(path, b"2"))
+        self.restore()
+        self.assertEqual(list(backups.iterdir()), [])
+
+        self.apply(file_change(path, b"1"))
+        path.write_bytes(b"edited")
+        named = self.apply(file_change(path, b"2"))
+        for _ in range(2):  # the user was told about this one, so the next restore leaves it alone too
+            self.restore()
+            self.assertEqual([folder for folder in backups.iterdir() if "edited" not in folder.name], [named])
+            self.apply(file_change(path, b"1"))
+
+    def test_failed_restore_keeps_the_backups(self) -> None:
+        path = self.home / "a.json"
+        path.write_bytes(b"orig")
+        backup = self.apply(file_change(path, b"1"))
+        with mock.patch.object(files, "put", side_effect=PermissionError(13, "in use")):
+            self.assertRaises(InstallError, self.restore)
+        self.assertTrue(backup.exists())
+
     def test_file_the_user_made_where_an_install_left_none_is_kept_and_named(self) -> None:
-        self.apply(self.hermes_change())  # covers .env too, which does not exist
-        env_file = self.run_command.folder / ".env"
-        env_file.write_bytes(b"MY_SETTING=1\n")
+        made = self.run_command.config
+        with mock.patch.object(installer, "_write"):  # an install that had nothing to write there
+            self.apply(self.hermes_change())
+        made.parent.mkdir(parents=True)
+        made.write_bytes(b"MY_SETTING: 1\n")
         self.apply(self.hermes_change())
         self.said.clear()
         self.restore()
-        self.assertFalse(env_file.exists())
-        self.assertTrue(self.copies_named(".env", b"MY_SETTING=1\n"))
+        self.assertFalse(made.exists())
+        self.assertTrue(self.copies_named(made.name, b"MY_SETTING: 1\n"))
 
     def test_edit_before_a_failed_install_is_still_noticed(self) -> None:
         path = self.home / "a.json"
@@ -221,6 +251,130 @@ class TestRestore(InstallCase):
         self.restore()
         self.assertNotIn(str(path), "\n".join(self.said))
 
+    def edited_install(self) -> tuple[Path, Path]:
+        """An installed a.json that the user then edited, and the folder a second install will use."""
+        path = self.home / "a.json"
+        path.write_bytes(b"orig")
+        self.apply(file_change(path, b"ours"))
+        path.write_bytes(b"MY EDIT")
+        return path, data_dir() / "backups"
+
+    def edit_survives_restore(self, backups: Path) -> bool:
+        return any(p.read_bytes() == b"MY EDIT" for p in backups.rglob("a.json"))
+
+    def test_edit_that_a_failed_install_could_not_put_back_survives_restore(self) -> None:
+        path, backups = self.edited_install()
+        self.run_command.refuse = {"model.default"}
+        real = files.put
+
+        def put(target: Path, data: bytes | None) -> None:
+            if data == b"MY EDIT":
+                raise PermissionError(13, "in use", str(target))
+            real(target, data)
+
+        with mock.patch.object(files, "put", put), self.assertRaises(InstallError) as caught:
+            self.apply(file_change(path, b"ours 2"), self.hermes_change())
+        folder = [name for name in str(caught.exception).split() if "-install" in name][0]
+        self.assertTrue(Path(folder).is_dir())
+        self.restore()
+        self.assertEqual(path.read_bytes(), b"orig")
+        self.assertTrue(self.edit_survives_restore(backups))
+        self.assertTrue(Path(folder).is_dir())
+
+    def test_edit_before_an_install_that_was_killed_survives_a_later_install_and_restore(self) -> None:
+        path, backups = self.edited_install()
+        self.run_command.interrupt = {"model.default"}
+        with (
+            mock.patch.object(installer, "_undo", return_value=""),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.apply(file_change(path, b"ours 2"), self.hermes_change())
+        self.run_command.interrupt = set()
+        self.apply(file_change(path, b"ours 3"))
+        self.restore()
+        self.assertEqual(path.read_bytes(), b"orig")
+        self.assertTrue(self.edit_survives_restore(backups))
+
+    def test_a_failed_install_that_undid_everything_leaves_no_folder_names(self) -> None:
+        path, _ = self.edited_install()
+        other = self.home / "b.json"
+        self.apply(file_change(path, b"ours 2"), file_change(other, b"1"))
+        self.run_command.refuse = {"model.default"}
+        names = {entry.path: entry.edited for entry in Originals.load().entries.values()}
+        path.write_bytes(b"EDIT 2")
+        with self.assertRaises(InstallError):
+            self.apply(file_change(path, b"ours 3"), file_change(other, b"2"), self.hermes_change())
+        self.assertEqual({entry.path: entry.edited for entry in Originals.load().entries.values()}, names)
+
+    def test_only_the_edited_file_is_noted_before_the_first_write(self) -> None:
+        path, _ = self.edited_install()
+        other = self.home / "b.json"
+        self.apply(file_change(path, b"ours 2"), file_change(other, b"1"))
+        path.write_bytes(b"MY EDIT")
+        seen = {}
+
+        def write(change: Change, run: object, say: object) -> None:
+            seen.update({Path(e.path).name: list(e.edited) for e in Originals.load().entries.values()})
+            raise InstallError("stop")
+
+        with mock.patch.object(installer, "_write", write), self.assertRaises(InstallError):
+            self.apply(file_change(path, b"ours 3"), file_change(other, b"2"))
+        self.assertEqual(len(seen["a.json"]), 2)  # the earlier edit and this one
+        self.assertEqual(seen["b.json"], [])
+
+    def test_a_note_that_cannot_be_saved_stops_the_install_and_undoes(self) -> None:
+        path, _ = self.edited_install()
+        before = tree(self.home)
+        for failure in (OSError("disk full"), KeyboardInterrupt()):
+            with self.subTest(failure=failure):
+                with mock.patch.object(Originals, "note_edits", side_effect=failure):
+                    with self.assertRaises(InstallError if isinstance(failure, OSError) else type(failure)) as caught:
+                        self.apply(file_change(path, b"ours 2"))
+                if isinstance(failure, OSError):
+                    self.assertIn("설치하지 못했습니다", str(caught.exception))
+                self.assertEqual(tree(self.home), before)
+                self.assertEqual([e.edited for e in Originals.load().entries.values()], [[]])
+
+    def failing_second_save(self, failure: BaseException) -> Callable[[Originals], None]:
+        """A ``_save`` that fails on its second call: the first is the note, the second is mark_installed."""
+        real, saves = Originals._save, []
+
+        def save(originals: Originals) -> None:
+            saves.append(1)
+            if len(saves) == 2:
+                raise failure
+            real(originals)
+
+        return save
+
+    def test_a_last_save_that_fails_leaves_the_old_hashes_in_the_record(self) -> None:
+        path, other = self.home / "a.json", self.home / "b.json"
+        path.write_bytes(b"orig")
+        other.write_bytes(b"orig")
+        self.apply(file_change(path, b"1"), file_change(other, b"1"))
+        path.write_bytes(b"MY EDIT")
+        for failure in (OSError("disk full"), KeyboardInterrupt()):
+            with self.subTest(failure=failure):
+                save = self.failing_second_save(failure)
+                with (
+                    mock.patch.object(Originals, "_save", save),
+                    self.assertRaises(type(failure) if isinstance(failure, KeyboardInterrupt) else InstallError),
+                ):
+                    self.apply(file_change(path, b"2"), file_change(other, b"2"))
+                self.said.clear()
+                shown = Originals.load().entries
+                self.assertEqual(shown[installer.key(other)].installed, installer.sha256_bytes(b"1"))
+        self.restore()
+        self.assertNotIn(str(other), "\n".join(self.said))
+
+    def test_a_file_without_a_finished_install_or_a_deleted_one_is_not_reported(self) -> None:
+        path, other = self.home / "a.json", self.home / "b.json"
+        path.write_bytes(b"orig")
+        self.apply(file_change(path, b"1"), file_change(other, b"1"))
+        other.unlink()
+        self.apply(file_change(path, b"2"), file_change(other, b"2"))
+        self.assertEqual([e.edited for e in Originals.load().entries.values()], [[], []])
+
     def test_damaged_original_stops_before_anything_is_touched(self) -> None:
         one, two = self.home / "one.json", self.home / "two.json"
         one.write_bytes(b"original one")
@@ -244,11 +398,156 @@ class TestHermesFiles(InstallCase):
 
     def test_config_and_env_go_back_byte_for_byte(self) -> None:
         before = tree(self.home)
+        self.run_command.writes_env = b"rewritten by hermes"
         self.apply(self.hermes_change())
-        self.assertNotEqual(tree(self.home), before)
-        self.env_file.write_bytes(b"rewritten by hermes")
+        self.assertEqual(self.env_file.read_bytes(), b"rewritten by hermes")
+        self.env_file.write_bytes(b"edited")
+        self.run_command.writes_env = None
+        self.apply(self.hermes_change())
+        self.said.clear()
         self.restore()
         self.assertEqual(tree(self.home), before)
+        self.assertIn(str(self.env_file), "\n".join(self.said))
+
+    def copies_of_the_key(self) -> list[Path]:
+        kept = [path for path in (data_dir() / "backups").rglob("*") if path.is_file()]
+        return [path for path in kept if SECRET.encode() in path.read_bytes()]
+
+    def test_env_that_hermes_left_alone_is_never_copied(self) -> None:
+        for _ in range(2):
+            self.apply(self.hermes_change())
+            self.assertEqual(self.copies_of_the_key(), [])
+        self.env_file.write_bytes(b"NEW_KEY=1\n")  # the user's, and none of our business
+        self.restore()
+        self.assertEqual(self.env_file.read_bytes(), b"NEW_KEY=1\n")
+        self.assertNotIn(str(self.env_file), "\n".join(self.said))
+
+    def test_env_that_a_later_install_changed_goes_back_to_what_it_was_then(self) -> None:
+        self.apply(self.hermes_change())
+        self.env_file.write_bytes(b"NEW_KEY=1\n")
+        self.run_command.writes_env = b"rewritten by hermes"
+        self.apply(self.hermes_change())
+        self.restore()
+        self.assertEqual(self.env_file.read_bytes(), b"NEW_KEY=1\n")
+
+    def older_install(self) -> None:
+        """What versions before this one left: .env was copied before every install."""
+        paths = {self.run_command.config: "hermes", self.env_file: "hermes"}
+        before = {path: files.read(path) for path in paths}
+        originals = Originals.load()
+        create_backup(list(paths), data_dir() / "backups", label="install")
+        originals.remember(before, paths)
+        self.run_command.config.write_bytes(b"model: {default: lead}\n")
+        originals.mark_installed({path: files.read(path) for path in paths})
+
+    def test_copy_of_env_from_an_older_install_goes_with_the_next_one(self) -> None:
+        before = tree(self.home)
+        self.older_install()
+        self.assertEqual(len(self.copies_of_the_key()), 2)
+        self.apply(self.hermes_change())
+        self.assertEqual(self.copies_of_the_key(), [])
+        self.restore()
+        self.assertEqual(tree(self.home), before)
+
+    def test_read_only_copies_from_an_older_install_are_deleted(self) -> None:
+        self.older_install()
+        for copy in self.copies_of_the_key():
+            if "originals" not in copy.parts:
+                os.chmod(copy, stat.S_IREAD)
+        self.apply(self.hermes_change())
+        self.assertEqual(self.copies_of_the_key(), [])
+        self.restore()
+
+    def test_copy_that_cannot_be_deleted_is_tried_again_next_time(self) -> None:
+        self.older_install()
+        real = Path.unlink
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            if "-install" in str(path) and path.name == ".env":
+                raise PermissionError(5, "in use", str(path))
+            real(path, missing_ok=missing_ok)
+
+        with mock.patch.object(Path, "unlink", unlink):
+            self.apply(self.hermes_change())
+            self.assertIn(str(self.env_file), [entry.path for entry in Originals.load().entries.values()])
+            self.assertTrue(self.copies_of_the_key())
+        self.apply(self.hermes_change())
+        self.assertEqual(self.copies_of_the_key(), [])
+
+    def held_copies(self) -> mock._patch:  # type: ignore[type-arg]
+        real = Path.unlink
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            if "-install" in str(path) and path.name == ".env":
+                raise PermissionError(5, "in use", str(path))
+            real(path, missing_ok=missing_ok)
+
+        return mock.patch.object(Path, "unlink", unlink)
+
+    def test_restore_leaves_the_env_of_the_user_when_a_copy_is_held_open(self) -> None:
+        self.older_install()
+        self.env_file.write_bytes(b"NEW_KEY=1\n")  # the install had left it alone
+        with self.held_copies():
+            self.restore()
+        self.assertEqual(self.env_file.read_bytes(), b"NEW_KEY=1\n")
+        self.assertNotIn(str(self.env_file), "\n".join(self.said))
+
+    def test_install_does_not_take_over_the_env_of_the_user_when_a_copy_is_held_open(self) -> None:
+        self.older_install()
+        self.env_file.write_bytes(b"NEW_KEY=1\n")
+        with self.held_copies():
+            self.apply(self.hermes_change())
+        entry = next(e for e in Originals.load().entries.values() if e.path == str(self.env_file))
+        self.assertEqual((entry.edited, entry.installed), ([], entry.sha256))
+        self.apply(self.hermes_change())  # nothing is held now
+        self.assertEqual(self.copies_of_the_key(), [])
+        self.said.clear()
+        self.restore()
+        self.assertEqual(self.env_file.read_bytes(), b"NEW_KEY=1\n")
+        self.assertNotIn(str(self.env_file), "\n".join(self.said))
+
+    def test_edited_env_that_hermes_changed_while_a_copy_was_held_open_survives_restore(self) -> None:
+        self.older_install()
+        self.env_file.write_bytes(b"NEW_KEY=1\n")
+        self.run_command.writes_env = b"rewritten by hermes"
+        with self.held_copies():
+            self.apply(self.hermes_change())
+        self.run_command.writes_env = None
+        self.restore()
+        kept = [path for path in (data_dir() / "backups").rglob(".env*") if path.is_file()]
+        self.assertIn(b"NEW_KEY=1\n", [path.read_bytes() for path in kept])
+
+    def test_restore_removes_read_only_backups(self) -> None:
+        backup = self.apply(self.hermes_change())
+        for path in backup.rglob("*"):
+            if path.is_file():
+                os.chmod(path, stat.S_IREAD)
+        self.restore()
+        self.assertEqual(list((data_dir() / "backups").iterdir()), [])
+
+    def test_restore_after_an_older_install(self) -> None:
+        config = self.run_command.config.read_bytes()
+        self.older_install()
+        self.env_file.write_bytes(b"NEW_KEY=1\n")  # the install had left it alone
+        self.restore()
+        self.assertEqual((self.run_command.config.read_bytes(), self.env_file.read_bytes()), (config, b"NEW_KEY=1\n"))
+        self.assertEqual(self.copies_of_the_key(), [])
+
+    def test_env_that_cannot_be_put_back_keeps_its_original(self) -> None:
+        before = self.env_file.read_bytes()
+        self.run_command.writes_env, self.run_command.refuse = b"rewritten by hermes", {"model.base_url"}
+        real = files.put
+
+        def put(path: Path, data: bytes | None) -> None:
+            if path == self.env_file:
+                raise PermissionError(13, "in use", str(path))
+            real(path, data)
+
+        with mock.patch.object(files, "put", put), self.assertRaises(InstallError) as caught:
+            self.apply(self.hermes_change("model.default", "model.base_url"))
+        self.assertIn(str(self.env_file), str(caught.exception))
+        self.restore()
+        self.assertEqual(self.env_file.read_bytes(), before)
 
     def test_settings_that_did_not_take_are_named_and_undone(self) -> None:
         before = tree(self.home)

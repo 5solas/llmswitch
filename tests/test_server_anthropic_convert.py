@@ -259,6 +259,28 @@ class TestConvert(ClaudeCase):
                     response = await self.ask(ask("inkling", stream=stream))
                     self.assertEqual((response.status_code, response.json()), (status, error(kind, words)))
 
+    async def test_malformed_request_is_the_tools_mistake(self):
+        await self.start_relay()
+        for content in (
+            [{"type": "tool_result", "content": "done"}],  # no tool_use_id
+            [{"type": "image", "source": {"type": "base64", "media_type": "image/png"}}],
+            [{"type": "image", "source": "picture"}],
+            [None],
+            7,
+        ):
+            for body in (ask("lead", "x", stream=False), ask("lead", "x")):
+                with self.subTest(content=content, stream=body.get("stream")):
+                    body["messages"][-1]["content"] = content
+                    with self.assertNoLogs("llmswitch", "ERROR"):
+                        response = await self.ask(body)
+                    self.assertEqual(response.status_code, 400)
+                    error = response.json()["error"]
+                    self.assertEqual(error["type"], "invalid_request_error")
+                    self.assertIn("Messages API", error["message"])
+                    self.assertNotIn("relay.log", error["message"])
+                    self.assertEqual((await self.record())["status"], 400)
+        self.assertEqual(self.upstream.calls, [])
+
     async def test_count_tokens_is_an_estimate(self):
         await self.start_relay()
         response = await self.count(ask("lead", "x" * 300))
@@ -386,11 +408,40 @@ class TestAuto(ClaudeCase):
         self.answer = answer
         await self.start_relay(first_output_timeout_s=0.5)
         async with asyncio.timeout(4):
-            response = await self.ask(ask("inkling"))
-            self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
-            self.assertIn("inkling 모델이 0.5초", response.json()["error"]["message"])
             self.assertEqual(text_of((await self.ask(ask("lead"))).content), "from gemma")
         self.assertEqual((await self.record())["fallback_from"], "nemotron")
+
+    async def test_probe_of_the_last_model_has_the_time_that_is_left(self):
+        """Also when it joins the probe of a request with less time."""
+
+        async def answer(call: Call) -> None:
+            if call.path == CHAT and not call.body.get("stream"):
+                await asyncio.sleep(0.5)
+            await only_chat(call)
+
+        self.answer = answer
+        await self.start_relay(first_output_timeout_s=0.3, total_wait_s=5)
+        self.assertEqual(text_of((await self.ask(ask("inkling"))).content), "from inkling")
+        self.write_config(first_output_timeout_s=0.3, total_wait_s=5, parallel=23)
+        self.relay.messages_support.keep([])
+        role = asyncio.create_task(self.ask(ask("lead")))
+        await wait_until(lambda: len(self.relay.messages_support._probes) == 1)
+        self.assertEqual(text_of((await self.ask(ask("nemotron"))).content), "from nemotron")
+        self.assertEqual((await role).status_code, 200)
+
+    async def test_probe_that_never_ends_names_the_whole_time(self):
+        async def answer(call: Call) -> None:
+            if call.path == CHAT:
+                await call.closed.wait()
+            await only_chat(call)
+
+        self.answer = answer
+        await self.start_relay(first_output_timeout_s=0.2, total_wait_s=0.8)
+        async with asyncio.timeout(4):
+            response = await self.ask(ask("inkling"))
+        self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
+        self.assertIn("inkling 모델이 0.8초", response.json()["error"]["message"])
+        self.assertEqual(self.relay.health._models["inkling"].failures, 1)
 
     async def test_probe_ends_with_the_time_of_the_request(self):
         async def answer(call: Call) -> None:

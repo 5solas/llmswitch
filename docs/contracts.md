@@ -46,6 +46,9 @@ Signatures as in the plan, plus:
   `Record.history_uncached: int`, `Record.skipped: int` as in the plan section on checking the translation.
 - `relay.pairs.recent(50) -> list[{"ts","tool","model","source","english"}]`, memory only.
 
+- A model has `first_output_timeout_s` to begin a stream while another candidate with a usable key is left. The last one,
+  and a model called by its own name, have all that is left of `total_wait_s`.
+
 ## Anthropic (Tasks 5-6)
 `view.py` and `convert.py`: pure functions on dicts, no I/O, inputs never mutated. Names and signatures as in the plan,
 plus `strip_thinking(body)`, `error_to_anthropic(status, text)` and `error_status(data) -> int | None`.
@@ -55,11 +58,17 @@ plus `strip_thinking(body)`, `error_to_anthropic(status, text)` and `error_statu
 - `support.MessagesSupport` is `relay.messages_support`: `expected(provider) -> bool` (go to /messages?) and
   `await probe(spec, key, limit_s) -> Probe(works, response, failure)` after a 404 or 405 from there. With
   `anthropic = "auto"` the tool's request is the test of /messages, and the probe asks /chat/completions. Works: ask
-  again, converted. 429, 5xx, timeout (`first_output_timeout_s`) or no connection: the tool gets that failure. Any other
-  refusal: the tool gets the 404 or 405 of /messages. Only "/messages gives 404 or 405 while /chat/completions works
+  again, converted. 429, 5xx, timeout (the time the model has to begin) or no connection: the tool gets that failure. Any
+  other refusal: the tool gets the 404 or 405 of /messages. Only "/messages gives 404 or 405 while /chat/completions works
   for the same model" is remembered, per provider, until the settings of the provider change or the relay stops.
 - `count.py` serves /messages/count_tokens: the server's count, else an estimate (UTF-8 bytes / 3). It is not recorded.
 - `Record.requested` is the name as Claude Code sent it; a suffix such as `[1m]` is ignored when the model is chosen.
+
+## Checks of a translation
+- `translate/facts.py`: `missing(source, english) -> list[str]` gives the numbers, code names and operators of the masked
+  question that the masked translation lost. The translator asks once more and names them, then fails with `facts`,
+  which is `Record.input == "failed"` like every other refused translation.
+- Raise `translate.common.PROMPT_VERSION` when a prompt or a check changes: kept translations were not checked by it.
 
 ## Control API (Task 7)
 `control.routes(relay) -> list[BaseRoute]` is mounted by `create_app`; `cli.main(argv=None) -> int`. The CLI talks to a
@@ -79,9 +88,10 @@ running relay through this API and edits `state.json` directly (through `State`)
  "seen": [{"tool": "omo", "role": "build", "last_ts": null}],
  "recent": [{"ts": 0.0, "id": "", "tool": "", "requested": "", "role": null, "model": "", "upstream_model": "",
              "fallback_from": null, "status": 200, "error": "", "wait_ms": 0, "first_ms": 0, "total_ms": 0,
-             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0, "canary": ""}]}
+             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0, "canary": "", "tools": false}]}
 ```
-`recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
+`waiting` of the translator model includes the translations that wait for one of its 4 slots, and `wait_ms` the time a
+question spent there, except when the tool hung up during that wait. `recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
 `"" korean corrected failed not-checked`. `warnings` covers config problems, translation failures, Korean left over,
 a changed config that needs `llm install`, routes that bypass the relay, and tool settings that could not be checked; not
 slowness (the page shows that itself). `seen` and `median_first_ms`: last use since the start, and the last hour only.

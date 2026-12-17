@@ -2,8 +2,8 @@ import json
 import unittest
 from typing import Any
 
-from llmswitch.translate.answer import AnswerJudge, judge_text, mid_switch
-from llmswitch.translate.common import DONE, NOTICE_TEXT, SseEvent, sse_event
+from llmswitch.translate.answer import AnswerJudge, judge_text
+from llmswitch.translate.common import DONE, SseEvent, sse_event
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
 
 DEFAULT_META: dict[str, Any] = {
@@ -78,7 +78,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"content": korean_part_two},
             {"content": korean_part_three},
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         emitted: list[SseEvent] = []
         timestamps = [0.1, 1.0, 1.35, 1.5, 1.6, 1.7]
         for event, now in zip(stream, timestamps, strict=True):
@@ -92,14 +92,13 @@ class AnswerJudgeTest(unittest.TestCase):
         self.assertEqual(judge.hold_ms, 350)
         self.assertFalse(judge.wants_remedy)
         self.assertFalse(judge.is_holding())
-        self.assertFalse(judge.mid_switch)
 
     def test_english_buffered_then_corrected(self) -> None:
         answer = make_answer_config(hold_chars=50)
         part_one = "I checked all the configuration files carefully "
         part_two = "and fixed the bug in the streaming handler."
         stream = chunks({"content": part_one}, {"content": part_two})
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
 
         emitted: list[SseEvent] = []
         for index, event in enumerate(stream):
@@ -137,7 +136,7 @@ class AnswerJudgeTest(unittest.TestCase):
         part_one = "Here is the complete explanation of the root cause "
         final_token = "in the parser module."
         stream = chunks({"content": part_one}, finish="stop", finish_delta={"content": final_token})
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         for index, event in enumerate(stream):
             self.assertEqual(judge.feed(event, 0.5 + index * 0.1), [])
 
@@ -168,7 +167,7 @@ class AnswerJudgeTest(unittest.TestCase):
         korean_stream = chunks(
             {"content": "한국어 답변이 충분히 길게 이어져서 판정 기준을 넘깁니다."}, include_done=False
         ) + [usage_chunk, DONE]
-        korean_judge = AnswerJudge(answer, notice=False, now=0.0)
+        korean_judge = AnswerJudge(answer, now=0.0)
         korean_out: list[SseEvent] = []
         for index, event in enumerate(korean_stream):
             korean_out.extend(korean_judge.feed(event, index * 0.1))
@@ -186,7 +185,7 @@ class AnswerJudgeTest(unittest.TestCase):
             sse_event({**DEFAULT_META, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
             DONE,
         ]
-        judge_before = AnswerJudge(answer, notice=False, now=0.0)
+        judge_before = AnswerJudge(answer, now=0.0)
         for index, event in enumerate(english_before):
             self.assertEqual(judge_before.feed(event, index * 0.1), [])
         self.assertTrue(judge_before.wants_remedy)
@@ -204,7 +203,7 @@ class AnswerJudgeTest(unittest.TestCase):
         english_after = chunks(
             {"content": "This English answer is definitely long enough to buffer."}, include_done=False
         ) + [usage_chunk, DONE]
-        judge_after = AnswerJudge(answer, notice=False, now=0.0)
+        judge_after = AnswerJudge(answer, now=0.0)
         for index, event in enumerate(english_after):
             self.assertEqual(judge_after.feed(event, index * 0.1), [])
         self.assertTrue(judge_after.wants_remedy)
@@ -224,7 +223,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"content": "한국어 답변은 정상적으로 통과합니다."},
             usage_on_every=True,
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         emitted: list[SseEvent] = []
         for index, event in enumerate(korean_stream):
             emitted.extend(judge.feed(event, index * 0.1))
@@ -236,7 +235,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"content": "yet this English answer is still buffered and corrected."},
             usage_on_every=True,
         )
-        english_judge = AnswerJudge(answer, notice=False, now=0.0)
+        english_judge = AnswerJudge(answer, now=0.0)
         for index, event in enumerate(english_stream):
             self.assertEqual(english_judge.feed(event, index * 0.1), [])
         self.assertTrue(english_judge.wants_remedy)
@@ -249,7 +248,7 @@ class AnswerJudgeTest(unittest.TestCase):
         first = chunks({"content": "Partial answer before error"}, finish=None, include_done=False)[0]
         error_event = sse_event({"error": {"message": "upstream failure", "type": "server_error"}})
 
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         self.assertEqual(judge.feed(first, 0.1), [])
         self.assertTrue(judge.is_holding())
         out = judge.feed(error_event, 0.2)
@@ -263,7 +262,7 @@ class AnswerJudgeTest(unittest.TestCase):
             finish=None,
             include_done=False,
         )[0]
-        buffer_judge = AnswerJudge(make_answer_config(hold_chars=40), notice=False, now=0.0)
+        buffer_judge = AnswerJudge(make_answer_config(hold_chars=40), now=0.0)
         self.assertEqual(buffer_judge.feed(long_english, 0.1), [])
         self.assertEqual(buffer_judge.label, "english")
         out_buffer = buffer_judge.feed(error_event, 0.2)
@@ -279,7 +278,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"content": "한국어 답변이 시작되고 "},
             {"content": "충분히 길어서 바로 판정됩니다."},
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
 
         out0 = judge.feed(stream[0], 0.5)
         out1 = judge.feed(stream[1], 1.5)
@@ -308,7 +307,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"reasoning": "late reasoning token"},
             {"content": "그리고 이어지는 충분히 긴 한국어 뒷부분입니다."},
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         self.assertEqual(judge.feed(stream[0], 0.1), [])
         self.assertEqual(judge.feed(stream[1], 0.2), [])
         flushed = judge.feed(stream[2], 0.3)
@@ -320,7 +319,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"reasoning": "late reasoning in english turn"},
             {"content": " More English text."},
         )
-        english_judge = AnswerJudge(answer, notice=False, now=0.0)
+        english_judge = AnswerJudge(answer, now=0.0)
         for index, event in enumerate(english_stream):
             self.assertEqual(english_judge.feed(event, index * 0.1), [])
         self.assertTrue(english_judge.wants_remedy)
@@ -342,7 +341,7 @@ class AnswerJudgeTest(unittest.TestCase):
             },
             finish="tool_calls",
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         out0 = judge.feed(stream[0], 0.1)
         self.assertEqual(join_raw(out0), stream[0].raw)
         self.assertEqual(judge.label, "tool")
@@ -356,7 +355,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "bash"}}]},
             finish="tool_calls",
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         emitted: list[SseEvent] = []
         for index, event in enumerate(stream):
             out = judge.feed(event, index * 0.1)
@@ -364,7 +363,6 @@ class AnswerJudgeTest(unittest.TestCase):
             emitted.extend(out)
         self.assertEqual(join_raw(emitted), join_raw(stream))
         self.assertEqual(judge.label, "tool")
-        self.assertFalse(judge.english_preface_tool_turn)
         self.assertFalse(judge.is_holding())
 
     def test_english_preface_then_tool_calls(self) -> None:
@@ -374,7 +372,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"tool_calls": [{"index": 0, "id": "call_2", "type": "function", "function": {"name": "read"}}]},
             finish="tool_calls",
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         self.assertEqual(judge.feed(stream[0], 0.1), [])
         self.assertEqual(judge.label, "english")
         self.assertTrue(judge.is_holding())
@@ -382,7 +380,6 @@ class AnswerJudgeTest(unittest.TestCase):
         out1 = judge.feed(stream[1], 0.2)
         self.assertEqual(join_raw(out1), join_raw([stream[0], stream[1]]))
         self.assertEqual(judge.label, "tool")
-        self.assertTrue(judge.english_preface_tool_turn)
         self.assertFalse(judge.is_holding())
         self.assertFalse(judge.wants_remedy)
 
@@ -395,7 +392,7 @@ class AnswerJudgeTest(unittest.TestCase):
         answer = make_answer_config(hold_chars=20)
         code = "```python\ndef add(left, right):\n    return left + right\n```"
         stream = chunks({"content": code})
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         emitted: list[SseEvent] = []
         for index, event in enumerate(stream):
             emitted.extend(judge.feed(event, index * 0.1))
@@ -409,7 +406,7 @@ class AnswerJudgeTest(unittest.TestCase):
         self.assertGreater(len(fence), 300)
         english_tail = "\n\nThis function iterates over the items and computes each transformed value."
         stream = chunks({"content": fence}, {"content": english_tail})
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
 
         self.assertEqual(judge.feed(stream[0], 0.1), [])
         self.assertTrue(judge.is_holding())
@@ -434,7 +431,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"content": "TranslationProxyConfigur"},
             {"content": "ation 클래스를 고쳤습니다. 이제 설정을 다시 읽습니다."},
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         emitted: list[SseEvent] = []
         for index, event in enumerate(stream):
             emitted.extend(judge.feed(event, 0.1 * (index + 1)))
@@ -451,7 +448,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"content": "ation 클래스를 고쳤습니다. 이제 설정을 다시 읽습니다." + PARA},
             {"content": "다음 단계"},
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         self.assertEqual(judge.feed(stream[0], 0.1), [])
         self.assertEqual(judge.feed(stream[1], 0.2), [])
         self.assertIsNone(judge.label)
@@ -467,7 +464,7 @@ class AnswerJudgeTest(unittest.TestCase):
             {"content": "I updated the configuration loader and reran the checks." + PARA},
             {"content": "Everything passes now."},
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         for index, event in enumerate(stream):
             self.assertEqual(judge.feed(event, 0.1 * (index + 1)), [])
         self.assertEqual(judge.label, "english")
@@ -476,7 +473,7 @@ class AnswerJudgeTest(unittest.TestCase):
     def test_usage_between_finish_and_done_precedes_done(self) -> None:
         usage_chunk = sse_event({**DEFAULT_META, "choices": [], "usage": {"total_tokens": 46}})
         stream = chunks({"content": "This English answer is definitely long enough to buffer."}, include_done=False)
-        judge = AnswerJudge(make_answer_config(hold_chars=30), notice=False, now=0.0)
+        judge = AnswerJudge(make_answer_config(hold_chars=30), now=0.0)
         for index, event in enumerate(stream):
             self.assertEqual(judge.feed(event, index * 0.1), [])
         self.assertFalse(judge.wants_remedy)
@@ -491,7 +488,7 @@ class AnswerJudgeTest(unittest.TestCase):
         self.assertEqual(judge.feed(usage_chunk, 0.7), [usage_chunk])
 
     def test_multiple_choices_not_judged(self) -> None:
-        judge = AnswerJudge(make_answer_config(hold_chars=30), notice=True, now=0.0)
+        judge = AnswerJudge(make_answer_config(hold_chars=30), now=0.0)
         first = chunks({"content": "This English answer is definitely long enough"}, finish=None, include_done=False)[0]
         self.assertEqual(judge.feed(first, 0.0), [])
         second = sse_event(
@@ -513,7 +510,7 @@ class AnswerJudgeTest(unittest.TestCase):
         ]
         for sample in samples:
             stream = chunks({"content": sample})
-            judge = AnswerJudge(answer, notice=False, now=0.0)
+            judge = AnswerJudge(answer, now=0.0)
             emitted: list[SseEvent] = []
             for index, event in enumerate(stream):
                 emitted.extend(judge.feed(event, index * 0.1))
@@ -535,7 +532,7 @@ class AnswerJudgeTest(unittest.TestCase):
         for payload in (json_with_strings, json_with_booleans):
             midpoint = len(payload) // 2
             stream = chunks({"content": payload[:midpoint]}, {"content": payload[midpoint:]})
-            judge = AnswerJudge(answer, notice=False, now=0.0)
+            judge = AnswerJudge(answer, now=0.0)
             emitted: list[SseEvent] = []
             for index, event in enumerate(stream):
                 emitted.extend(judge.feed(event, index * 0.1))
@@ -543,64 +540,11 @@ class AnswerJudgeTest(unittest.TestCase):
             self.assertEqual(judge.label, "not-judged:structured")
             self.assertFalse(judge.wants_remedy)
 
-    def test_failure_notice_on_off(self) -> None:
-        answer = make_answer_config(hold_chars=30)
-        korean_stream = chunks({"content": "한국어 답변이 충분히 길어서 바로 통과합니다."})
-
-        judge_on = AnswerJudge(answer, notice=True, now=0.0)
-        out_on: list[SseEvent] = []
-        for index, event in enumerate(korean_stream):
-            out_on.extend(judge_on.feed(event, index * 0.1))
-        assert out_on[0].data is not None
-        self.assertEqual(out_on[0].data["choices"][0]["delta"]["content"], NOTICE_TEXT)
-        self.assertEqual(join_raw(out_on[1:]), join_raw(korean_stream))
-
-        judge_off = AnswerJudge(answer, notice=False, now=0.0)
-        out_off: list[SseEvent] = []
-        for index, event in enumerate(korean_stream):
-            out_off.extend(judge_off.feed(event, index * 0.1))
-        self.assertEqual(join_raw(out_off), join_raw(korean_stream))
-
-        # English corrected with notice=True prepends NOTICE_TEXT first
-        english_stream = chunks({"content": "This English answer will be translated into Korean."})
-        judge_en_on = AnswerJudge(answer, notice=True, now=0.0)
-        for index, event in enumerate(english_stream):
-            self.assertEqual(judge_en_on.feed(event, index * 0.1), [])
-        self.assertTrue(judge_en_on.wants_remedy)
-        out_en = judge_en_on.finish_remedy("한국어 교정")
-        assert out_en[0].data is not None
-        assert out_en[1].data is not None
-        self.assertEqual(out_en[0].data["choices"][0]["delta"]["content"], NOTICE_TEXT)
-        self.assertEqual(out_en[1].data["choices"][0]["delta"]["content"], "한국어 교정")
-
-        # Tool turn (immediate or after English preface) must NOT emit notice even if notice=True
-        tool_stream = chunks(
-            {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "read"}}]},
-            finish="tool_calls",
-        )
-        judge_tool = AnswerJudge(answer, notice=True, now=0.0)
-        tool_out: list[SseEvent] = []
-        for index, event in enumerate(tool_stream):
-            tool_out.extend(judge_tool.feed(event, index * 0.1))
-        self.assertEqual(join_raw(tool_out), join_raw(tool_stream))
-
-        preface_tool_stream = chunks(
-            {"content": "Let me inspect the source file before making any edits."},
-            {"tool_calls": [{"index": 0, "id": "call_2", "type": "function", "function": {"name": "read"}}]},
-            finish="tool_calls",
-        )
-        judge_preface_tool = AnswerJudge(answer, notice=True, now=0.0)
-        preface_out: list[SseEvent] = []
-        for index, event in enumerate(preface_tool_stream):
-            preface_out.extend(judge_preface_tool.feed(event, index * 0.1))
-        self.assertEqual(join_raw(preface_out), join_raw(preface_tool_stream))
-        self.assertTrue(judge_preface_tool.english_preface_tool_turn)
-
     def test_stream_ends_before_hold_chars(self) -> None:
         answer = make_answer_config(hold_chars=200, min_letters=20)
         short_korean = "짧지만 스무 글자가 넘는 완전한 한국어 답변입니다. 확인해 주세요."
         korean_stream = chunks({"content": short_korean})
-        korean_judge = AnswerJudge(answer, notice=False, now=0.0)
+        korean_judge = AnswerJudge(answer, now=0.0)
         out_ko: list[SseEvent] = []
         for index, event in enumerate(korean_stream):
             out_ko.extend(korean_judge.feed(event, index * 0.1))
@@ -609,27 +553,12 @@ class AnswerJudgeTest(unittest.TestCase):
 
         short_english = "Short English answer with more than twenty letters."
         english_stream = chunks({"content": short_english})
-        english_judge = AnswerJudge(answer, notice=False, now=0.0)
+        english_judge = AnswerJudge(answer, now=0.0)
         for index, event in enumerate(english_stream):
             self.assertEqual(english_judge.feed(event, index * 0.1), [])
         self.assertEqual(english_judge.label, "english")
         self.assertTrue(english_judge.wants_remedy)
         self.assertEqual(english_judge.remedy_text(), short_english)
-
-    def test_mid_switch_recorded(self) -> None:
-        answer = make_answer_config(hold_chars=30, min_letters=20)
-        stream = chunks(
-            {"content": "먼저 문제의 원인을 한국어로 충분히 설명하겠습니다.\n\n"},
-            {"content": "Now switching into an English paragraph that is clearly long enough."},
-        )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
-        emitted: list[SseEvent] = []
-        for index, event in enumerate(stream):
-            emitted.extend(judge.feed(event, index * 0.1))
-        self.assertEqual(join_raw(emitted), join_raw(stream))
-        self.assertEqual(judge.label, "korean")
-        self.assertFalse(judge.wants_remedy)
-        self.assertTrue(judge.mid_switch)
 
     def test_hold_max_and_extend(self) -> None:
         answer = make_answer_config(hold_chars=200, hold_max_s=2.0, hold_extend_s=10.0, min_letters=20)
@@ -638,7 +567,7 @@ class AnswerJudgeTest(unittest.TestCase):
         short_korean_chunk = chunks(
             {"content": "짧지만 스무 글자 이상인 한국어 답변 문장입니다."}, finish=None, include_done=False
         )[0]
-        judge_max = AnswerJudge(answer, notice=False, now=0.0)
+        judge_max = AnswerJudge(answer, now=0.0)
         self.assertEqual(judge_max.feed(short_korean_chunk, 1.0), [])
         self.assertEqual(judge_max.tick(2.9), [])
         self.assertTrue(judge_max.is_holding())
@@ -649,7 +578,7 @@ class AnswerJudgeTest(unittest.TestCase):
 
         # hold_extend_s holds code/few-letters past hold_max_s and releases at hold_extend_s
         few_letters_chunk = chunks({"content": "```py\nx = 1\n```"}, finish=None, include_done=False)[0]
-        judge_extend = AnswerJudge(answer, notice=False, now=0.0)
+        judge_extend = AnswerJudge(answer, now=0.0)
         self.assertEqual(judge_extend.feed(few_letters_chunk, 1.0), [])
         self.assertEqual(judge_extend.tick(3.0), [])
         self.assertTrue(judge_extend.is_holding())
@@ -669,7 +598,7 @@ class AnswerJudgeTest(unittest.TestCase):
             finish="stop",
             finish_delta={"content": " Sorry."},
         )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
+        judge = AnswerJudge(answer, now=0.0)
         for index, event in enumerate(stream):
             self.assertEqual(judge.feed(event, index * 0.1), [])
         self.assertTrue(judge.wants_remedy)
@@ -678,21 +607,6 @@ class AnswerJudgeTest(unittest.TestCase):
         self.assertEqual(join_raw(fallback_events), join_raw(stream))
         self.assertFalse(judge.is_holding())
         self.assertFalse(judge.wants_remedy)
-
-    def test_remedy_none_records_only(self) -> None:
-        answer = make_answer_config(hold_chars=40, remedy="none")
-        stream = chunks(
-            {"content": "This English response is long enough to be judged English "},
-            {"content": "but remedy is none so it flows unchanged."},
-        )
-        judge = AnswerJudge(answer, notice=False, now=0.0)
-        emitted: list[SseEvent] = []
-        for index, event in enumerate(stream):
-            emitted.extend(judge.feed(event, index * 0.1))
-        self.assertEqual(join_raw(emitted), join_raw(stream))
-        self.assertEqual(judge.label, "english")
-        self.assertFalse(judge.wants_remedy)
-        self.assertFalse(judge.is_holding())
 
 
 class JudgeTextTest(unittest.TestCase):
@@ -738,25 +652,6 @@ class JudgeTextTest(unittest.TestCase):
         ):
             label, _, _ = judge_text(sample, self.answer)
             self.assertEqual(label, "not-judged:structured", msg=f"failed for {sample!r}")
-
-    def test_mid_switch_detection(self) -> None:
-        self.assertTrue(
-            mid_switch("한국어 문단입니다.\n\nEnglish paragraph that is long enough to trigger detection.", self.answer)
-        )
-        self.assertFalse(mid_switch("첫 번째 한국어 문단입니다.\n\n두 번째 한국어 문단입니다.", self.answer))
-        self.assertFalse(
-            mid_switch(
-                "First English paragraph with enough letters.\n\nSecond English paragraph with enough letters.",
-                self.answer,
-            )
-        )
-        self.assertFalse(
-            mid_switch(
-                "한국어 설명입니다.\n\n```python\ndef very_long_english_function():\n\n    return True\n```",
-                self.answer,
-            )
-        )
-        self.assertFalse(mid_switch("한국어 설명입니다.\n\nDone.", self.answer))
 
 
 if __name__ == "__main__":

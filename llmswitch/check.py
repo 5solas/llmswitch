@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -12,9 +13,12 @@ from llmswitch import bypass, daemon, probe, winenv
 from llmswitch.advice import (
     CHECK_AGAIN,
     FAIL,
+    GET_TOOL,
     NEW_TERMINAL,
+    NO_TOOLS,
     OK,
     PLACEHOLDER,
+    SKIPPED,
     START_AGAIN,
     START_RELAY,
     UNKNOWN,
@@ -37,13 +41,14 @@ from llmswitch.advice import (
     unknown_id,
 )
 from llmswitch.bypass import Routes
-from llmswitch.config import HOST, PORT, ROLES, Config, ModelSpec, Provider, advertised_context
+from llmswitch.config import HOST, PORT, ROLES, TOOLS, Config, ModelSpec, Provider, advertised_context
 from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
 from llmswitch.modelnames import resembling, short_name
 from llmswitch.network import proxy_setting
 from llmswitch.probe import Facts, ModelList, TimeLimits
 from llmswitch.serveradvice import chat_trouble, server_trouble
+from llmswitch.toolcommands import COMMANDS
 from llmswitch.translate import quality
 from llmswitch.winenv import HERE, MACHINE, USER
 
@@ -72,12 +77,14 @@ def run_checks(
     relay: Callable[[], RelayStatus] = daemon.status,
     routes: Callable[[Config, str], Routes | None] = bypass.installed_routes,
     limits: TimeLimits | None = None,
+    which: Callable[[str], str | None] = shutil.which,
 ) -> list[Finding]:
     """The fourteen items in order. ``env`` and ``stored`` work as in ``ModelSpec.api_key``.
 
     ``saved`` gives the user's and the machine's value of a variable, like ``winenv.saved_env``.
     """
-    checker = _Checker(cfg, _Machine(env, stored, saved), relay(), bypass.ask_tools(cfg, routes))
+    missing = {tool for tool in TOOLS if which(COMMANDS[tool].program) is None}
+    checker = _Checker(cfg, _Machine(env, stored, saved), relay(), bypass.ask_tools(cfg, routes), missing)
     checker.ask_servers(limits or TimeLimits())
     items = (
         ("설정 파일의 빈칸", checker.placeholders),
@@ -114,6 +121,8 @@ def format_findings(findings: Iterable[Finding]) -> str:
         lines += ["    " + part for part in text.splitlines()]
     counts = [sum(finding.status == status for finding in findings) for status in (OK, WARN, FAIL, UNKNOWN)]
     summary = "결과: 정상 %d, 주의 %d, 실패 %d, 확인 못 함 %d" % tuple(counts)
+    if skipped := sum(finding.status == SKIPPED for finding in findings):
+        summary += ", %s %d" % (SKIPPED, skipped)
     if counts[2]:
         summary += '. "실패"를 위에서부터 하나씩 고치고 같은 명령을 다시 실행하세요.'
     return "\n".join([*lines, "", summary])
@@ -166,12 +175,18 @@ class _Checker:
     """One method per item. What cannot be checked names the item that has to be repaired first."""
 
     def __init__(
-        self, cfg: Config, machine: _Machine, relay: RelayStatus, routes: dict[str, Routes | str | None]
+        self,
+        cfg: Config,
+        machine: _Machine,
+        relay: RelayStatus,
+        routes: dict[str, Routes | str | None],
+        missing: set[str],
     ) -> None:
         self.cfg = cfg
         self.machine = machine
         self.relay_status = relay
-        self.routes = routes
+        self.routes = {tool: found for tool, found in routes.items() if tool not in missing}
+        self.missing = [tool for tool in TOOLS if tool in missing]
         self.providers = _providers(cfg)
         self.key_values = {name: machine.key(cfg, name) for name in self.providers}
         self.facts = Facts()
@@ -369,6 +384,9 @@ class _Checker:
             detail = (
                 "thinking을 꺼도 모델이 생각을 계속합니다. 이 모델의 특성일 수 있고, 답이 늦어질 뿐 쓸 수는 있습니다."
             )
+            if found.refused:
+                detail = "서버가 thinking을 끄라는 요청을 받지 않습니다%s. 끄지 못할 뿐 쓸 수는 있습니다."
+                detail %= _error_number(found.refused)
             if spec.thinking == "off":
                 return Result(spec.name, WARN, detail, line(self.cfg, "models", spec.name, 'thinking = "low"'))
             fix = "그대로 써도 됩니다."
@@ -404,7 +422,12 @@ class _Checker:
             return [Result(spec.name, UNKNOWN, self._no_chat(spec))]
         if found.ok:
             return [Result(spec.name, OK, "%s 모델에 보낼 한국어를 영어로 바꿉니다." % ", ".join(readers))]
-        return [Result(spec.name, FAIL, quality.reason_text(found.reason) + ".", quality.advice(self.cfg))]
+        fix = quality.advice(self.cfg)
+        unanswered = found.reason in ("timeout", "truncated", "empty", "http-400", "http-422")
+        if unanswered and any(result.who == spec.name and result.status != OK for result in self.thinking()):
+            first = "먼저 7번(thinking 끄기)에 나온 대로 %s 모델을 고치고 다시 확인하세요. 그래도 같으면 이렇게 하세요."
+            fix = paragraphs(first % spec.name, fix)
+        return [Result(spec.name, FAIL, quality.reason_text(found.reason) + ".", fix)]
 
     def relay(self) -> list[Result]:
         status = self.relay_status
@@ -420,7 +443,9 @@ class _Checker:
 
     def tools(self) -> list[Result]:
         install = "이 명령으로 도구 설정을 설치하세요:\n  llm install"
-        results = []
+        if not self.routes:
+            return [Result("", FAIL, NO_TOOLS % ", ".join(self.missing), GET_TOOL)]
+        results = self._skipped("이 PC에서 명령을 찾을 수 없습니다. 쓰지 않는 도구라면 할 일이 없습니다.")
         for tool, routes in self.routes.items():
             if routes is None:
                 results.append(Result(tool, UNKNOWN, "설치된 설정을 읽지 못했습니다."))
@@ -431,6 +456,9 @@ class _Checker:
             else:
                 results.append(Result(tool, FAIL, "중계기를 쓰도록 설정되어 있지 않습니다.", install))
         return results
+
+    def _skipped(self, detail: str) -> list[Result]:
+        return [Result(tool, SKIPPED, detail) for tool in self.missing]
 
     def no_proxy(self) -> list[Result]:
         names = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -481,7 +509,7 @@ class _Checker:
         return [check(spec) for spec in self.cfg.models.values()]
 
     def bypass(self) -> list[Result]:
-        results = []
+        results = self._skipped("이 PC에 없는 도구라 확인할 것이 없습니다.")
         for tool, routes in self.routes.items():
             if not isinstance(routes, list) or not routes:
                 results.append(Result(tool, UNKNOWN, _first(11, "도구 설정 설치")))

@@ -28,6 +28,10 @@ class UpstreamRequest:
     content: bytes = field(repr=False)
 
 
+class BadRequest(ValueError):
+    """The tool's request is not what its format says. The text is Korean and for the tool."""
+
+
 class Dialect(Protocol):
     """The format a tool speaks, and what a model server has to get and to say for it."""
 

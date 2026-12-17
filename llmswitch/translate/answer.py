@@ -7,7 +7,7 @@ import json
 import re
 from typing import Any, Literal
 
-from llmswitch.translate.common import DONE, NOTICE_TEXT, SseEvent, sse_event
+from llmswitch.translate.common import DONE, SseEvent, sse_event
 from llmswitch.translate.hangul import hangul_share
 
 Label = str
@@ -20,7 +20,6 @@ _DEFAULT_HOLD_MAX_S = 2.0
 _DEFAULT_HOLD_EXTEND_S = 10.0
 _DEFAULT_MIN_LETTERS = 20
 _DEFAULT_MIN_HANGUL_SHARE = 0.3
-_DEFAULT_REMEDY = "translate"
 
 _MARKUP_MARKERS: tuple[str, ...] = ("<think>", "</think>", "<tool_call>", "<|channel>")
 _TOOL_JSON_PREFIX_RE = re.compile(r'^(?:\[\s*)?\{\s*"name"\s*:')
@@ -44,47 +43,6 @@ def _is_json_answer(text: str) -> bool:
     except ValueError:
         return False
     return isinstance(parsed, (dict, list))
-
-
-def _split_paragraphs(text: str) -> list[str]:
-    paragraphs: list[str] = []
-    current_lines: list[str] = []
-    fence_char = ""
-    fence_len = 0
-
-    for raw_line in text.splitlines(keepends=True):
-        body = raw_line.rstrip("\r\n")
-        if fence_char:
-            current_lines.append(raw_line)
-            stripped = body.lstrip(" ")
-            leading_spaces = len(body) - len(stripped)
-            if leading_spaces <= 3 and stripped:
-                trimmed = stripped.rstrip(" \t")
-                if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
-                    fence_char = ""
-                    fence_len = 0
-            continue
-
-        match = _FENCE_OPEN_RE.match(body)
-        if match is not None:
-            marker = match.group(1)
-            info = match.group(2)
-            if not (marker[0] == "`" and "`" in info):
-                fence_char = marker[0]
-                fence_len = len(marker)
-                current_lines.append(raw_line)
-                continue
-
-        if body.strip() == "":
-            if current_lines:
-                paragraphs.append("".join(current_lines))
-                current_lines = []
-        else:
-            current_lines.append(raw_line)
-
-    if current_lines:
-        paragraphs.append("".join(current_lines))
-    return paragraphs
 
 
 _INLINE_CODE_RE = re.compile(r"`+[^`\r\n]*`+")
@@ -147,26 +105,6 @@ def judge_text(text: str, answer: dict[str, Any]) -> tuple[Label, float, int]:
     return ("english", share, letters)
 
 
-def mid_switch(text: str, answer: dict[str, Any]) -> bool:
-    """Return True if ``text`` starts in Korean and later contains an English paragraph."""
-    min_letters = int(answer.get("min_letters", _DEFAULT_MIN_LETTERS))
-    min_share = float(answer.get("min_hangul_share", _DEFAULT_MIN_HANGUL_SHARE))
-    saw_korean_start = False
-
-    for paragraph in _split_paragraphs(text):
-        share, letters = hangul_share(paragraph, "en-ko")
-        if letters == 0:
-            continue
-        if not saw_korean_start:
-            if share >= min_share:
-                saw_korean_start = True
-                continue
-            return False
-        if letters >= min_letters and share < min_share:
-            return True
-    return False
-
-
 def _classify_event(event: SseEvent) -> tuple[_EventKind, str]:
     if event.done:
         return ("done", "")
@@ -213,14 +151,12 @@ def _strip_finish_content(event: SseEvent) -> SseEvent:
 class AnswerJudge:
     """State machine for streaming Korean answer enforcement (no network, no clock).
 
-    Labels ``markup-leak`` and ``not-judged:structured`` get no failure notice: the choice stays
-    untouched and the text is relayed as is, so a notice would only corrupt tool markup or JSON.
+    With the labels ``markup-leak`` and ``not-judged:structured`` the text is relayed as it is.
     ``not-judged:n>1`` (a chunk with a choice index other than 0) switches to passthrough as well.
     """
 
-    def __init__(self, answer: dict[str, Any], *, notice: bool, now: float) -> None:
+    def __init__(self, answer: dict[str, Any], *, now: float) -> None:
         self._answer = answer
-        self._notice = notice
         self._created_at = now
         self._state: _State = "start"
 
@@ -229,19 +165,13 @@ class AnswerJudge:
         self._all_content: list[str] = []
         self._first_chunk_meta: dict[str, Any] = {}
 
-        self._saw_finish = False
         self._saw_done = False
-        self._saw_tool = False
         self._done_emitted = False
-        self._notice_emitted = False
         self._extended = False
 
         self.label: Label | None = None
         self.share: float | None = None
         self.hold_ms: int | None = None
-        self.mid_switch: bool = False
-        self.english_preface_tool_turn: bool = False
-        self.error: str | None = None
 
     def _record_meta(self, data: dict[str, Any] | None) -> None:
         if not isinstance(data, dict):
@@ -262,11 +192,8 @@ class AnswerJudge:
         if self.hold_ms is None and self._hold_started_at is not None:
             self.hold_ms = max(0, int(round((now - self._hold_started_at) * 1000)))
 
-    def _flush_held(self, *, prepend_notice: bool) -> list[SseEvent]:
+    def _flush_held(self) -> list[SseEvent]:
         output: list[SseEvent] = []
-        if prepend_notice and self._notice and not self._notice_emitted:
-            output.append(self._synth_content_chunk(NOTICE_TEXT))
-            self._notice_emitted = True
         for held_event, held_kind in self._held:
             output.append(held_event)
             if held_kind == "done":
@@ -274,20 +201,12 @@ class AnswerJudge:
         self._held.clear()
         return output
 
-    def _update_mid_switch(self) -> None:
-        if self._saw_tool or self.error is not None or self.label in ("tool", "markup-leak", "not-judged:structured"):
-            return
-        if not self._all_content:
-            return
-        if mid_switch("".join(self._all_content), self._answer):
-            self.mid_switch = True
-
     def _maybe_judge(self, now: float, *, stream_ended: bool) -> list[SseEvent]:
         text = "".join(self._all_content)
         if _has_markup_leak(text):
             self.label = "markup-leak"
             self._set_hold_ms(now)
-            output = self._flush_held(prepend_notice=False)
+            output = self._flush_held()
             self._state = "passthrough"
             return output
 
@@ -296,7 +215,6 @@ class AnswerJudge:
         hold_extend_s = float(self._answer.get("hold_extend_s", _DEFAULT_HOLD_EXTEND_S))
         min_letters = int(self._answer.get("min_letters", _DEFAULT_MIN_LETTERS))
         min_share = float(self._answer.get("min_hangul_share", _DEFAULT_MIN_HANGUL_SHARE))
-        remedy = str(self._answer.get("remedy", _DEFAULT_REMEDY))
 
         elapsed = 0.0 if self._hold_started_at is None else now - self._hold_started_at
 
@@ -320,7 +238,7 @@ class AnswerJudge:
             self.label = "not-judged:structured"
             self.share = share
             self._set_hold_ms(now)
-            output = self._flush_held(prepend_notice=False)
+            output = self._flush_held()
             self._state = "passthrough"
             return output
 
@@ -331,7 +249,7 @@ class AnswerJudge:
             self.label = "none-few-letters"
             self.share = share
             self._set_hold_ms(now)
-            output = self._flush_held(prepend_notice=True)
+            output = self._flush_held()
             self._state = "passthrough"
             return output
 
@@ -339,20 +257,13 @@ class AnswerJudge:
             self.label = "korean"
             self.share = share
             self._set_hold_ms(now)
-            output = self._flush_held(prepend_notice=True)
+            output = self._flush_held()
             self._state = "passthrough"
-            if stream_ended:
-                self._update_mid_switch()
             return output
 
         self.label = "english"
         self.share = share
         self._set_hold_ms(now)
-        if remedy == "none":
-            output = self._flush_held(prepend_notice=True)
-            self._state = "passthrough"
-            return output
-
         self._state = "buffer"
         return []
 
@@ -371,9 +282,8 @@ class AnswerJudge:
         kind, content = _classify_event(ev)
 
         if kind == "error":
-            self.error = "upstream-event"
             if self._state in ("hold", "buffer"):
-                output = self._flush_held(prepend_notice=False)
+                output = self._flush_held()
                 output.append(ev)
                 self._state = "passthrough"
                 return output
@@ -384,7 +294,7 @@ class AnswerJudge:
             # n>1: the judge reads choices[0] only, so it cannot judge several answers; pass everything through.
             self.label = "not-judged:n>1"
             self._set_hold_ms(now)
-            output = self._flush_held(prepend_notice=False)
+            output = self._flush_held()
             output.append(ev)
             self._state = "passthrough"
             return output
@@ -393,7 +303,6 @@ class AnswerJudge:
 
         if self._state == "start":
             if kind == "tool":
-                self._saw_tool = True
                 self.label = "tool"
                 self._state = "passthrough"
                 return [ev]
@@ -404,7 +313,6 @@ class AnswerJudge:
                 self._all_content.append(content)
                 return self._maybe_judge(now, stream_ended=False)
             if kind == "finish":
-                self._saw_finish = True
                 if content:
                     self._state = "hold"
                     self._hold_started_at = now
@@ -422,10 +330,9 @@ class AnswerJudge:
 
         if self._state == "hold":
             if kind == "tool":
-                self._saw_tool = True
                 self.label = "tool"
                 self._set_hold_ms(now)
-                output = self._flush_held(prepend_notice=False)
+                output = self._flush_held()
                 output.append(ev)
                 self._state = "passthrough"
                 return output
@@ -433,7 +340,6 @@ class AnswerJudge:
             if content:
                 self._all_content.append(content)
             if kind == "finish":
-                self._saw_finish = True
                 return self._maybe_judge(now, stream_ended=True)
             if kind == "done":
                 self._saw_done = True
@@ -442,10 +348,8 @@ class AnswerJudge:
 
         if self._state == "buffer":
             if kind == "tool":
-                self._saw_tool = True
                 self.label = "tool"
-                self.english_preface_tool_turn = True
-                output = self._flush_held(prepend_notice=False)
+                output = self._flush_held()
                 output.append(ev)
                 self._state = "passthrough"
                 return output
@@ -453,10 +357,9 @@ class AnswerJudge:
             if content:
                 self._all_content.append(content)
             if kind == "finish":
-                self._saw_finish = True
                 if _is_json_answer("".join(self._all_content)):
                     self.label = "not-judged:structured"
-                    output = self._flush_held(prepend_notice=False)
+                    output = self._flush_held()
                     self._state = "passthrough"
                     return output
                 return []
@@ -464,7 +367,7 @@ class AnswerJudge:
                 self._saw_done = True
                 if _is_json_answer("".join(self._all_content)):
                     self.label = "not-judged:structured"
-                    output = self._flush_held(prepend_notice=False)
+                    output = self._flush_held()
                     self._state = "passthrough"
                     return output
                 return []
@@ -476,16 +379,6 @@ class AnswerJudge:
                 return []
             self._saw_done = True
             self._done_emitted = True
-            self._update_mid_switch()
-            return [ev]
-        if kind == "tool":
-            self._saw_tool = True
-            return [ev]
-        if content:
-            self._all_content.append(content)
-        if kind == "finish":
-            self._saw_finish = True
-            self._update_mid_switch()
         return [ev]
 
     def tick(self, now: float) -> list[SseEvent]:
@@ -518,15 +411,11 @@ class AnswerJudge:
             return []
 
         if corrected is None:
-            output = self._flush_held(prepend_notice=True)
+            output = self._flush_held()
             self._state = "passthrough"
             return output
 
         output: list[SseEvent] = []
-        if self._notice and not self._notice_emitted:
-            output.append(self._synth_content_chunk(NOTICE_TEXT))
-            self._notice_emitted = True
-
         output.append(self._synth_content_chunk(corrected))
 
         done_event: SseEvent | None = None

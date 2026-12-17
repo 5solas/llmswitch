@@ -141,6 +141,10 @@ WRONG: dict[str, list[str]] = {
         "Only read this file.",
         "Modify any file other than this one.",
         "Do not modify any file other than the tests.",
+        "Modify anything other than this file.",
+        "Do not modify anything other than the other file.",
+        "Modify no file, not even this one.",
+        "Do not modify this file or anything else.",
     ],
     "src 폴더 안에서만 검색하세요.": [
         "Search only outside the src folder.",
@@ -171,6 +175,7 @@ WRONG: dict[str, list[str]] = {
         "Show only the lines without errors and do not explain.",
         "Show only the lines with errors and do not leave out the explanation.",
         "Show the lines with errors and do not explain only the warnings.",
+        "Only show that there is an error and do not provide an explanation.",
     ],
     "재시도는 최대 3번, 대기 시간은 15초로 바꾸세요.": [
         "Change to a maximum of 15 retries and a wait time of 3 seconds.",
@@ -185,6 +190,9 @@ WRONG: dict[str, list[str]] = {
         "Keep 1,024, delete 37 and remove nothing else.",
         "Do not keep the 37 of the 1,024 and do not delete the rest.",
         "Keep only 37 of the 1,024 and do not delete the rest.",
+        "Do not delete all except 37 out of 1,024.",
+        "Keep all except 37 out of 1,024.",
+        "Delete all 37 except the 1,024.",
     ],
     "버전을 2.4.1에서 2.5.0으로 올리세요.": [
         "Do not upgrade the version from 2.4.1 to 2.5.0.",
@@ -308,9 +316,10 @@ class TestQuality(unittest.TestCase):
                 self.assertIn("llm translation nemotron off", finding.fix)
 
     def test_each_word_has_to_belong_to_its_object(self) -> None:
-        """The rules alone: the general check for a lost "not" is off."""
+        """The rules alone: the general checks for a lost "not" and for lost numbers and names are off."""
         self.assertEqual(list(WRONG), list(ANSWERS))
-        unchecked = {**DEFAULT_TRANSLATION, "input": {**DEFAULT_TRANSLATION["input"], "polarity_check": False}}
+        off = {"polarity_check": False, "facts_check": False}
+        unchecked = {**DEFAULT_TRANSLATION, "input": {**DEFAULT_TRANSLATION["input"], **off}}
         for turn in range(max(map(len, WRONG.values()))):
             self.answers = {source: wrong[turn % len(wrong)] for source, wrong in WRONG.items()}
             with patch.object(quality, "DEFAULT_TRANSLATION", unchecked):
@@ -379,6 +388,10 @@ class TestQuality(unittest.TestCase):
                 "Only this file should be modified.",
                 "Do not modify any file other than this one.",
                 "Do not change any files except this file.",
+                "Do not modify anything other than this file.",
+                "Don't change anything except this file.",
+                "Modify no file other than this one.",
+                "Change no files except this one.",
             ),
             (
                 "src 폴더 안에서만 검색하세요.",
@@ -400,6 +413,8 @@ class TestQuality(unittest.TestCase):
                 "Leave the rest of the files as they are and change only this file.",
                 "Leave other files as-is and modify only this file.",
                 "Do not modify any file other than this one.",
+                "Do not modify anything other than this file.",
+                "Modify no file other than this one.",
             ),
             (
                 "테스트 파일을 제외하고 모두 정리하세요.",
@@ -436,6 +451,8 @@ class TestQuality(unittest.TestCase):
                 "Out of 1024, leave just 37 and remove the others.",
                 "Of the 1,024 items, retain only 37 and delete the remaining ones.",
                 "Keep only 37 out of 1,024 items and delete everything else.",
+                "Delete all except 37 out of 1,024.",
+                "Delete everything except for 37 of the 1,024 items.",
             ),
             (
                 "버전을 2.4.1에서 2.5.0으로 올리세요.",

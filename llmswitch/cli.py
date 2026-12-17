@@ -7,6 +7,7 @@ import contextlib
 import difflib
 import importlib
 import io
+import re
 import sys
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from llmswitch import daemon, remote
+from llmswitch.advice import llm_command
 from llmswitch.config import HOST, ROLES, TOOLS, Config, data_dir, default_config_path, load_config
 from llmswitch.errors import ConfigError, LlmSwitchError
 from llmswitch.remote import Controls
@@ -63,7 +65,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return _run(list(sys.argv[1:] if argv is None else argv))
     except LlmSwitchError as exc:
-        print(exc, file=sys.stderr)
+        _say(exc, file=sys.stderr)
     except OSError as exc:
         print("파일을 읽거나 쓰지 못했습니다: %s" % exc, file=sys.stderr)
     except KeyboardInterrupt:
@@ -78,6 +80,8 @@ def _run(args: list[str]) -> int:
     if name in ("", "help", *asks_help):
         _copy_example()
         print(_commands_text() + "\n")
+        if llm_command() != "llm":
+            print("llm 명령을 아직 설치하지 않았습니다. 그동안은 llm 대신 %s을(를) 입력하세요.\n" % llm_command())
         _show_roles(Controls(_config))
         return 0
     commands = {command.name: command for command in COMMANDS}
@@ -96,6 +100,16 @@ def _run(args: list[str]) -> int:
     values = _Parser(command).parse_args(rest)
     _copy_example()
     return command.run(values)
+
+
+def _say(text: object, **options: Any) -> None:
+    """Print ``text`` with every `llm` command in it written as it has to be typed on this PC."""
+    program = llm_command()
+    if program != "llm":
+        names = "|".join(command.name for command in COMMANDS)
+        pattern = r"(?<!uv run )(?<![\w.\\/-])llm (?=(?:%s)(?![a-z]))" % names
+        text = re.sub(pattern, lambda match: program + " ", str(text))
+    print(text, **options)
 
 
 def _make_printable(stream: Any) -> None:
@@ -165,7 +179,7 @@ def _commands_text() -> str:
 
 
 def _show_roles(controls: Controls) -> None:
-    print("지금 쓰는 모델" if controls.running else "지금 정해 둔 모델 (%s)" % TURN_ON)
+    _say("지금 쓰는 모델" if controls.running else "지금 정해 둔 모델 (%s)" % TURN_ON)
     print(_roles_text(controls.status))
 
 
@@ -200,13 +214,13 @@ def _start(args: argparse.Namespace) -> int:
     path = default_config_path()
     if not daemon.status(port=remote.PORT).running:
         _config()  # its mistakes are easier to read here than in the log of the relay
-    print(daemon.start(path, port=remote.PORT).message)
-    print("화면을 보려면: llm open")
+    _say(daemon.start(path, port=remote.PORT).message)
+    _say("화면을 보려면: llm open")
     return 0
 
 
 def _stop(args: argparse.Namespace) -> int:
-    print(daemon.stop(port=remote.PORT).message)
+    _say(daemon.stop(port=remote.PORT).message)
     return 0
 
 
@@ -242,7 +256,7 @@ def _status(args: argparse.Namespace) -> int:
         notices.append(text % bare(status["suggested_preset"]))
     if notices:
         print("\n확인할 것")
-        print("\n".join("  - " + text for text in notices))
+        _say("\n".join("  - " + text for text in notices))
     return 0
 
 
@@ -343,7 +357,7 @@ def _install(args: argparse.Namespace) -> int:
     print(installer.describe(changes))
     print()
     if args.dry_run:
-        print("미리 보기입니다. 아무것도 바꾸지 않았습니다. 이대로 바꾸려면: llm install")
+        _say("미리 보기입니다. 아무것도 바꾸지 않았습니다. 이대로 바꾸려면: llm install")
         return 0
     print("이미 열려 있는 도구는 예전 설정을 계속 씁니다. 설치가 끝나면 닫았다가 다시 여세요.")
     tools = _open_tools()
@@ -352,11 +366,11 @@ def _install(args: argparse.Namespace) -> int:
     print(flush=True)
     backup = installer.apply(changes, run=proc.run)
     print("설치했습니다. 바꾸기 직전의 파일은 %s 폴더에 있습니다." % backup)
-    print("첫 설치 전으로 되돌리려면: llm restore")
+    _say("첫 설치 전으로 되돌리려면: llm restore")
     if daemon.status(port=remote.PORT).running:
-        print("다음 할 일: llm test (도구마다 중계기로 연결되는지 시험합니다)")
+        _say("다음 할 일: llm test (도구마다 중계기로 연결되는지 시험합니다)")
     else:
-        print("다음 할 일: llm start (중계기가 꺼져 있으면 도구가 동작하지 않습니다)")
+        _say("다음 할 일: llm start (중계기가 꺼져 있으면 도구가 동작하지 않습니다)")
     return 0
 
 
@@ -378,6 +392,8 @@ def _restore(args: argparse.Namespace) -> int:
 
     recorded = bool(Originals.load().entries)  # restoring clears the record
     restored = installer.restore(run=proc.run)
+    if recorded:
+        _end_autostart()
     if not recorded:
         print("설치 기록이 없어 아무 파일도 바꾸지 않았습니다.")
     elif restored:
@@ -386,6 +402,20 @@ def _restore(args: argparse.Namespace) -> int:
         print("바꾼 파일이 없습니다. 도구 설정은 이미 첫 설치 전과 같습니다.")
     _warn_of_relay_users(recorded)
     return 0
+
+
+def _end_autostart() -> None:
+    """No tool uses the relay any more, so nothing should start it at sign-in."""
+    if sys.platform != "win32":
+        return
+    try:
+        if (daemon.startup_folder() / daemon.AUTOSTART_NAME).exists():
+            path = daemon.set_autostart(False)
+            print("이제 Windows에 로그인해도 중계기가 자동으로 켜지지 않습니다. 지운 파일: %s" % path)
+    except LlmSwitchError:
+        pass  # a file of the user with the same name
+    except OSError:
+        print("중계기의 자동 시작은 끄지 못했습니다. 이 명령으로 끄세요: uv run llm autostart off")
 
 
 def _list_restored(restored: Sequence[Path]) -> None:
@@ -465,7 +495,7 @@ def _translate(args: argparse.Namespace) -> int:
         return 0
     english, korean, reader = quality.both_ways(cfg, text)
     if not english.ok:
-        print("번역하지 못했습니다: %s.\n원인을 확인하려면: llm check" % quality.reason_text(english.reason))
+        _say("번역하지 못했습니다: %s.\n원인을 확인하려면: llm check" % quality.reason_text(english.reason))
         return 1
     print("영어: %s" % english.text)
     again = korean.text if korean.ok else "되돌리지 못했습니다 (%s)" % quality.reason_text(korean.reason)
@@ -505,7 +535,7 @@ def _report(findings: Iterable[Finding]) -> int:
     from llmswitch.check import format_findings
 
     findings = list(findings)
-    print(format_findings(findings))
+    _say(format_findings(findings))
     return int(any(finding.status == FAIL for finding in findings))
 
 

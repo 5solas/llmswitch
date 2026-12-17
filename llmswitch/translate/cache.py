@@ -26,6 +26,8 @@ class CacheStats(TypedDict):
 
 
 LOCK_WAIT_S = 5.0  # for another program that is using the file
+DAY_S = 86400.0
+KEEP_DAYS = 30  # since a translation was used last; the question itself is stored with it
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _QUERY_BATCH_SIZE = 500
 _CREATE_TABLE_SQL = """
@@ -66,6 +68,7 @@ class TranslationCache:
         self.memory_fallback: bool = False
         self._journal_mode: str = "memory"
         self._closed: bool = False
+        self._cleaned = 0.0  # when old translations were deleted last
 
         if path is None:
             self._connection, self._journal_mode = self._open_memory()
@@ -97,6 +100,7 @@ class TranslationCache:
         connection = sqlite3.connect(str(target_path), timeout=5.0, check_same_thread=False)
         try:
             connection.execute("PRAGMA busy_timeout=5000")
+            connection.execute("PRAGMA secure_delete=ON")  # deleted questions leave nothing in unused space
             row = connection.execute("PRAGMA journal_mode=WAL").fetchone()
             journal_mode = str(row[0]).lower() if row and row[0] is not None else ""
             connection.execute(_CREATE_TABLE_SQL)
@@ -113,6 +117,7 @@ class TranslationCache:
         now = time.time()
         found: dict[str, str] = {}
         with self._lock:
+            self._delete_old(now)
             for offset in range(0, len(unique_keys), _QUERY_BATCH_SIZE):
                 batch = unique_keys[offset : offset + _QUERY_BATCH_SIZE]
                 placeholders = ",".join("?" for _ in batch)
@@ -133,6 +138,20 @@ class TranslationCache:
                     )
                 self._connection.commit()
         return found
+
+    def _delete_old(self, now: float) -> None:
+        """Once a day. Looking for a translation comes before every new one, so this is the place."""
+        if now - self._cleaned < DAY_S:
+            return
+        self._connection.execute("DELETE FROM translations WHERE used < ?", (now - KEEP_DAYS * DAY_S,))
+        self._connection.commit()
+        self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the old texts leave the main file too
+        self._cleaned = now
+
+    def delete_old(self) -> None:
+        """For the relay's own daily cleaning, which does not wait for a translation."""
+        with self._lock:
+            self._delete_old(time.time())
 
     async def get_many(self, keys: list[str]) -> dict[str, str]:
         if not keys:

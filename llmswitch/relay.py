@@ -60,6 +60,7 @@ class Relay:
         self.client = client or new_client()
         self._own_client = client is None
         self.translation = Translation(self.client)
+        self.translation.start_cleaning()
         self.messages_support = MessagesSupport(self.client)
         self._running = 0
         self._loaded: tuple[int, int] | None = None  # which version of the file is in use
