@@ -22,6 +22,7 @@ from llmswitch.config import ROLES, TOOLS, Config, load_config
 from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
 from llmswitch.errors import InstallError
+from llmswitch.install.originals import UnreadableRecord, originals_dir
 from llmswitch.modelnames import closest, resembling, short_name
 from llmswitch.probe import Facts, TimeLimits
 from tests.fakes.fake_provider import FakeModel, FakeProvider
@@ -169,6 +170,7 @@ class CheckCase(unittest.TestCase):
             "relay": lambda: RelayStatus(True, "중계기가 실행 중입니다.", 1, "0.1.0", str(self.path)),
             "routes": all_relayed,
             "which": lambda name: name,  # every tool is on this PC
+            "outdated": lambda cfg, tools: {tool: False for tool in tools},  # as after `llm install`
         }
         findings = run_checks(load_config(self.path), **(options | changes))
         self.assertNotIn(KEY, format_findings(findings))
@@ -400,9 +402,106 @@ class TestModels(CheckCase):
                 self.follow(finding)
                 self.assert_fine(self.run_checks())
 
-    def test_context_that_shortens_every_tool_says_so(self) -> None:
+    def test_context_that_shortens_every_tool_says_why_and_warns_hermes(self) -> None:
         self.serve(healthy(gemma=FakeModel(context=65536)))
-        self.assertIn("46694", self.only(self.run_checks(), 5, FAIL).detail)  # (65536 - 16384) * 95 %
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("46694", finding.detail)  # (65536 - 16384) * 95 %
+        self.assertIn("여유", finding.detail)  # why it differs from the number the user typed
+        self.assertNotIn("(으)로", finding.detail)
+        self.assertIn("Hermes", finding.detail)
+        self.assertIn("64000", finding.detail)
+        self.assertIn("쓸 수 없", finding.fix)  # 65536 is too short for any output
+        self.assertIn("다른 도구", finding.fix)
+        self.assertIn("83753", finding.fix)  # what the server's owner is asked for
+        self.assertTrue(finding.fix.rstrip().endswith("llm install"), finding.fix)
+        self.assertEqual(finding.fix.count("llm install"), 1)
+        self.assertIn("65536에서", finding.detail)  # the number the reason is about
+
+    def test_tiny_output_is_not_offered(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=67400)))
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertNotIn("output = 31", finding.fix)
+        self.assertIn("쓸 수 없", finding.fix)
+
+    def test_lowered_context_leaves_no_trap_when_hermes_is_not_here(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=65536)))
+        findings = self.run_checks(which=lambda name: None if name == "hermes" else name)
+        finding = self.only([f for f in findings if f.status != SKIPPED], 5, FAIL)
+        self.assertNotIn("Hermes", finding.detail + finding.fix)
+
+    def test_lowered_context_names_the_output_that_keeps_hermes_going(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=70000)))
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("2631", finding.fix)  # 70000 - 67369: the longest answer that still gives 64000 to Hermes
+        self.assertIn("output = 2631", finding.fix)
+        self.assertNotIn("이 서버가 받는 길이", finding.fix)
+
+    def test_hermes_that_would_not_start_gets_the_context_that_is_enough(self) -> None:
+        self.serve(healthy())
+        self.edit("context = 262144\ntranslate", "context = 65536\ntranslate")
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("hermes", finding.title)
+        self.assertIn("시작하지 않", finding.detail)
+        self.assertIn("46694", finding.detail)
+        self.assertIn("83753", finding.fix)  # 16384 + 64000 / 95 %
+        self.assertIn("262144", finding.fix)  # what the server takes
+
+    def test_hermes_that_would_not_start_on_a_server_that_cannot_do_more(self) -> None:
+        self.serve(
+            healthy(nemotron=FakeModel(context=70000), gemma=FakeModel(context=70000), inkling=FakeModel(context=70000))
+        )
+        self.edit("context = 262144", "context = 70000")
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("2631", finding.fix)  # an output of 70000 - 67369 would do
+        self.assertIn("다른 도구", finding.fix)
+
+    def test_short_context_with_a_server_that_was_not_asked_still_gives_a_report(self) -> None:
+        self.write(CONFIG % {"url": "http://CHANGE-ME:8000/v1"})
+        self.edit("context = 262144", "context = 65536")
+        self.assertIn((1, FAIL), [(number(f), f.status) for f in self.run_checks()])
+        self.serve(healthy())
+        self.edit("context = 262144", "context = 65536")
+        self.assertIn((2, FAIL), [(number(f), f.status) for f in self.run_checks(env={})])
+
+    def test_server_that_tells_no_limit_is_not_quoted_as_having_one(self) -> None:
+        self.serve(
+            healthy(nemotron=FakeModel(context=None), gemma=FakeModel(context=None), inkling=FakeModel(context=None))
+        )
+        self.edit("context = 262144", "context = 65536")
+        text = " ".join(f.detail + f.fix for f in self.run_checks() if f.status in (WARN, FAIL))
+        self.assertIn("83753", text)  # what the context must be, with the present output
+        self.assertIn("서버 담당자", text)
+        self.assertNotIn("서버는 65536", text)
+        self.assertNotIn("받는 길이(65536)", text)
+        self.assertNotIn("쓸 수 없", text)
+
+    def test_one_silent_model_does_not_set_the_servers_limit(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=None)))
+        self.edit("context = 262144", "context = 65536")
+        self.edit("context = 65536\n\n[models.inkling]", "context = 90000\n\n[models.inkling]")
+        text = " ".join(f.detail + f.fix for f in self.run_checks() if f.status in (WARN, FAIL))
+        self.assertNotIn("서버는 90000", text)
+
+    def test_server_that_cannot_be_reached_is_not_quoted_as_having_a_limit(self) -> None:
+        self.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
+        self.edit("context = 262144", "context = 65536")
+        text = " ".join(f.detail + f.fix for f in self.run_checks() if number(f) == 5)
+        self.assertNotIn("서버는 65536", text)
+        self.assertNotIn("받는 길이(65536)", text)
+
+    def test_output_advice_says_where_to_type_it_and_ends_with_install(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=70000)))
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("output = 2631", finding.fix)
+        self.assertIn("없으면 추가", finding.fix)
+        self.assertNotIn("올리고", finding.fix)
+        self.assertTrue(finding.fix.rstrip().endswith("llm install"), finding.fix)
+
+    def test_hermes_that_is_not_on_this_pc_is_not_warned_of(self) -> None:
+        self.serve(healthy())
+        self.edit("context = 262144\ntranslate", "context = 65536\ntranslate")
+        findings = self.run_checks(which=lambda name: None if name == "hermes" else name)
+        self.assertEqual([f for f in findings if number(f) == 5 and f.status != OK], [])
 
     def test_context_too_short_for_any_tool_gives_no_line(self) -> None:
         # config.toml with "context = 16384" would be refused, because the longest answer is as long.
@@ -654,6 +753,40 @@ class TestRelayToolsAndEnvironment(CheckCase):
         finding = self.only(self.run_checks(routes=routes), 11, FAIL, unknown=(14,))
         self.assertIn("omp", finding.title)
         self.assertIn("\n  llm install", finding.fix)
+
+    def test_settings_older_than_config_toml(self) -> None:
+        finding = self.only(
+            self.run_checks(outdated=lambda cfg, tools: {tool: tool == "omp" for tool in tools}), 11, WARN
+        )
+        self.assertIn("omp", finding.title)
+        self.assertIn("config.toml과 다릅니다", finding.detail)
+        self.assertIn("\n  llm install", finding.fix)
+
+    def test_settings_that_cannot_be_compared(self) -> None:
+        self.assert_unknown(self.run_checks(outdated=lambda cfg, tools: {tool: None for tool in tools}), 11)
+
+    def test_damaged_install_record_gives_one_line_and_no_crash(self) -> None:
+        def damaged(cfg: Config, tools: Any) -> dict[str, bool | None]:
+            raise UnreadableRecord(originals_dir() / "index.json", damaged=False)
+
+        findings = self.run_checks(outdated=damaged)
+        self.assert_unknown(findings, 11)
+        self.assertEqual(len([f for f in findings if number(f) == 11]), 1)
+        self.assertNotIn("설치되어 있습니다", format_findings(findings))
+
+    def test_damaged_install_record_does_not_advise_a_command_that_stops(self) -> None:
+        def damaged(cfg: Config, tools: Any) -> dict[str, bool | None]:
+            raise UnreadableRecord(originals_dir() / "index.json", damaged=False)
+
+        def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
+            return [("model", False)] if tool == "omp" else all_relayed(cfg, tool)
+
+        findings = [f for f in self.run_checks(outdated=damaged, routes=routes) if number(f) == 11]
+        self.assertNotIn("\n  llm install", " ".join(f.fix for f in findings))
+        findings = self.run_checks(outdated=damaged, routes=lambda cfg, tool: [("model", False)])
+        text = " ".join(f.detail + f.fix for f in findings if number(f) == 11)
+        self.assertIn("설치 기록", text)
+        self.assertNotIn("\n  llm install", text)
 
     def test_tool_that_is_not_on_this_pc_is_skipped(self) -> None:
         def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:

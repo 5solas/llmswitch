@@ -15,6 +15,8 @@ all succeeded when replayed on the copy).
    `model_overrides.custom.<role>.context_window` was set. `model_overrides.*.context_length` is ignored.
 4. The terminal tool now advertises `notify=true`. `notify_on_complete=true` is still accepted.
 5. No gateway restart is needed for models, but open sessions keep their old model. Tell the user to start a new session.
+6. **(source)** Hermes refuses to start when the context it is told is below 64,000 (`agent/agent_init.py`
+   `_enforce_minimum_context`, `MINIMUM_CONTEXT_LENGTH = 64_000`), also for provider `custom`. Read, not run.
 
 ## Which hermes
 

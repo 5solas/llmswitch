@@ -46,6 +46,9 @@ DOWNLOAD += ["--platform", "win_amd64", "--python-version", PYTHON_VERSION]
 # Never packed, wherever they come from and even when git lists them. Compared with every folder and the file name.
 PRIVATE = ("config.toml", ".env", ".env.*", ".git", ".venv", ".llmswitch", ".superpowers", "logs", "backups")
 PRIVATE += ("state.json", "*.jsonl", "*.log", "*.log.*", "*.sqlite3*", "*.pid", "*.key", "*.pfx")
+# A throwaway certificate with a private key, only for the tests. A company scanner may report it, and nothing in the
+# offline install needs it. It is named on the screen, but not as a private file of the user.
+TEST_ONLY = ("tests/fakes/localhost.pem",)
 # Searched in every file, parsable or not: a name found twice or inside a comment only adds a name to look for.
 _KEY_NAME_RE = re.compile(r"""api_key_env["']?\s*=\s*["'](\w+)["']""")
 SHORTEST_KEY = 8  # a shorter value, such as "local", is a placeholder and stands in many files
@@ -58,8 +61,12 @@ class _Bundle:
         self._archive = archive
         self._keys = keys
         self.left_out: list[str] = []
+        self.test_only: list[str] = []
 
     def add(self, name: str, data: bytes) -> None:
+        if name in TEST_ONLY:
+            self.test_only.append(name)
+            return
         if any(fnmatch(part.lower(), pattern) for part in name.split("/") for pattern in PRIVATE):
             self.left_out.append(name)
             return
@@ -87,7 +94,7 @@ def main(
     try:
         uv = _usable_uv(args.uv) if args.uv else None
         python = _usable_python(args.python) if args.python else None
-        left_out = _make(args.out, root, run, _keys(root, stored), uv, python)
+        left_out, test_only = _make(args.out, root, run, _keys(root, stored), uv, python)
     except LlmSwitchError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -96,6 +103,8 @@ def main(
         return 2
     if left_out:
         print("개인 파일일 수 있어 넣지 않은 파일: %s" % ", ".join(left_out))
+    if test_only:
+        print("시험용 인증서라 넣지 않은 파일: %s" % ", ".join(test_only))
     print("묶음을 만들었습니다: %s" % args.out)
     for name, given in (("uv", uv), ("Python %s" % PYTHON_VERSION, python)):
         if given is None:
@@ -106,8 +115,8 @@ def main(
 
 def _make(
     out: Path, root: Path, run: RunCommand, keys: list[tuple[str, bytes]], uv: Path | None, python: Path | None
-) -> list[str]:
-    """Write the zip in one step, so a failure leaves no half of it. Returns the files that were left out."""
+) -> tuple[list[str], list[str]]:
+    """Write the zip in one step, so a failure leaves no half of it. Returns the private and the test-only files left out."""
     listed = [name for name in _output(run, ["git", "ls-files", "-z"], root).split("\0") if name]
     out.parent.mkdir(parents=True, exist_ok=True)
     unfinished = out.with_name(out.name + ".part")
@@ -127,7 +136,7 @@ def _make(
         os.replace(unfinished, out)
     finally:
         unfinished.unlink(missing_ok=True)
-    return bundle.left_out
+    return bundle.left_out, bundle.test_only
 
 
 def _output(run: RunCommand, command: list[str], root: Path) -> str:

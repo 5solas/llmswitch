@@ -14,13 +14,14 @@ translate = true                            #    한국어 질문을 영어로 �
 
 [models.gemma]
 model_id = "google/gemma-4-26B-A4B-it"
+# ③ gemma는 off 그대로 둡니다
 thinking = "off"
-context = 262144
+context = 262144                            # ④
 
 [models.inkling]
 model_id = "thinkingmachines/Inkling-2-Small"
-thinking = "high"
-context = 262144
+thinking = "high"                           # ③
+context = 262144                            # ④
 
 # ───────── 보통은 그대로 두는 곳 ─────────
 [providers.deepinfra]
