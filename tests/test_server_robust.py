@@ -91,7 +91,7 @@ class TestHangingUp(RelayCase):
         await self.start_relay(parallel=1)
         body = json.dumps(chat("gemma")).encode()
         head = "POST /omo/v1/chat/completions HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n"
-        with mock.patch.object(exchange, "WRITE_S", 0.3):
+        with mock.patch.object(exchange, "WRITE_S", 0.1):
             _, writer = await asyncio.open_connection("127.0.0.1", self.client.base_url.port, limit=1000)
             self.addCleanup(writer.close)
             writer.write(head.encode() + b"content-length: %d\r\n\r\n" % len(body) + body)

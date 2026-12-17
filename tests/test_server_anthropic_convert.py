@@ -7,11 +7,21 @@ import unittest
 from typing import Any
 from unittest import mock
 
+import httpx
+
 from llmswitch import exchange
 from tests.anthropic_helpers import CHAT, MESSAGES, ClaudeCase, answer_messages, ask, error, events_of, text_of
 from tests.fakes.fake_model_server import Call, answer_ok, delta, finish
 from tests.server_helpers import KEY, wait_until
 from tests.translation_helpers import HANGUL_RE, INSTRUCTION, QUESTION, SECOND, completion, system, users
+
+
+def setUpModule() -> None:
+    # Every relay start reads the certificates of the system (40 ms), and none of these tests connects with TLS.
+    patcher = mock.patch.object(httpx, "create_ssl_context", return_value=httpx.create_ssl_context())
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
 
 READ = {"name": "Read", "description": "Read a file", "input_schema": {"type": "object"}}
 TOO_LONG = "This model's maximum context length is 262144 tokens. However, you requested 270000 tokens."
@@ -179,7 +189,7 @@ class TestConvert(ClaudeCase):
 
     async def test_errors_after_output(self):
         async def cut(call: Call) -> None:
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.05)
             call.drop()
 
         async def stop(call: Call) -> None:
@@ -240,10 +250,13 @@ class TestConvert(ClaudeCase):
 
         self.answer = answer
         await self.start_relay()
-        with mock.patch.object(exchange, "KEEPALIVE_S", 0.05):
-            async with self.open_stream(ask()) as response:
-                asyncio.get_running_loop().call_later(0.3, go_on.set)
-                payload = await response.aread()
+        payload = b""
+        with mock.patch.object(exchange, "KEEPALIVE_S", 0.02):
+            async with asyncio.timeout(3), self.open_stream(ask()) as response:
+                async for part in response.aiter_bytes():
+                    payload += part
+                    if b'"ping"' in payload:
+                        go_on.set()  # the silence has been filled; now the rest may come
         self.assertIn({"type": "ping"}, events_of(payload))
         self.assertEqual(text_of(payload), "first second")
 
@@ -406,7 +419,7 @@ class TestAuto(ClaudeCase):
             await only_chat(call)
 
         self.answer = answer
-        await self.start_relay(first_output_timeout_s=0.5)
+        await self.start_relay(first_output_timeout_s=0.2)
         async with asyncio.timeout(4):
             self.assertEqual(text_of((await self.ask(ask("lead"))).content), "from gemma")
         self.assertEqual((await self.record())["fallback_from"], "nemotron")
@@ -416,13 +429,13 @@ class TestAuto(ClaudeCase):
 
         async def answer(call: Call) -> None:
             if call.path == CHAT and not call.body.get("stream"):
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.4)
             await only_chat(call)
 
         self.answer = answer
-        await self.start_relay(first_output_timeout_s=0.3, total_wait_s=5)
+        await self.start_relay(first_output_timeout_s=0.1, total_wait_s=5)
         self.assertEqual(text_of((await self.ask(ask("inkling"))).content), "from inkling")
-        self.write_config(first_output_timeout_s=0.3, total_wait_s=5, parallel=23)
+        self.write_config(first_output_timeout_s=0.1, total_wait_s=5, parallel=23)
         self.relay.messages_support.keep([])
         role = asyncio.create_task(self.ask(ask("lead")))
         await wait_until(lambda: len(self.relay.messages_support._probes) == 1)
@@ -436,11 +449,11 @@ class TestAuto(ClaudeCase):
             await only_chat(call)
 
         self.answer = answer
-        await self.start_relay(first_output_timeout_s=0.2, total_wait_s=0.8)
+        await self.start_relay(first_output_timeout_s=0.1, total_wait_s=0.7)
         async with asyncio.timeout(4):
             response = await self.ask(ask("inkling"))
         self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
-        self.assertIn("inkling 모델이 0.8초", response.json()["error"]["message"])
+        self.assertIn("inkling 모델이 0.7초", response.json()["error"]["message"])
         self.assertEqual(self.relay.health._models["inkling"].failures, 1)
 
     async def test_probe_ends_with_the_time_of_the_request(self):
@@ -450,11 +463,11 @@ class TestAuto(ClaudeCase):
             await only_chat(call)
 
         self.answer = answer
-        await self.start_relay(total_wait_s=0.5)
+        await self.start_relay(total_wait_s=0.3)
         async with asyncio.timeout(4):
             response = await self.ask(ask("lead"))
         self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
-        self.assertIn("0.5초 안에", response.json()["error"]["message"])
+        self.assertIn("0.3초 안에", response.json()["error"]["message"])
         self.assertEqual(self.paths(), [MESSAGES, CHAT])
 
     async def test_requests_at_the_same_time_share_one_probe(self):

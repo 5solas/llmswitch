@@ -82,7 +82,7 @@ KEYS_DRIVER = """
     await until(lead, "page");
     lead().focus();
     arrow("inkling"); arrow("minimax");
-    await pause(400);  // the page polls every 50 ms and must neither send nor undo the choice
+    await pause(150);  // the page polls every 20 ms and must neither send nor undo the choice
     seen.passing = [lead().value, done() === ""];
     press("Enter");
     await until(() => done().includes("minimax"), "answer to Enter");
@@ -99,7 +99,7 @@ KEYS_DRIVER = """
     await until(() => done().includes("nemotron"), "answer to the second Enter");
     seen.opens = [!nothingToConfirm, !confirming];
     arrow("inkling");
-    await pause(200);
+    await pause(100);
     lead().blur();
     await until(() => done().includes("inkling"), "answer to blur");
     seen.blur = [lead().value];
@@ -116,6 +116,7 @@ KEYS_DRIVER = """
 """
 
 # An arrow key on the closed list first, then the list is opened by a key and something is chosen in it, or not.
+# The two halves run in two pages side by side; each starts as a fresh page does, with the role at nemotron.
 OPEN_KEYS_DRIVER = """
 <script>
 (async () => {
@@ -137,28 +138,29 @@ OPEN_KEYS_DRIVER = """
     "Alt+Down": () => press("ArrowDown", { altKey: true }),
     "Alt+Up": () => press("ArrowUp", { altKey: true }),
   };
+  const PHASE = "PHASE";
   const ways = Object.entries(openers);
   const mouse = () => lead().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
   let step = "page";
   try {
     await until(lead, "page");
     lead().focus();
-    for (const [index, [name, open]] of ways.entries()) {
+    if (PHASE === "choice") for (const [index, [name, open]] of ways.entries()) {
       step = name + ", then a choice";
       const model = index % 2 ? "nemotron" : "minimax";
       press("ArrowDown"); pick("inkling");
       open(); list(true);
-      await pause(200);
+      await pause(100);
       if (done().includes("inkling")) throw new Error("sent while the list was open");
       pick(model); list(false);
       await until(() => done().includes(model), "answer");
     }
-    for (const [index, [name, open]] of [...ways, ["mouse", mouse]].entries()) {
+    if (PHASE === "no choice") for (const [index, [name, open]] of [...ways, ["mouse", mouse]].entries()) {
       step = name + ", then no choice";
       const model = index % 2 ? "nemotron" : "inkling";
       press("ArrowDown"); pick(model);
       open(); list(true);
-      await pause(200);
+      await pause(100);
       if (done().includes(model)) throw new Error("sent while the list was open");
       list(false);
       await until(() => done().includes(model), "answer");
@@ -272,7 +274,7 @@ class PageServer(ThreadingHTTPServer):
         self.result: queue.Queue[dict[str, Any]] = queue.Queue()
         self.writes: list[str] = []  # the models of the role changes the page sent
         page = PAGE.read_text(encoding="utf-8")
-        self.page = page.replace("const POLL_MS = 2000;", "const POLL_MS = 50;").replace("</body>", driver + "</body>")
+        self.page = page.replace("const POLL_MS = 2000;", "const POLL_MS = 20;").replace("</body>", driver + "</body>")
 
 
 class PageHandler(BaseHTTPRequestHandler):
@@ -313,20 +315,14 @@ class PageHandler(BaseHTTPRequestHandler):
 BROWSER = find_browser()
 
 
-@unittest.skipUnless(BROWSER, "needs Edge or Chrome")
-class RoleCardTest(unittest.TestCase):
-    server: PageServer
+class Page:
+    """A browser on a server of its own. It starts at once, so that the pages run side by side."""
 
-    def run_page(self, driver: str = DRIVER, status: dict[str, Any] = STATUS) -> dict[str, Any]:
-        server = PageServer(driver, status)
-        self.server = server
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # the browser lets go of it slowly
-        self.addCleanup(folder.cleanup)
+    def __init__(self, driver: str, status: dict[str, Any] = STATUS) -> None:
+        self.server = PageServer(driver, status)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
+        self.thread.start()
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # the browser lets go of it slowly
         command = [
             str(BROWSER),
             "--headless=new",
@@ -335,23 +331,63 @@ class RoleCardTest(unittest.TestCase):
             "--disable-extensions",
             "--disable-background-networking",
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",  # nothing leaves this computer
-            "--user-data-dir=%s" % folder.name,
+            "--user-data-dir=%s" % self.folder.name,
             "--remote-debugging-port=0",  # without it headless mode ends as soon as the page has loaded
-            "http://127.0.0.1:%d/" % server.server_address[1],
+            "http://127.0.0.1:%d/" % self.server.server_address[1],
         ]
-        browser = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.browser = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def result(self) -> dict[str, Any]:
         try:
-            return server.result.get(timeout=60)
+            return self.server.result.get(timeout=60)
         except queue.Empty:
-            self.fail("the page did not finish")
-        finally:
-            browser.kill()
-            browser.wait()
+            raise AssertionError("the page did not finish") from None
+
+    def close(self) -> None:
+        self.browser.kill()  # a second time does no harm
+        self.browser.wait()
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+        self.folder.cleanup()
+
+
+@unittest.skipUnless(BROWSER, "needs Edge or Chrome")
+class RoleCardTest(unittest.TestCase):
+    pages: dict[str, Page]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        recent = copy.deepcopy(STATUS)
+        recent["models"][0]["can_translate"] = False
+        recent["recent"] = [
+            {**RECENT, "skipped": 2, "history_uncached": 3, "answer": "corrected"},
+            {**RECENT, "answer": "korean"},
+            {**RECENT, "answer": "failed"},
+            {**RECENT, "answer": "not-checked"},
+        ]
+        cls.pages = {}
+        cls.addClassCleanup(cls.close_pages)
+        for name, driver, status in (
+            ("card", DRIVER, STATUS),
+            ("keys", KEYS_DRIVER, STATUS),
+            ("choice", OPEN_KEYS_DRIVER.replace('"PHASE"', '"choice"'), STATUS),
+            ("no_choice", OPEN_KEYS_DRIVER.replace('"PHASE"', '"no choice"'), STATUS),
+            ("recent", READ_DRIVER, recent),
+        ):
+            cls.pages[name] = Page(driver, status)
+
+    @classmethod
+    def close_pages(cls) -> None:
+        for page in cls.pages.values():  # all of them let go at the same time
+            page.browser.kill()
+        for page in cls.pages.values():
+            page.close()
 
     def test_card_shows_the_real_model_unless_its_list_is_open(self) -> None:
         # Every step keeps the focus on the select, as a browser does after a choice.
         self.assertEqual(
-            self.run_page(),
+            self.pages["card"].result(),
             {
                 "chosen": ["inkling", True],
                 "changed outside after a choice": ["nemotron", True],
@@ -362,7 +398,7 @@ class RoleCardTest(unittest.TestCase):
         )
 
     def test_keys_apply_on_enter_or_blur_and_the_mouse_at_once(self) -> None:
-        result = self.run_page(KEYS_DRIVER)
+        result = self.pages["keys"].result()
         self.assertEqual(
             result,
             {
@@ -373,24 +409,17 @@ class RoleCardTest(unittest.TestCase):
                 "mouse": ["nemotron"],
             },
         )
-        self.assertEqual(self.server.writes, ["minimax", "nemotron", "inkling", "nemotron"])
+        self.assertEqual(self.pages["keys"].server.writes, ["minimax", "nemotron", "inkling", "nemotron"])
 
     def test_a_list_opened_after_an_arrow_key_applies_when_it_closes(self) -> None:
-        self.assertEqual(self.run_page(OPEN_KEYS_DRIVER), {"focus": True})
-        chosen = ["minimax", "nemotron"] * 2
-        kept = ["inkling", "nemotron"] * 2 + ["inkling"]
-        self.assertEqual(self.server.writes, chosen + kept)
+        chosen, kept = self.pages["choice"], self.pages["no_choice"]
+        self.assertEqual(chosen.result(), {"focus": True})
+        self.assertEqual(kept.result(), {"focus": True})
+        self.assertEqual(chosen.server.writes, ["minimax", "nemotron"] * 2)
+        self.assertEqual(kept.server.writes, ["inkling", "nemotron"] * 2 + ["inkling"])
 
     def test_recent_list_explains_skipped_history_and_answer(self) -> None:
-        status = copy.deepcopy(STATUS)
-        status["models"][0]["can_translate"] = False
-        status["recent"] = [
-            {**RECENT, "skipped": 2, "history_uncached": 3, "answer": "corrected"},
-            {**RECENT, "answer": "korean"},
-            {**RECENT, "answer": "failed"},
-            {**RECENT, "answer": "not-checked"},
-        ]
-        result = self.run_page(READ_DRIVER, status)
+        result = self.pages["recent"].result()
         self.assertNotIn("error", result)
         first, korean, failed, unchecked = result["rows"]
         self.assertIn("2곳", first)

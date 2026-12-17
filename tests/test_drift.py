@@ -15,7 +15,7 @@ from llmswitch.config import Config
 from llmswitch.errors import InstallError
 from llmswitch.install import apply as installer
 from llmswitch.install import drift
-from llmswitch.install.originals import INDEX, originals_dir
+from llmswitch.install.originals import INDEX, UnreadableRecord, originals_dir
 from tests.fakes.fake_hermes import FakeCommands
 from tests.helpers import example_config, temporary_home
 
@@ -59,6 +59,15 @@ class TestDrift(unittest.TestCase):
         self.assertEqual(found.warnings, [])
         self.assertEqual({route["tool"] for route in found.routes}, {"omo", "opencode", "omp", "claude"})
         self.assertEqual([route for route in found.routes if not route["ok"]], [])
+
+    def test_outdated_is_the_comparison_of_look_for_the_tools_in_the_record(self) -> None:
+        self.assertEqual(drift.outdated(self.cfg, ["omo"]), {})  # nothing installed yet
+        self.install()
+        self.assertEqual(drift.outdated(self.cfg, ["omo", "claude"]), {"omo": False, "claude": False})
+        self.assertEqual(drift.outdated(self.changed(), ["omo", "claude"]), {"omo": True, "claude": True})
+        (originals_dir() / INDEX).write_text("{broken", encoding="utf-8")
+        with self.assertRaises(UnreadableRecord):
+            drift.outdated(self.cfg, ["omo"])
 
     def test_hermes_is_read_but_not_started(self) -> None:
         self.run_command.hermes_missing = False

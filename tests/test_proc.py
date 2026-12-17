@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -19,13 +20,14 @@ from llmswitch.contracts import ProcResult
 from llmswitch.install import proc
 
 PY = sys.executable
+LIGHT = [PY, "-I", "-S"]  # no site, no environment: a start that takes a third of the time
 REPO = str(Path(__file__).resolve().parent.parent)  # the folder that holds the llmswitch package
 
 # Parent of a 60 s sleeper: starts it, then sleeps itself. argv[1] is the pid file.
 SPAWNER = """\
 import subprocess, sys, time
 code = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(60)"
-subprocess.Popen([sys.executable, "-c", code, sys.argv[1]])
+subprocess.Popen([sys.executable, "-I", "-S", "-c", code, sys.argv[1]])
 time.sleep(60)
 """
 
@@ -34,8 +36,8 @@ time.sleep(60)
 DETACHER = """\
 import subprocess, sys, time
 sleeper = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(40)"
-launcher = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])"
-subprocess.Popen([sys.executable, "-c", launcher, sleeper, sys.argv[1]])
+launcher = "import subprocess, sys; subprocess.Popen([sys.executable, '-I', '-S', '-c', sys.argv[1], sys.argv[2]])"
+subprocess.Popen([sys.executable, "-I", "-S", "-c", launcher, sleeper, sys.argv[1]])
 time.sleep(60)
 """
 
@@ -47,10 +49,10 @@ from concurrent.futures import ThreadPoolExecutor
 from llmswitch.install import proc
 sleeper = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(40)"
 pool = ThreadPoolExecutor(max_workers=1)
-pool.submit(proc.run, [sys.executable, "-c", sleeper, sys.argv[1]], timeout=60)
+pool.submit(proc.run, [sys.executable, "-I", "-S", "-c", sleeper, sys.argv[1]], timeout=60)
 deadline = time.monotonic() + 20
 while not (os.path.isfile(sys.argv[1]) and os.path.getsize(sys.argv[1])) and time.monotonic() < deadline:
-    time.sleep(0.05)
+    time.sleep(0.01)
 pool.shutdown(wait=False)
 print("main-thread-ends", flush=True)
 sys.exit(130)
@@ -100,10 +102,10 @@ def make_python_tool(folder: Path, code: str, name: str = ARGS_TOOL) -> Path:
     (folder / (name + ".py")).write_bytes(code.encode("utf-8"))
     if os.name == "nt":
         path = folder / (name + ".cmd")
-        path.write_bytes(('@echo off\r\n"%%LLMM_TEST_PYTHON%%" "%%~dp0%s.py" %%*\r\n' % name).encode("ascii"))
+        path.write_bytes(('@echo off\r\n"%%LLMM_TEST_PYTHON%%" -I -S "%%~dp0%s.py" %%*\r\n' % name).encode("ascii"))
     else:
         path = folder / name
-        path.write_bytes(('#!/bin/sh\nexec "$LLMM_TEST_PYTHON" "$0.py" "$@"\n').encode("ascii"))
+        path.write_bytes(('#!/bin/sh\nexec "$LLMM_TEST_PYTHON" -I -S "$0.py" "$@"\n').encode("ascii"))
         path.chmod(0o755)
     return path
 
@@ -150,7 +152,7 @@ def wait_for_pid(pid_file: Path, seconds: float = 20.0) -> int:
             return int(text)
         if time.monotonic() >= deadline:
             return 0
-        time.sleep(0.05)
+        time.sleep(0.01)
 
 
 def wait_gone(pid: int, seconds: float = 10.0) -> bool:
@@ -158,8 +160,35 @@ def wait_gone(pid: int, seconds: float = 10.0) -> bool:
     while time.monotonic() < deadline:
         if not pid_alive(pid):
             return True
-        time.sleep(0.1)
+        time.sleep(0.02)
     return not pid_alive(pid)
+
+
+class GatedClock:
+    """``time`` for proc.run whose clock stands still until ``pid_file`` has a pid in it.
+
+    The timeout of a command then begins to count when its grandchild exists, however long the
+    processes took to start, so a short limit is as safe as a long one.
+    """
+
+    def __init__(self, pid_file: Path) -> None:
+        self.pid_file = pid_file
+        self.start = time.monotonic()
+        self.opened: float | None = None
+
+    def monotonic(self) -> float:
+        if self.opened is None:
+            try:
+                if self.pid_file.read_text(encoding="utf-8").strip():
+                    self.opened = time.monotonic()
+            except OSError:
+                pass
+        if self.opened is None:
+            return self.start
+        return self.start + (time.monotonic() - self.opened)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
 
 
 class TempDirCase(unittest.TestCase):
@@ -231,7 +260,7 @@ class ChildEnvTest(TempDirCase):
 
 class RunBasicsTest(TempDirCase):
     def test_success_captures_stdout_and_stderr(self) -> None:
-        cmd = [PY, "-c", "import sys; print('out'); print('err', file=sys.stderr)"]
+        cmd = [*LIGHT, "-c", "import sys; print('out'); print('err', file=sys.stderr)"]
         result = proc.run(cmd)
         self.assertIsInstance(result, ProcResult)
         self.assertEqual(result.stdout, "out\n")
@@ -244,7 +273,7 @@ class RunBasicsTest(TempDirCase):
         self.assertGreater(result.duration_s, 0)
 
     def test_nonzero_exit_is_not_ok_and_keeps_the_code(self) -> None:
-        result = proc.run([PY, "-c", "import sys; print('partial'); sys.exit(3)"])
+        result = proc.run([*LIGHT, "-c", "import sys; print('partial'); sys.exit(3)"])
         self.assertEqual(result.returncode, 3)
         self.assertFalse(result.ok)
         self.assertFalse(result.timed_out)
@@ -259,7 +288,7 @@ class RunBasicsTest(TempDirCase):
 
     def test_bad_cwd_returns_error_without_raising(self) -> None:
         missing = self.tmp / "no-such-folder"
-        result = proc.run([PY, "-c", "print('hi')"], cwd=missing)
+        result = proc.run([*LIGHT, "-c", "print('hi')"], cwd=missing)
         self.assertIsNone(result.returncode)
         self.assertIn("no-such-folder", result.error)
         self.assertFalse(result.ok)
@@ -267,7 +296,7 @@ class RunBasicsTest(TempDirCase):
     def test_unreadable_cwd_returns_error_without_raising(self) -> None:
         # What Path.is_dir() does before Python 3.12 when a parent folder cannot be entered.
         with mock.patch.object(Path, "is_dir", side_effect=PermissionError(13, "Permission denied")):
-            result = proc.run([PY, "-c", "print('hi')"], cwd=self.tmp / "locked" / "work")
+            result = proc.run([*LIGHT, "-c", "print('hi')"], cwd=self.tmp / "locked" / "work")
         self.assertIsNone(result.returncode)
         self.assertIn("work", result.error)
         self.assertIn("Permission denied", result.error)
@@ -277,7 +306,7 @@ class RunBasicsTest(TempDirCase):
         # The str is deliberate: a caller may pass a str although the annotation says Path.
         cwds: tuple[Any, ...] = (Path("bad\0folder"), "bad\0folder")
         for cwd in cwds:
-            result = proc.run([PY, "-c", "print('hi')"], cwd=cwd)
+            result = proc.run([*LIGHT, "-c", "print('hi')"], cwd=cwd)
             self.assertIsNone(result.returncode)
             self.assertTrue(result.error)
             self.assertFalse(result.ok)
@@ -288,41 +317,41 @@ class RunBasicsTest(TempDirCase):
         self.assertTrue(result.error)
 
     def test_cwd_is_honoured(self) -> None:
-        result = proc.run([PY, "-c", "open('marker.txt', 'w').write('x')"], cwd=self.tmp)
+        result = proc.run([*LIGHT, "-c", "open('marker.txt', 'w').write('x')"], cwd=self.tmp)
         self.assertTrue(result.ok, result)
         self.assertTrue((self.tmp / "marker.txt").is_file())
 
     def test_cwd_sets_child_pwd_and_clears_oldpwd(self) -> None:
         code = "import os; print(os.environ.get('PWD')); print(os.environ.get('OLDPWD'))"
         with mock.patch.dict(os.environ, {"PWD": "/d/somewhere", "OLDPWD": "/d/previous"}):
-            result = proc.run([PY, "-c", code], cwd=self.tmp)
+            result = proc.run([*LIGHT, "-c", code], cwd=self.tmp)
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout.splitlines(), [os.path.abspath(str(self.tmp)), "None"])
 
     def test_caller_pwd_overrides_cwd_pwd(self) -> None:
         code = "import os; print(os.environ.get('PWD')); print(os.environ.get('OLDPWD'))"
         with mock.patch.dict(os.environ, {"PWD": "/d/somewhere", "OLDPWD": "/d/previous"}):
-            result = proc.run([PY, "-c", code], cwd=self.tmp, env={"PWD": "X"})
+            result = proc.run([*LIGHT, "-c", code], cwd=self.tmp, env={"PWD": "X"})
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout.splitlines(), ["X", "None"])
 
     def test_without_cwd_keeps_parent_pwd(self) -> None:
         code = "import os; print(os.environ.get('PWD')); print(os.environ.get('OLDPWD'))"
         with mock.patch.dict(os.environ, {"PWD": "/d/somewhere", "OLDPWD": "/d/previous"}):
-            result = proc.run([PY, "-c", code])
+            result = proc.run([*LIGHT, "-c", code])
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout.splitlines(), ["/d/somewhere", "/d/previous"])
 
     def test_env_is_added_on_top_of_the_current_environment(self) -> None:
         code = "import os; print(os.environ['LLMM_PARENT_VAR'] + '|' + os.environ['LLMM_EXTRA_VAR'])"
         with mock.patch.dict(os.environ, {"LLMM_PARENT_VAR": "parent", "LLMM_EXTRA_VAR": "old"}):
-            result = proc.run([PY, "-c", code], env={"LLMM_EXTRA_VAR": "new"})
+            result = proc.run([*LIGHT, "-c", code], env={"LLMM_EXTRA_VAR": "new"})
             self.assertEqual(os.environ["LLMM_EXTRA_VAR"], "old")
         self.assertEqual(result.stdout, "parent|new\n")
 
     def test_env_name_reaches_the_child_spelled_as_given(self) -> None:
         with mock.patch.dict(os.environ, {"LLMM_MIXED_VAR": "old"}):
-            result = proc.run([PY, "-c", ENV_NAMES], env={"llmm_Mixed_Var": "new"})
+            result = proc.run([*LIGHT, "-c", ENV_NAMES], env={"llmm_Mixed_Var": "new"})
         self.assertTrue(result.ok, result)
         if os.name == "nt":  # one variable: the caller's spelling replaces the inherited entry
             expected = ["llmm_Mixed_Var=new"]
@@ -332,7 +361,7 @@ class RunBasicsTest(TempDirCase):
 
     def test_env_names_differing_only_in_case_are_sent_once_on_windows(self) -> None:
         with mock.patch.dict(os.environ, {"LLMM_MIXED_VAR": "old"}):
-            result = proc.run([PY, "-c", ENV_NAMES], env={"llmm_mixed_var": "first", "Llmm_Mixed_Var": "last"})
+            result = proc.run([*LIGHT, "-c", ENV_NAMES], env={"llmm_mixed_var": "first", "Llmm_Mixed_Var": "last"})
         self.assertTrue(result.ok, result)
         if os.name == "nt":
             expected = ["Llmm_Mixed_Var=last"]
@@ -342,14 +371,14 @@ class RunBasicsTest(TempDirCase):
 
     def test_non_utf8_output_does_not_raise(self) -> None:
         code = "import sys; sys.stdout.buffer.write(b'\\xff\\xfeok'); sys.stderr.buffer.write(b'\\xff')"
-        result = proc.run([PY, "-c", code])
+        result = proc.run([*LIGHT, "-c", code])
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout, "��ok")
         self.assertEqual(result.stderr, "�")
 
     def test_utf8_output_is_decoded(self) -> None:
         code = "import sys; sys.stdout.buffer.write('\\ud55c\\uae00'.encode('utf-8'))"
-        result = proc.run([PY, "-c", code])
+        result = proc.run([*LIGHT, "-c", code])
         self.assertEqual(result.stdout, "한글")
 
 
@@ -479,48 +508,74 @@ SPECIAL_ARGS = [
 class ShimArgumentsTest(TempDirCase):
     """A tool installed as a .cmd shim is started by cmd.exe, which reads the command line its own way."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {"LLMM_SHIM_VAR": "expanded"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def show(self, args: list[str], folder: str = "bin") -> ProcResult:
         make_python_tool(self.tmp / folder, SHOW_ARGS)
-        with mock.patch.dict(os.environ, {"LLMM_SHIM_VAR": "expanded"}):
-            return proc.run([ARGS_TOOL] + args, env=tool_env(self.tmp / folder), timeout=60)
+        return proc.run([ARGS_TOOL] + args, env=tool_env(self.tmp / folder), timeout=60)
 
-    def assert_received(self, args: list[str], folder: str = "bin") -> None:
-        result = self.show(args, folder)
+    def show_all(self, jobs: list[tuple[list[str], str]]) -> list[Future[ProcResult]]:
+        """The results of ``show`` for every (args, folder), run side by side: each start costs time, not CPU.
+
+        Take each ``result()`` inside its subTest, so that an error names its case.
+        """
+        for folder in {folder for _, folder in jobs}:
+            make_python_tool(self.tmp / folder, SHOW_ARGS)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return [
+                pool.submit(proc.run, [ARGS_TOOL] + args, env=tool_env(self.tmp / folder), timeout=60)
+                for args, folder in jobs
+            ]
+
+    def check_received(self, result: ProcResult, args: list[str]) -> None:
         self.assertEqual(result.error, "")
         self.assertTrue(result.ok, result)
         self.assertEqual(json.loads(result.stdout), args)
         self.assertEqual(result.argv, [ARGS_TOOL] + args)
+
+    def assert_received(self, args: list[str], folder: str = "bin") -> None:
+        self.check_received(self.show(args, folder), args)
 
     def test_special_characters_reach_the_tool_unchanged(self) -> None:
         self.assert_received(SPECIAL_ARGS)
 
     def test_each_special_argument_alone_reaches_the_tool_unchanged(self) -> None:
         # Alone, the argument is also the end of the command line.
-        for arg in SPECIAL_ARGS:
+        results = self.show_all([([arg], "bin") for arg in SPECIAL_ARGS])
+        for arg, future in zip(SPECIAL_ARGS, results, strict=True):
             with self.subTest(arg=arg):
-                self.assert_received([arg])
+                self.check_received(future.result(), [arg])
 
     def test_no_arguments(self) -> None:
         self.assert_received([])
 
     def test_shim_in_a_folder_with_special_characters(self) -> None:
-        for folder in ("b in", "p%LLMM_SHIM_VAR%q", "100%", "a&b (x)", "a^b", "a!b", "한글"):
+        folders = ("b in", "p%LLMM_SHIM_VAR%q", "100%", "a&b (x)", "a^b", "a!b", "한글")
+        args = ["one", "two words", "%LLMM_SHIM_VAR%"]
+        results = self.show_all([(args, folder) for folder in folders])
+        for folder, future in zip(folders, results, strict=True):
             with self.subTest(folder=folder):
-                self.assert_received(["one", "two words", "%LLMM_SHIM_VAR%"], folder)
+                self.check_received(future.result(), args)
 
     def test_multi_line_argument_to_a_program_reaches_it_unchanged(self) -> None:
         script = self.tmp / "show.py"
         script.write_bytes(SHOW_ARGS.encode("utf-8"))
         args = ["Do step one.\nThen do step two.", "a\r\nb"]
-        result = proc.run([PY, str(script)] + args)
+        result = proc.run([*LIGHT, str(script)] + args)
         self.assertTrue(result.ok, result)
         self.assertEqual(json.loads(result.stdout), args)
 
     @unittest.skipUnless(os.name == "nt", "only cmd.exe cuts the command line at a line break")
     def test_line_break_in_an_argument_to_a_shim_is_an_error_not_a_cut(self) -> None:
-        for text in ("Do step one.\nThen do step two.", "a\r\nb", "a\rb", "\n"):
+        texts = ("Do step one.\nThen do step two.", "a\r\nb", "a\rb", "\n")
+        results = self.show_all([(["run", "--agent", "llmm-worker", text], "bin") for text in texts])
+        for text, future in zip(texts, results, strict=True):
             with self.subTest(text=text):
-                result = self.show(["run", "--agent", "llmm-worker", text])
+                result = future.result()
                 self.assertIsNone(result.returncode)
                 self.assertFalse(result.ok)
                 self.assertFalse(result.timed_out)
@@ -552,7 +607,7 @@ class StdinTest(TempDirCase):
     def test_child_reading_stdin_returns_promptly(self) -> None:
         code = "import sys; data = sys.stdin.read(); print('read %d' % len(data))"
         started = time.monotonic()
-        result = proc.run([PY, "-c", code], timeout=30)
+        result = proc.run([*LIGHT, "-c", code], timeout=30)
         self.assertLess(time.monotonic() - started, 15)
         self.assertFalse(result.timed_out)
         self.assertTrue(result.ok, result)
@@ -561,13 +616,13 @@ class StdinTest(TempDirCase):
     def test_input_text_is_delivered(self) -> None:
         code = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
         text = "first line\n한글 second"
-        result = proc.run([PY, "-c", code], input_text=text, timeout=30)
+        result = proc.run([*LIGHT, "-c", code], input_text=text, timeout=30)
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout, text)
 
     def test_input_text_with_a_lone_surrogate_does_not_raise(self) -> None:
         code = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
-        result = proc.run([PY, "-c", code], input_text="a\udc80b", timeout=30)
+        result = proc.run([*LIGHT, "-c", code], input_text="a\udc80b", timeout=30)
         self.assertIsInstance(result, ProcResult)
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout, "a?b")
@@ -591,12 +646,17 @@ class TimeoutTest(TempDirCase):
         self.assertTrue(pid_file.is_file(), "the grandchild never started")
         return int(pid_file.read_text(encoding="utf-8"))
 
+    def run_timed(self, cmd: Any, pid_file: Path, **kwargs: Any) -> ProcResult:
+        """``proc.run`` with a limit that counts from the moment the grandchild wrote its pid."""
+        with mock.patch.object(proc, "time", GatedClock(pid_file)):
+            return proc.run(cmd, timeout=0.5, **kwargs)
+
     def test_timeout_keeps_the_output_captured_so_far(self) -> None:
         code = (
             "import sys, time; print('before', flush=True); print('warn', file=sys.stderr, flush=True); time.sleep(60)"
         )
         started = time.monotonic()
-        result = proc.run([PY, "-c", code], timeout=3)
+        result = proc.run([*LIGHT, "-c", code], timeout=1.0)
         self.assertLess(time.monotonic() - started, 20)
         self.assertTrue(result.timed_out)
         self.assertIsNone(result.returncode)
@@ -604,12 +664,12 @@ class TimeoutTest(TempDirCase):
         self.assertEqual(result.error, "")
         self.assertEqual(result.stdout, "before\n")
         self.assertEqual(result.stderr, "warn\n")
-        self.assertGreaterEqual(result.duration_s, 3)
+        self.assertGreaterEqual(result.duration_s, 1.0)
 
     def test_timeout_kills_the_grandchild_too(self) -> None:
         pid_file = self.tmp / "grandchild.pid"
         started = time.monotonic()
-        result = proc.run([PY, "-c", SPAWNER, str(pid_file)], timeout=5)
+        result = self.run_timed([*LIGHT, "-c", SPAWNER, str(pid_file)], pid_file)
         self.assertLess(time.monotonic() - started, 25)
         self.assertTrue(result.timed_out)
         self.assertIsNone(result.returncode)
@@ -621,7 +681,7 @@ class TimeoutTest(TempDirCase):
         script.write_text(SPAWNER, encoding="utf-8")
         pid_file = self.tmp / "grandchild.pid"
         started = time.monotonic()
-        result = proc.run('"%s" "%s" "%s"' % (PY, script, pid_file), shell=True, timeout=5)
+        result = self.run_timed('"%s" -I -S "%s" "%s"' % (PY, script, pid_file), pid_file, shell=True)
         self.assertLess(time.monotonic() - started, 25)
         self.assertTrue(result.timed_out)
         pid = self.read_pid(pid_file)
@@ -630,7 +690,7 @@ class TimeoutTest(TempDirCase):
     def test_timeout_kills_a_descendant_whose_parent_already_exited(self) -> None:
         pid_file = self.tmp / "detached.pid"
         started = time.monotonic()
-        result = proc.run([PY, "-c", DETACHER, str(pid_file)], timeout=5)
+        result = self.run_timed([*LIGHT, "-c", DETACHER, str(pid_file)], pid_file)
         self.assertLess(time.monotonic() - started, 25)
         self.assertTrue(result.timed_out)
         self.assertIsNone(result.returncode)
@@ -641,7 +701,7 @@ class TimeoutTest(TempDirCase):
         make_python_tool(self.tmp / "bin", PID_SLEEPER)
         pid_file = self.tmp / "tool.pid"
         started = time.monotonic()
-        result = proc.run([ARGS_TOOL, str(pid_file)], env=tool_env(self.tmp / "bin"), timeout=5)
+        result = self.run_timed([ARGS_TOOL, str(pid_file)], pid_file, env=tool_env(self.tmp / "bin"))
         self.assertLess(time.monotonic() - started, 25)
         self.assertTrue(result.timed_out)
         self.assertIsNone(result.returncode)
@@ -652,10 +712,10 @@ class TimeoutTest(TempDirCase):
         # The command itself exits at once; a process it left behind keeps stdout open.
         code = (
             "import subprocess, sys; "
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); print('started')"
+            "subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(20)']); print('started')"
         )
         started = time.monotonic()
-        result = proc.run([PY, "-c", code], timeout=60)
+        result = proc.run([*LIGHT, "-c", code], timeout=60)
         self.assertLess(time.monotonic() - started, 15)
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout, "started\n")
@@ -666,7 +726,7 @@ class StopTest(TempDirCase):
 
     def start_worker(self, pid_file: Path, outcomes: list[object], then: list[str] | None = None) -> threading.Thread:
         """A thread that runs SPAWNER and then, when given, the command ``then``; it records what ``run`` did."""
-        commands = [[PY, "-c", SPAWNER, str(pid_file)]] + ([then] if then else [])
+        commands = [[*LIGHT, "-c", SPAWNER, str(pid_file)]] + ([then] if then else [])
 
         def work() -> None:
             for cmd in commands:
@@ -700,7 +760,7 @@ class StopTest(TempDirCase):
         pid_file = self.tmp / "first.pid"
         marker = self.tmp / "second-ran.txt"
         outcomes: list[object] = []
-        thread = self.start_worker(pid_file, outcomes, then=[PY, "-c", "open(%r, 'w').close()" % str(marker)])
+        thread = self.start_worker(pid_file, outcomes, then=[*LIGHT, "-c", "open(%r, 'w').close()" % str(marker)])
         self.assertTrue(wait_for_pid(pid_file), "the grandchild never started")
         proc.kill_all()
         thread.join(15)
@@ -715,11 +775,11 @@ class StopTest(TempDirCase):
         proc.kill_all()
         thread.join(15)
         # The interrupted thread cleans up with commands of its own (git), and a later run starts new threads.
-        result = proc.run([PY, "-c", "print('caller')"], timeout=30)
+        result = proc.run([*LIGHT, "-c", "print('caller')"], timeout=30)
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout, "caller\n")
         outcomes: list[object] = []
-        later = threading.Thread(target=lambda: outcomes.append(proc.run([PY, "-c", "print('later')"], timeout=30)))
+        later = threading.Thread(target=lambda: outcomes.append(proc.run([*LIGHT, "-c", "print('later')"], timeout=30)))
         later.start()
         later.join(30)
         self.assertEqual([getattr(outcome, "stdout", outcome) for outcome in outcomes], ["later\n"])
@@ -763,7 +823,7 @@ class StopTest(TempDirCase):
         started = time.monotonic()
         with self.assertRaises(KeyboardInterrupt):
             sender.start()
-            proc.run([PY, "-c", SPAWNER, str(pid_file)], timeout=30)
+            proc.run([*LIGHT, "-c", SPAWNER, str(pid_file)], timeout=30)
             sender.join()
             time.sleep(1)  # an interrupt sent after run returned is taken here, inside the block
         sender.join()
@@ -772,10 +832,10 @@ class StopTest(TempDirCase):
         self.assertTrue(wait_gone(found[0]), "grandchild %d survived the interrupt" % found[0])
 
     def test_command_without_a_timeout_runs_to_its_end(self) -> None:
-        result = proc.run([PY, "-c", "import time; time.sleep(1); print('done')"])
+        result = proc.run([*LIGHT, "-c", "import time; time.sleep(0.4); print('done')"])
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout, "done\n")
-        self.assertGreaterEqual(result.duration_s, 1)
+        self.assertGreaterEqual(result.duration_s, 0.4)
 
 
 class TailTest(unittest.TestCase):

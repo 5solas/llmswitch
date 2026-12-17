@@ -1,12 +1,16 @@
 import asyncio
+import contextlib
+import io
 import json
 import os
+import runpy
 import socket
 import ssl
 import subprocess
 import sys
 import unittest
 import urllib.request
+import warnings
 from unittest import mock
 
 from llmswitch import __version__, daemon, exchange, server
@@ -76,7 +80,7 @@ class TestHttp(RelayCase):
     async def test_body_size_limit(self):
         self.assertEqual(exchange.MAX_BODY, 64 * 2**20)
         await self.start_relay()
-        text = "x" * 3_000_000
+        text = "1" * 3_000_000  # digits: the scan for Korean letters skips them quickly
         await self.post(chat("lead", text))
         self.assertEqual(self.upstream.calls[0].body["messages"][0]["content"], text)
         with mock.patch.object(exchange, "MAX_BODY", 1000):
@@ -311,16 +315,19 @@ class TestCompanyProxy(RelayCase):
 
 class TestMain(RelayCase):
     async def test_wrong_config_is_explained(self):
-        run = await asyncio.to_thread(
-            subprocess.run,
-            [sys.executable, "-X", "utf8", "-m", "llmswitch.server", "--config", str(self.home / "none.toml")],
-            capture_output=True,
-            encoding="utf-8",
-            timeout=60,
-        )
-        self.assertEqual(run.returncode, 2)
-        self.assertIn("설정 파일이 없습니다", run.stderr)
-        self.assertNotIn("Traceback", run.stderr)
+        # python -m llmswitch.server in this process: a new one would only import everything again
+        argv = ["llmswitch.server", "--config", str(self.home / "none.toml")]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            warnings.catch_warnings(),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            warnings.simplefilter("ignore", RuntimeWarning)  # the module is known already
+            runpy.run_module("llmswitch.server", run_name="__main__")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("설정 파일이 없습니다", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
 
     def test_binds_loopback_only(self):
         self.write_config()
@@ -330,35 +337,62 @@ class TestMain(RelayCase):
         config = made.call_args.args[0]
         self.assertEqual((config.host, config.port, config.access_log), ("127.0.0.1", 8791, False))
 
-    async def test_ctrl_c_stops_it_quietly(self):
+    async def test_runs_as_a_program_and_ctrl_c_stops_it_quietly(self):
         self.write_config()
+        # Three programs that do not depend on each other run at the same time: each one imports everything.
+        ctrl_c, started = await asyncio.gather(self.press_ctrl_c(), self.run_and_start_twice(), return_exceptions=True)
+        if isinstance(ctrl_c, BaseException):
+            raise ctrl_c
+        if isinstance(started, BaseException):
+            raise started
+        status, second = started
+        with self.subTest("ctrl_c"):
+            self.assertEqual(ctrl_c, (0, ""))
+        with self.subTest("start"):
+            self.assertEqual(status, (__version__, str(self.cfg_path)))
+        with self.subTest("port taken"):
+            self.assertEqual(second.returncode, 1)
+            self.assertIn("포트 %d" % self.taken, second.stderr)
+
+    async def press_ctrl_c(self):
         code = """
 import sys, threading, time, _thread
-from llmswitch.daemon import read_health
+from llmswitch import daemon
 from llmswitch.server import main
 port = int(sys.argv[1])
+daemon.CONNECT_TIMEOUT_S = 0.05  # a relay that is not yet up is not worth 0.5 s
 def press():
-    while read_health(port) is None:
-        time.sleep(0.1)
+    while daemon.read_health(port) is None:
+        time.sleep(0.02)
     _thread.interrupt_main()
 threading.Thread(target=press, daemon=True).start()
 sys.exit(main(sys.argv[2:], port=port))
 """
         command = [sys.executable, "-X", "utf8", "-c", code, str(free_port()), "--config", str(self.cfg_path)]
         run = await asyncio.to_thread(subprocess.run, command, capture_output=True, encoding="utf-8", timeout=60)
-        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        return run.returncode, run.stderr
 
-    async def test_runs_as_a_program(self):
-        self.write_config()
+    async def run_and_start_twice(self):
         port = free_port()
         code = "import sys; from llmswitch.server import main; sys.exit(main(sys.argv[2:], port=int(sys.argv[1])))"
         command = [sys.executable, "-X", "utf8", "-c", code, str(port), "--config", str(self.cfg_path)]
-        status = await asyncio.to_thread(daemon.start, self.cfg_path, port=port, command=command)
+        self.enterContext(mock.patch.object(daemon, "CONNECT_TIMEOUT_S", 0.05))  # a closed port costs 0.5 s
+        # A port that is taken needs no relay on it: any listener makes the second program fail at once.
         try:
-            self.assertEqual((status.version, status.config_path), (__version__, str(self.cfg_path)))
-            second = await asyncio.to_thread(subprocess.run, command, capture_output=True, encoding="utf-8", timeout=60)
-            self.assertEqual(second.returncode, 1)
-            self.assertIn("포트 %d" % port, second.stderr)
+            with socket.create_server(("127.0.0.1", 0)) as holder:
+                self.taken = holder.getsockname()[1]
+                taken_command = [*command[:5], str(self.taken), *command[6:]]
+                second = asyncio.to_thread(
+                    subprocess.run, taken_command, capture_output=True, encoding="utf-8", timeout=60
+                )
+                started = asyncio.to_thread(daemon.start, self.cfg_path, port=port, command=command)
+                # Wait for both calls, so that a failing one cannot leave the other one running.
+                second, status = await asyncio.gather(second, started, return_exceptions=True)
+            if isinstance(second, BaseException):
+                raise second
+            if isinstance(status, BaseException):
+                raise status
+            return (status.version, status.config_path), second
         finally:
             await asyncio.to_thread(daemon.stop, port=port)
 

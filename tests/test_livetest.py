@@ -129,11 +129,14 @@ def relay_off() -> RelayStatus:
 
 
 class LiveCase(unittest.TestCase):
+    late_s = 0.2  # the fake relay records after the end of its answer, so a look can be just before the record
+
     def setUp(self) -> None:
         self.relay = self.enterContext(FakeRelay())
         self.tools = FakeTools(self.relay)
         self.cfg = make_config()
-        self.enterContext(patch.object(livetest, "LATE_S", 0.3))
+        self.enterContext(patch.object(livetest, "LATE_S", self.late_s))
+        self.enterContext(patch.object(livetest, "POLL_S", 0.005))
         self.temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(tempfile, "tempdir", str(self.temporary)))
         self.installed = {"claude"}  # what the PATH lookup finds
@@ -156,6 +159,8 @@ class LiveCase(unittest.TestCase):
 
 
 class TestRunTools(LiveCase):
+    late_s = 0.005  # the fake tools record before they return, so only a missing record waits
+
     def run_tools(self, **options: Any) -> list[Finding]:
         options = {
             "run": self.tools,
@@ -485,11 +490,11 @@ class TestRunTools(LiveCase):
     def test_wrong_role_that_arrives_after_the_title(self) -> None:
         def fell_back(call: Call) -> ProcResult:  # the agent was not used
             self.relay.record("opencode", "quick", call.text)
-            threading.Timer(0.3, self.relay.record, ("opencode", "build", call.text)).start()
+            threading.Timer(0.05, self.relay.record, ("opencode", "build", call.text)).start()
             return call.result(answer("opencode", "서울"))
 
         self.tools.special["opencode", "quick"] = fell_back
-        with patch.object(livetest, "LATE_S", 1.5):
+        with patch.object(livetest, "LATE_S", 0.4):
             self.assertIn("build", self.only(self.run_tools(), WARN, "opencode: quick").detail)
 
     def test_answer_from_elsewhere_after_the_relay_failed(self) -> None:
@@ -577,11 +582,11 @@ class TestRunTools(LiveCase):
 
     def test_record_that_comes_a_little_late(self) -> None:
         def late(call: Call) -> ProcResult:
-            threading.Timer(0.1, self.relay.record, ("omo", "lead", call.text)).start()
+            threading.Timer(0.03, self.relay.record, ("omo", "lead", call.text)).start()
             return call.result("서울")
 
         self.tools.special["omo", "lead"] = late
-        with patch.object(livetest, "LATE_S", 5):
+        with patch.object(livetest, "LATE_S", 0.3):
             self.assert_fine(self.run_tools())
 
     def test_relay_that_stops_during_the_test(self) -> None:
@@ -685,7 +690,8 @@ class TestRunParallel(LiveCase):
         return findings
 
     def test_all_at_once_with_one_lead(self) -> None:
-        self.relay.delay_s = 0.6
+        self.relay.delay_s = 0.25
+        self.relay.hold_until = 24  # all of them are in the relay at once, however long the PC takes to send them
         findings = self.run_parallel(24)
         self.assert_fine(findings)
         self.assertEqual(self.relay.most_at_once, 24)
@@ -695,7 +701,7 @@ class TestRunParallel(LiveCase):
         self.assertEqual(len({body["messages"][-1]["content"] for body in self.relay.asked}), 24)
         self.assertIn("24개 중 24개", findings[0].detail)
         median, longest = (float(found) for found in re.findall(r"([\d.]+)초", findings[0].detail))
-        self.assertLessEqual(0.6, median)
+        self.assertLessEqual(self.relay.delay_s, median)
         self.assertLessEqual(median, longest)
         self.assertIn("최대 24개", findings[1].detail)
         self.assertIn("기다린 질문은 없습니다", findings[1].detail)
@@ -706,7 +712,8 @@ class TestRunParallel(LiveCase):
         self.assertEqual([int(float(found) * 2) for found in times], [1, 2], times)
 
     def test_waiting_requests_are_counted(self) -> None:
-        self.relay.delay_s = 0.4
+        self.relay.delay_s = 0.25
+        self.relay.hold_until = 6  # the first nemotron question keeps its slot until the others have arrived
         self.relay.slots["nemotron"] = 1  # for lead and two build
         findings = self.run_parallel(6)
         self.assert_fine(findings)
@@ -739,11 +746,11 @@ class TestRunParallel(LiveCase):
 
     def test_question_that_never_ends(self) -> None:
         self.relay.broken = {"gemma": "endless"}
-        with patch.object(livetest, "ANSWER_S", 0.5 - self.cfg.total_wait_s):
+        with patch.object(livetest, "ANSWER_S", 0.3 - self.cfg.total_wait_s):
             findings = [finding for finding in self.run_parallel(3) if finding.status != UNKNOWN]
         finding = self.only(findings, FAIL, "동시 질문 3개")
         self.assertIn("3개 중 2개", finding.detail)
-        self.assertIn("0.5초 안에 답이 끝나지 않았습니다", finding.detail)
+        self.assertIn("0.3초 안에 답이 끝나지 않았습니다", finding.detail)
 
     def test_no_answer_at_all(self) -> None:
         self.relay.broken = dict.fromkeys(self.relay.slots, "503")

@@ -5,23 +5,26 @@ from __future__ import annotations
 import re
 import socket
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from llmswitch import check, daemon
+from llmswitch import check, daemon, probe
 from llmswitch.bypass import installed_routes
 from llmswitch.check import compare_models, format_findings, run_checks
 from llmswitch.config import ROLES, TOOLS, Config, load_config
 from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
 from llmswitch.errors import InstallError
+from llmswitch.install.originals import UnreadableRecord, originals_dir
 from llmswitch.modelnames import closest, resembling, short_name
-from llmswitch.probe import TimeLimits
+from llmswitch.probe import Facts, TimeLimits
 from tests.fakes.fake_provider import FakeModel, FakeProvider
 
 KEY = "sk-very-secret-value"
@@ -113,8 +116,32 @@ def all_relayed(cfg: Config, tool: str) -> list[tuple[str, bool]]:
     return [("%s.model" % tool, True), ("%s.url" % tool, True)]
 
 
+class Started:
+    """A call that runs in a thread from the start of the module, so that its wait overlaps with the other tests."""
+
+    def __init__(self, call: Callable[[], list[Finding]]) -> None:
+        self._call = call
+        self._outcome: list[Finding] | BaseException = []
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            self._outcome = self._call()
+        except BaseException as exc:
+            self._outcome = exc
+
+    def result(self) -> list[Finding]:
+        self._thread.join()
+        if isinstance(self._outcome, BaseException):
+            raise self._outcome
+        return self._outcome
+
+
 class CheckCase(unittest.TestCase):
     def setUp(self) -> None:
+        # The default of 5 overflows when a check opens many connections at once; Windows then resends after 0.25 s.
+        self.enterContext(patch.object(ThreadingHTTPServer, "request_queue_size", 256))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "config.toml"
@@ -143,6 +170,7 @@ class CheckCase(unittest.TestCase):
             "relay": lambda: RelayStatus(True, "중계기가 실행 중입니다.", 1, "0.1.0", str(self.path)),
             "routes": all_relayed,
             "which": lambda name: name,  # every tool is on this PC
+            "outdated": lambda cfg, tools: {tool: False for tool in tools},  # as after `llm install`
         }
         findings = run_checks(load_config(self.path), **(options | changes))
         self.assertNotIn(KEY, format_findings(findings))
@@ -170,7 +198,7 @@ class CheckCase(unittest.TestCase):
 
 class TestHealthySetup(CheckCase):
     def test_fourteen_items_in_order_and_all_fine(self) -> None:
-        provider = self.serve(healthy())
+        provider = self.serve(healthy(**{name: FakeModel(first_delay_s=0.05) for name in IDS}))
         findings = self.run_checks()
         self.assert_fine(findings)
         self.assertEqual(list(dict.fromkeys(number(f) for f in findings)), list(range(1, 15)))
@@ -197,6 +225,23 @@ class TestHealthySetup(CheckCase):
 
 
 class TestAddressKeyAndConnection(CheckCase):
+    refused_port: Started
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """A closed port takes Windows 2 s to report as refused, which is the time of many other tests."""
+        folder = tempfile.TemporaryDirectory()
+        case = CheckCase("run_checks")
+        case.path = Path(folder.name) / "config.toml"
+        case.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
+
+        def run() -> list[Finding]:
+            with folder:
+                return case.run_checks()
+
+        cls.refused_port = Started(run)
+        cls.addClassCleanup(cls.refused_port.result)
+
     def test_placeholder_left_in_the_address(self) -> None:
         self.write(CONFIG % {"url": "http://CHANGE-ME:8000/v1"})
         finding = self.only(self.run_checks(), 1, FAIL, unknown=(3, 4, 5, 6, 7, 8, 9, 13))
@@ -261,8 +306,7 @@ class TestAddressKeyAndConnection(CheckCase):
                 self.assertNotIn("base_url", rejected.fix)
                 self.assertNotIn(wrong, format_findings(findings))
 
-        self.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
-        offline = self.only(self.run_checks(), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
+        offline = self.only(self.refused_port.result(), 3, FAIL, unknown=(4, 5, 6, 7, 8, 9, 13))
         self.assertIn("http://127.0.0.1:9/v1", offline.detail)
         self.assertRegex(offline.fix, r'\n  base_url = "')
         self.assertNotIn("setx", offline.fix)
@@ -309,15 +353,15 @@ class TestAddressKeyAndConnection(CheckCase):
                 provider.hang = (part,)
                 self.serve(provider)
                 started = time.monotonic()
-                findings = self.run_checks(limits=TimeLimits(models=1, chat=1, features=1))
-                self.assertLess(time.monotonic() - started, 5)
+                findings = self.run_checks(limits=TimeLimits(models=0.5, chat=0.5, features=0.5))
+                self.assertLess(time.monotonic() - started, 2.5)
                 self.only(findings, item, FAIL, unknown=unknown)
 
     def test_slow_feature_is_not_called_broken(self) -> None:
         provider = healthy()
         provider.hang = ("tools", "messages")
         self.serve(provider)
-        self.assert_unknown(self.run_checks(limits=TimeLimits(models=5, chat=5, features=1)), 6, 8)
+        self.assert_unknown(self.run_checks(limits=TimeLimits(models=1, chat=1, features=1)), 6, 8)
 
 
 class TestModels(CheckCase):
@@ -358,9 +402,106 @@ class TestModels(CheckCase):
                 self.follow(finding)
                 self.assert_fine(self.run_checks())
 
-    def test_context_that_shortens_every_tool_says_so(self) -> None:
+    def test_context_that_shortens_every_tool_says_why_and_warns_hermes(self) -> None:
         self.serve(healthy(gemma=FakeModel(context=65536)))
-        self.assertIn("46694", self.only(self.run_checks(), 5, FAIL).detail)  # (65536 - 16384) * 95 %
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("46694", finding.detail)  # (65536 - 16384) * 95 %
+        self.assertIn("여유", finding.detail)  # why it differs from the number the user typed
+        self.assertNotIn("(으)로", finding.detail)
+        self.assertIn("Hermes", finding.detail)
+        self.assertIn("64000", finding.detail)
+        self.assertIn("쓸 수 없", finding.fix)  # 65536 is too short for any output
+        self.assertIn("다른 도구", finding.fix)
+        self.assertIn("83753", finding.fix)  # what the server's owner is asked for
+        self.assertTrue(finding.fix.rstrip().endswith("llm install"), finding.fix)
+        self.assertEqual(finding.fix.count("llm install"), 1)
+        self.assertIn("65536에서", finding.detail)  # the number the reason is about
+
+    def test_tiny_output_is_not_offered(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=67400)))
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertNotIn("output = 31", finding.fix)
+        self.assertIn("쓸 수 없", finding.fix)
+
+    def test_lowered_context_leaves_no_trap_when_hermes_is_not_here(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=65536)))
+        findings = self.run_checks(which=lambda name: None if name == "hermes" else name)
+        finding = self.only([f for f in findings if f.status != SKIPPED], 5, FAIL)
+        self.assertNotIn("Hermes", finding.detail + finding.fix)
+
+    def test_lowered_context_names_the_output_that_keeps_hermes_going(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=70000)))
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("2631", finding.fix)  # 70000 - 67369: the longest answer that still gives 64000 to Hermes
+        self.assertIn("output = 2631", finding.fix)
+        self.assertNotIn("이 서버가 받는 길이", finding.fix)
+
+    def test_hermes_that_would_not_start_gets_the_context_that_is_enough(self) -> None:
+        self.serve(healthy())
+        self.edit("context = 262144\ntranslate", "context = 65536\ntranslate")
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("hermes", finding.title)
+        self.assertIn("시작하지 않", finding.detail)
+        self.assertIn("46694", finding.detail)
+        self.assertIn("83753", finding.fix)  # 16384 + 64000 / 95 %
+        self.assertIn("262144", finding.fix)  # what the server takes
+
+    def test_hermes_that_would_not_start_on_a_server_that_cannot_do_more(self) -> None:
+        self.serve(
+            healthy(nemotron=FakeModel(context=70000), gemma=FakeModel(context=70000), inkling=FakeModel(context=70000))
+        )
+        self.edit("context = 262144", "context = 70000")
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("2631", finding.fix)  # an output of 70000 - 67369 would do
+        self.assertIn("다른 도구", finding.fix)
+
+    def test_short_context_with_a_server_that_was_not_asked_still_gives_a_report(self) -> None:
+        self.write(CONFIG % {"url": "http://CHANGE-ME:8000/v1"})
+        self.edit("context = 262144", "context = 65536")
+        self.assertIn((1, FAIL), [(number(f), f.status) for f in self.run_checks()])
+        self.serve(healthy())
+        self.edit("context = 262144", "context = 65536")
+        self.assertIn((2, FAIL), [(number(f), f.status) for f in self.run_checks(env={})])
+
+    def test_server_that_tells_no_limit_is_not_quoted_as_having_one(self) -> None:
+        self.serve(
+            healthy(nemotron=FakeModel(context=None), gemma=FakeModel(context=None), inkling=FakeModel(context=None))
+        )
+        self.edit("context = 262144", "context = 65536")
+        text = " ".join(f.detail + f.fix for f in self.run_checks() if f.status in (WARN, FAIL))
+        self.assertIn("83753", text)  # what the context must be, with the present output
+        self.assertIn("서버 담당자", text)
+        self.assertNotIn("서버는 65536", text)
+        self.assertNotIn("받는 길이(65536)", text)
+        self.assertNotIn("쓸 수 없", text)
+
+    def test_one_silent_model_does_not_set_the_servers_limit(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=None)))
+        self.edit("context = 262144", "context = 65536")
+        self.edit("context = 65536\n\n[models.inkling]", "context = 90000\n\n[models.inkling]")
+        text = " ".join(f.detail + f.fix for f in self.run_checks() if f.status in (WARN, FAIL))
+        self.assertNotIn("서버는 90000", text)
+
+    def test_server_that_cannot_be_reached_is_not_quoted_as_having_a_limit(self) -> None:
+        self.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
+        self.edit("context = 262144", "context = 65536")
+        text = " ".join(f.detail + f.fix for f in self.run_checks() if number(f) == 5)
+        self.assertNotIn("서버는 65536", text)
+        self.assertNotIn("받는 길이(65536)", text)
+
+    def test_output_advice_says_where_to_type_it_and_ends_with_install(self) -> None:
+        self.serve(healthy(gemma=FakeModel(context=70000)))
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("output = 2631", finding.fix)
+        self.assertIn("없으면 추가", finding.fix)
+        self.assertNotIn("올리고", finding.fix)
+        self.assertTrue(finding.fix.rstrip().endswith("llm install"), finding.fix)
+
+    def test_hermes_that_is_not_on_this_pc_is_not_warned_of(self) -> None:
+        self.serve(healthy())
+        self.edit("context = 262144\ntranslate", "context = 65536\ntranslate")
+        findings = self.run_checks(which=lambda name: None if name == "hermes" else name)
+        self.assertEqual([f for f in findings if number(f) == 5 and f.status != OK], [])
 
     def test_context_too_short_for_any_tool_gives_no_line(self) -> None:
         # config.toml with "context = 16384" would be refused, because the longest answer is as long.
@@ -503,8 +644,8 @@ class TestFeatures(CheckCase):
         self.assert_fine(self.run_checks())
 
     def test_first_output_speed(self) -> None:
-        self.serve(healthy(inkling=FakeModel(first_delay_s=1.2)))
-        with patch.object(check, "SLOW_MS", 1000):
+        self.serve(healthy(inkling=FakeModel(first_delay_s=0.8)))
+        with patch.object(check, "SLOW_MS", 400):
             finding = self.only(self.run_checks(), 13, WARN)
         self.assertIn("inkling", finding.title)
         self.assertIn("\n  llm use no-inkling", finding.fix)
@@ -550,9 +691,38 @@ class TestFeatures(CheckCase):
 
 
 class TestRelayToolsAndEnvironment(CheckCase):
+    """These items never depend on what the server answers, so the server is asked once for all of them."""
+
+    facts: Facts
+    url: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        with patch.object(ThreadingHTTPServer, "request_queue_size", 256):
+            provider = healthy()
+            provider.__enter__()
+        cls.addClassCleanup(provider.__exit__)
+        cls.url = provider.base_url
+        original = probe.probe
+
+        async def ask(*args: Any) -> Facts:
+            cls.facts = await original(*args)
+            return cls.facts
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(probe, "probe", ask):
+            case = CheckCase("run_checks")
+            case.path = Path(folder) / "config.toml"
+            case.write(CONFIG % {"url": cls.url})
+            case.run_checks()
+
     def setUp(self) -> None:
         super().setUp()
-        self.serve(healthy())
+        self.write(CONFIG % {"url": self.url})
+
+        async def known(*args: Any) -> Facts:
+            return self.facts
+
+        self.enterContext(patch.object(probe, "probe", known))
 
     def test_relay_off(self) -> None:
         finding = self.only(self.run_checks(relay=lambda: RelayStatus(False, "꺼져 있습니다.")), 10, FAIL)
@@ -583,6 +753,40 @@ class TestRelayToolsAndEnvironment(CheckCase):
         finding = self.only(self.run_checks(routes=routes), 11, FAIL, unknown=(14,))
         self.assertIn("omp", finding.title)
         self.assertIn("\n  llm install", finding.fix)
+
+    def test_settings_older_than_config_toml(self) -> None:
+        finding = self.only(
+            self.run_checks(outdated=lambda cfg, tools: {tool: tool == "omp" for tool in tools}), 11, WARN
+        )
+        self.assertIn("omp", finding.title)
+        self.assertIn("config.toml과 다릅니다", finding.detail)
+        self.assertIn("\n  llm install", finding.fix)
+
+    def test_settings_that_cannot_be_compared(self) -> None:
+        self.assert_unknown(self.run_checks(outdated=lambda cfg, tools: {tool: None for tool in tools}), 11)
+
+    def test_damaged_install_record_gives_one_line_and_no_crash(self) -> None:
+        def damaged(cfg: Config, tools: Any) -> dict[str, bool | None]:
+            raise UnreadableRecord(originals_dir() / "index.json", damaged=False)
+
+        findings = self.run_checks(outdated=damaged)
+        self.assert_unknown(findings, 11)
+        self.assertEqual(len([f for f in findings if number(f) == 11]), 1)
+        self.assertNotIn("설치되어 있습니다", format_findings(findings))
+
+    def test_damaged_install_record_does_not_advise_a_command_that_stops(self) -> None:
+        def damaged(cfg: Config, tools: Any) -> dict[str, bool | None]:
+            raise UnreadableRecord(originals_dir() / "index.json", damaged=False)
+
+        def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
+            return [("model", False)] if tool == "omp" else all_relayed(cfg, tool)
+
+        findings = [f for f in self.run_checks(outdated=damaged, routes=routes) if number(f) == 11]
+        self.assertNotIn("\n  llm install", " ".join(f.fix for f in findings))
+        findings = self.run_checks(outdated=damaged, routes=lambda cfg, tool: [("model", False)])
+        text = " ".join(f.detail + f.fix for f in findings if number(f) == 11)
+        self.assertIn("설치 기록", text)
+        self.assertNotIn("\n  llm install", text)
 
     def test_tool_that_is_not_on_this_pc_is_skipped(self) -> None:
         def routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
@@ -812,7 +1016,8 @@ class TestCompareModels(CheckCase):
         self.assertIn("46694", half.detail)  # (65536 - 16384) * 95 %: what every tool would be limited to
 
     def test_unreachable_server(self) -> None:
-        self.write(CONFIG % {"url": "http://127.0.0.1:9/v1"})
+        # Nothing can connect to 0.0.0.0: Windows says so at once, while a closed port takes 2 s to be given up on.
+        self.write(CONFIG % {"url": "http://0.0.0.0:9/v1"})
         findings = self.compare()
         self.assertEqual([f.status for f in findings], [FAIL])
         self.assertIn("base_url", findings[0].fix)

@@ -297,7 +297,7 @@ class TestTranslatorTrouble(TranslationCase):
     async def test_slow_translator(self):
         self.translate = self.translate_never
         await self.start_relay(total_wait_s=5)
-        with mock.patch.dict(DEFAULT_TRANSLATION["input"], {"timeout_s": 0.2}), self.assertLogs("llmswitch"):
+        with mock.patch.dict(DEFAULT_TRANSLATION["input"], {"timeout_s": 0.1}), self.assertLogs("llmswitch"):
             response = await self.post(chat("nemotron", QUESTION))
         self.assertEqual((response.status_code, users(self.asked[0])), (200, [QUESTION]))
         self.assertEqual((await self.record())["input"], "failed")
@@ -443,16 +443,16 @@ class TestTimeAndSlots(TranslationCase):
 
         async def translate(call: Call) -> None:
             slots.append(self.slots_used())
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(0.35)
             await self.translate_well(call)
 
         self.translate = translate
-        await self.start_relay(first_output_timeout_s=0.4, total_wait_s=5)
+        await self.start_relay(first_output_timeout_s=0.15, total_wait_s=5)
         self.assertEqual((await self.post(chat("lead", QUESTION))).headers["x-llmswitch-model"], "nemotron")
         self.assertEqual(slots, [0])
         record = await self.record()
-        self.assertGreaterEqual(record["first_ms"], 590)
-        self.assertLess(record["wait_ms"], 300)
+        self.assertGreaterEqual(record["first_ms"], 340)
+        self.assertLess(record["wait_ms"], 175)
 
     async def test_waiting_for_the_translator_is_shown_and_recorded(self):
         release = asyncio.Event()
@@ -465,7 +465,7 @@ class TestTimeAndSlots(TranslationCase):
         await self.start_relay()
         asking = [asyncio.create_task(self.post(chat("build", "%d번 질문입니다." % n))) for n in range(6)]
         await wait_until(lambda: len(self.sources) == 4)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.2)
         status = (await self.client.get("/api/status")).json()
         waiting = {model["name"]: model["waiting"] for model in status["models"]}
         self.assertEqual(waiting, {"nemotron": 0, "gemma": 2, "inkling": 0})
@@ -474,13 +474,13 @@ class TestTimeAndSlots(TranslationCase):
         await self.record()
         waits = sorted(record["wait_ms"] for record in self.relay.records.recent(6))
         self.assertLess(waits[3], 100)
-        self.assertGreaterEqual(waits[4], 250)
+        self.assertGreaterEqual(waits[4], 150)
         status = (await self.client.get("/api/status")).json()
         self.assertEqual({model["waiting"] for model in status["models"]}, {0})
 
     async def test_translating_counts_toward_the_total_wait(self):
         self.translate = self.translate_never
-        await self.start_relay(total_wait_s=0.5)
+        await self.start_relay(total_wait_s=0.2)
         started = time.monotonic()
         with self.assertLogs("llmswitch", "WARNING"):
             response = await self.post(chat("lead", QUESTION))
@@ -505,23 +505,24 @@ class TestTimeAndSlots(TranslationCase):
             self.assertEqual({record["input"] for record in self.relay.records.recent(24)}, {"translated"})
 
     async def test_a_long_queue_leaves_the_model_time_and_the_translator_usable(self):
-        self.translate_after(0.6)
-        await self.start_relay(total_wait_s=3)
+        self.translate_after(0.1)
+        with mock.patch.dict(DEFAULT_TRANSLATION["input"], {"parallel": 2}):
+            await self.start_relay(total_wait_s=1.5)
         with (
-            mock.patch.dict(DEFAULT_TRANSLATION["input"], {"timeout_s": 1.0}),
+            mock.patch.dict(DEFAULT_TRANSLATION["input"], {"timeout_s": 0.5}),
             self.assertLogs("llmswitch", "WARNING") as logs,
         ):
-            answers = await asyncio.gather(*(self.post(chat("build", "%d번 질문입니다." % n)) for n in range(24)))
+            answers = await asyncio.gather(*(self.post(chat("build", "%d번 질문입니다." % n)) for n in range(36)))
             self.assertEqual({response.status_code for response in answers}, {200})
             await self.record()
-            results = [record["input"] for record in self.relay.records.recent(24)]
+            results = [record["input"] for record in self.relay.records.recent(36)]
             self.assertEqual(set(results), {"translated", "failed"})
             self.assertIn("밀려", logs.output[0])
             await self.post(chat("nemotron", QUESTION))
             self.assertEqual((await self.record())["input"], "translated")
 
     async def test_same_question_at_the_same_time_is_translated_once(self):
-        self.translate_after(0.2)
+        self.translate_after(0.1)
         await self.start_relay()
         await asyncio.gather(*(self.post(chat("build", QUESTION)) for _ in range(6)))
         self.assertEqual(self.sources, [QUESTION])

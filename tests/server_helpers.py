@@ -16,6 +16,7 @@ from unittest import mock
 
 import httpx
 import uvicorn
+import uvicorn.server
 
 from llmswitch.config import data_dir, load_config
 from llmswitch.relay import Relay
@@ -23,6 +24,7 @@ from llmswitch.server import create_app
 from llmswitch.state import State
 from tests.fakes.fake_model_server import FakeModelServer
 
+SSL_CONTEXT = httpx.create_ssl_context()  # the relay's own client only speaks plain http, so one is enough
 KEY_ENV = "LLMSWITCH_TEST_KEY"
 KEY = "sk-test-VERYSECRETVALUE"
 NAMES = ["lead", "build", "quick", "review", "nemotron", "gemma", "inkling"]
@@ -87,6 +89,18 @@ def content_of(payload: bytes) -> str:
     return text
 
 
+class QuickAsyncio:
+    """What uvicorn sees as asyncio: its fixed waits of 0.1 s (between looks at "should exit", before it closes
+    connections) are 10 ms, so that a relay starts and stops quickly. Everything else is asyncio itself."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+    @staticmethod
+    async def sleep(delay: float) -> None:
+        await asyncio.sleep(delay / 10)
+
+
 class RelayCase(unittest.IsolatedAsyncioTestCase):
     """Starts ``self.upstream``; ``await self.start_relay(...)`` starts the relay in front of it."""
 
@@ -118,10 +132,14 @@ class RelayCase(unittest.IsolatedAsyncioTestCase):
     async def start_relay(self, **values: Any) -> None:
         self.write_config(**values)
         state = State.load(data_dir() / "state.json", load_config(self.cfg_path))
-        app = create_app(self.cfg_path, state)
+        with mock.patch.object(httpx, "create_ssl_context", lambda *args, **kwargs: SSL_CONTEXT):
+            app = create_app(self.cfg_path, state)
         self.relay: Relay = app.state.relay
         config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="critical", access_log=False)
-        config.timeout_graceful_shutdown = 1
+        config.timeout_graceful_shutdown = 0.3  # ty: ignore[invalid-assignment]
+        patcher = mock.patch.object(uvicorn.server, "asyncio", QuickAsyncio())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.server = uvicorn.Server(config)
         self.serving = asyncio.create_task(self.server.serve())
         self.addAsyncCleanup(self.stop_relay)
@@ -129,7 +147,7 @@ class RelayCase(unittest.IsolatedAsyncioTestCase):
         port = self.server.servers[0].sockets[0].getsockname()[1]
         limits = httpx.Limits(max_connections=None)
         self.client = httpx.AsyncClient(
-            base_url="http://127.0.0.1:%d" % port, trust_env=False, timeout=30, limits=limits
+            base_url="http://127.0.0.1:%d" % port, trust_env=False, timeout=30, limits=limits, verify=False
         )
 
     async def stop_relay(self) -> None:
