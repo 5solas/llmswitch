@@ -18,7 +18,9 @@
 
    첫 명령이 파일을 찾지 못했다고 나오면 `winget install --id=astral-sh.uv -e`로 uv를 설치합니다. 설치한 뒤 명령 창을 닫고 새로 엽니다. 열려 있던 창은 uv를 모릅니다. 그다음 위 세 명령을 처음부터 다시 입력합니다.
 
-2. 나온 두 경로를 따옴표 안에 넣어 실행합니다. `dist\llmswitch-offline.zip`이 만들어집니다. 키, `config.toml`, 사용 기록은 들어가지 않습니다.
+   첫 명령이 `scoop\shims`가 들어 있는 경로를 보여주면, 그 파일은 쓸 수 없습니다. `scoop prefix uv`가 알려주는 폴더의 `uv.exe`를 2번에서 씁니다.
+
+2. 나온 두 경로를 따옴표 안에 넣어 실행합니다. `dist\llmswitch-offline.zip`이 만들어집니다. 키, `config.toml`, 사용 기록은 들어가지 않습니다. 내려받다가 네트워크 오류로 멈추면 같은 명령을 다시 실행합니다.
 
    ```
    uv run python scripts\make-offline-bundle.py --uv "uv.exe 경로" --python "python.exe 경로"

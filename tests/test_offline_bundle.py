@@ -151,6 +151,27 @@ class TestContent(BundleTest):
         for name in private:
             self.assertIn(name, self.output)
 
+    def test_the_test_certificate_stays_out_and_is_not_called_private(self) -> None:
+        certificate = "tests/fakes/localhost.pem"
+        self.write(certificate, "test certificate")
+        self.write("tests/fakes/fake_provider.py", "code")
+        self.tracked += [certificate, "tests/fakes/fake_provider.py"]
+        self.assertEqual(self.make(), 0, self.output)
+        self.assertNotIn("llmswitch/" + certificate, self.names())
+        self.assertIn("llmswitch/tests/fakes/fake_provider.py", self.names())
+        mention = [line for line in self.output.splitlines() if certificate in line]
+        self.assertEqual(len(mention), 1, self.output)
+        self.assertIn("시험용 인증서", mention[0])
+        self.assertNotIn("개인 파일", mention[0])
+
+    def test_other_pem_files_stay_in(self) -> None:
+        self.write("cacert.pem", "roots", self.python_folder() / "Lib" / "site-packages" / "certifi")
+        self.tracked.append("docs/other.pem")
+        self.write("docs/other.pem", "public")
+        self.assertEqual(self.make("--python", str(self.python_folder())), 0, self.output)
+        self.assertIn("llmswitch/offline/python/Lib/site-packages/certifi/cacert.pem", self.names())
+        self.assertIn("llmswitch/docs/other.pem", self.names())
+
     def test_a_key_inside_a_file_stops_everything_and_is_not_shown(self) -> None:
         self.write("llmswitch/cli.py", "key = '%s'" % KEY)
         self.assertNotEqual(self.make(key=KEY), 0)
@@ -332,6 +353,19 @@ class TestInstructions(BundleTest):
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
         self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))
         self.assertRegex(raw.decode("utf-8-sig"), "[가-힣]")
+
+
+class TestGuideMarks(unittest.TestCase):
+    """The guide says that the marks 3 and 4 stand once for each of the three models."""
+
+    def test_marks_stand_on_every_model(self) -> None:
+        text = (Path(__file__).resolve().parent.parent / "config.example.toml").read_text(encoding="utf-8")
+        for mark in ("\u2462", "\u2463"):
+            self.assertEqual(3, len(re.findall("#.*%s" % mark, text, re.M)), mark)
+
+    def test_guide_names_the_hermes_minimum(self) -> None:
+        text = (Path(__file__).resolve().parent.parent / "docs" / "company-setup.md").read_text(encoding="utf-8")
+        self.assertIn("84000", text)
 
 
 if __name__ == "__main__":
