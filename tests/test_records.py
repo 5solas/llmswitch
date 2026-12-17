@@ -35,7 +35,7 @@ class TestRecords(unittest.TestCase):
         self.assertEqual(
             list(self.records.recent(1)[0]),
             "ts id tool requested role model upstream_model fallback_from status error wait_ms first_ms total_ms "
-            "out_tokens input answer hangul_left skipped history_uncached canary".split(),
+            "out_tokens input answer hangul_left skipped history_uncached canary tools".split(),
         )
 
     def test_daily_file(self):

@@ -3,6 +3,7 @@ import json
 import time
 import unittest
 from collections.abc import Awaitable, Callable
+from typing import Any
 from unittest import mock
 
 from llmswitch import exchange, health
@@ -34,6 +35,20 @@ async def cut_off(call: Call) -> None:
 
 
 class TestRouting(RelayCase):
+    async def test_record_says_whether_tools_were_offered(self):
+        await self.start_relay()
+        tool = {"type": "function", "function": {"name": "read", "parameters": {}}}
+        cases: list[tuple[dict[str, Any], bool]] = [
+            ({"tools": [tool]}, True),
+            ({}, False),
+            ({"tools": []}, False),
+            ({"tools": None}, False),
+        ]
+        for fields, wanted in cases:
+            with self.subTest(fields=fields):
+                await self.post(chat("build", **fields))
+                self.assertIs((await self.record())["tools"], wanted)
+
     async def test_role_change_applies_to_next_request(self):
         go_on = asyncio.Event()
 

@@ -86,11 +86,12 @@ def _part(event: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 COMMANDS = {
-    # A title. The installed source skips it for a single question, but that was not measured, and nothing in a
-    # record tells it from the question, so one request to "quick" does not count as proof.
+    # A title. The installed source skips it for a single question, but that was not measured. A record tells it
+    # from the question only by `tools` (the question offers tools, a title does not); without that, one request to
+    # "quick" does not count as proof.
     "hermes": ToolCommand(_hermes, _any_text, side_requests=1),
     "omo": ToolCommand(_omo, _any_text),
-    "opencode": ToolCommand(_opencode, _opencode_text, side_requests=1),  # a title
+    "opencode": ToolCommand(_opencode, _opencode_text, side_requests=1),  # a title, without tools
     "omp": ToolCommand(_omp, _omp_text),
     "claude": ToolCommand(_claude, _claude_text, ("lead", "build", "quick"), starts="claude"),
 }

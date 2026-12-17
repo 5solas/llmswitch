@@ -205,6 +205,7 @@ class Exchange:
         canaries = _CANARY_RE.findall(raw)
         if canaries:  # the newest message comes last
             self._rec.canary = canaries[-1].decode("ascii")
+        self._rec.tools = bool(body.get("tools"))
         requested = body.get("model")
         if not isinstance(requested, str):
             raise _Refused(400, "요청에 모델 이름(model)이 없습니다.")

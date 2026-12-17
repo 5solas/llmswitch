@@ -381,6 +381,77 @@ class TestRunTools(LiveCase):
                 self.assertIn("구분", finding.detail)
                 self.assertIn("\n  llm check", finding.fix)
 
+    def quick_status(self, tool: str) -> str:
+        findings = {finding.title: finding for finding in self.run_tools()}
+        return findings["%s: quick" % tool].status
+
+    def asked_with_tools(self, call: Call, tools: bool | None = True) -> ProcResult:
+        """The title (no tools) and the question itself, both to quick; ``tools`` None: an older relay."""
+        self.relay.record(call.tool, "quick", call.text)
+        extra = {} if tools is None else {"tools": tools}
+        self.relay.record(call.tool, "quick", call.text, **extra)
+        return call.result(answer(call.tool, "서울"))
+
+    def test_quick_question_that_offered_tools_is_the_question(self) -> None:
+        for tool in WITH_TITLE:
+            with self.subTest(tool=tool):
+                self.tools.special = {(tool, "quick"): lambda call: self.asked_with_tools(call)}
+                self.assertEqual(self.quick_status(tool), OK)
+
+    def test_single_quick_request_with_tools_is_the_question(self) -> None:
+        def only_question(call: Call) -> ProcResult:
+            self.relay.record(call.tool, "quick", call.text, tools=True)
+            return call.result(answer(call.tool, "서울"))
+
+        for tool in WITH_TITLE:
+            with self.subTest(tool=tool):
+                self.tools.special = {(tool, "quick"): only_question}
+                self.assertEqual(self.quick_status(tool), OK)
+
+    def test_title_without_tools_is_still_not_proof(self) -> None:
+        def title(call: Call) -> ProcResult:
+            self.relay.record(call.tool, "quick", call.text, tools=False)
+            return call.result(answer(call.tool, "서울"))
+
+        for tool in WITH_TITLE:
+            with self.subTest(tool=tool):
+                self.tools.special = {(tool, "quick"): title}
+                finding = self.only(self.run_tools(), UNKNOWN, "%s: quick" % tool)
+                self.assertIn("무해", finding.detail)
+                self.assertIn("llm check의 14번", finding.detail)
+                self.assertIn("llm check", finding.fix)
+                self.assertNotIn("어느 설정", finding.fix)
+
+    def test_failed_question_is_a_bypass_even_when_the_title_succeeded(self) -> None:
+        def both(call: Call) -> ProcResult:
+            self.relay.record(call.tool, "quick", call.text, tools=False)
+            self.relay.record(call.tool, "quick", call.text, tools=True, status=503, error="서버 오류 503")
+            return call.result(answer(call.tool, "서울"))
+
+        for tool in WITH_TITLE:
+            with self.subTest(tool=tool):
+                self.tools.special = {(tool, "quick"): both}
+                finding = self.only(self.run_tools(), FAIL, "%s: quick" % tool)
+                self.assertIn("우회", finding.detail)
+                self.assertIn("서버 오류 503", finding.detail)
+
+    def test_title_with_tools_flag_false_does_not_hide_a_bypass(self) -> None:
+        def title(call: Call) -> ProcResult:
+            self.relay.record(call.tool, "quick", call.text, tools=False)
+            return call.result(answer(call.tool, "서울"))
+
+        for tool in WITH_TITLE:
+            for role in ("lead", "build", "review"):
+                with self.subTest(tool=tool, role=role):
+                    self.tools.special = {(tool, role): title}
+                    self.assertIn("우회", self.only(self.run_tools(), FAIL, "%s: %s" % (tool, role)).detail)
+
+    def test_record_without_the_field_behaves_as_before(self) -> None:
+        for tool in WITH_TITLE:
+            with self.subTest(tool=tool):
+                self.tools.special = {(tool, "quick"): lambda call: self.asked_with_tools(call, None)}
+                self.assertEqual(self.quick_status(tool), OK)
+
     def test_failed_title_does_not_count(self) -> None:
         def behave(call: Call) -> ProcResult:
             self.relay.record(call.tool, "quick", call.text, status=503, error="제목 요청이 실패했습니다.")
@@ -563,6 +634,10 @@ class TestRunTools(LiveCase):
         self.assertEqual([finding.status for finding in findings], [OK, UNKNOWN, UNKNOWN])
         self.assertIn("40초", findings[1].detail)
         self.assertIn("\n  llm test", findings[1].fix)
+        # No earlier question had a problem, so the advice must not only point at "the problem above".
+        self.assertLess(findings[1].fix.index("llm check"), findings[1].fix.index("llm test"))
+        self.assertIn("없으면", findings[1].fix)
+        self.assertNotIn("앞에 나온", findings[1].fix)
 
     def test_last_run_gets_only_what_is_left(self) -> None:
         now = [0.0]

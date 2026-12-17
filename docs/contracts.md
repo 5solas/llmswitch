@@ -88,10 +88,10 @@ running relay through this API and edits `state.json` directly (through `State`)
  "seen": [{"tool": "omo", "role": "build", "last_ts": null}],
  "recent": [{"ts": 0.0, "id": "", "tool": "", "requested": "", "role": null, "model": "", "upstream_model": "",
              "fallback_from": null, "status": 200, "error": "", "wait_ms": 0, "first_ms": 0, "total_ms": 0,
-             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0, "canary": ""}]}
+             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0, "canary": "", "tools": false}]}
 ```
 `waiting` of the translator model includes the translations that wait for one of its 4 slots, and `wait_ms` the time a
-question spent there. `recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
+question spent there, except when the tool hung up during that wait. `recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
 `"" korean corrected failed not-checked`. `warnings` covers config problems, translation failures, Korean left over,
 a changed config that needs `llm install`, routes that bypass the relay, and tool settings that could not be checked; not
 slowness (the page shows that itself). `seen` and `median_first_ms`: last use since the start, and the last hour only.

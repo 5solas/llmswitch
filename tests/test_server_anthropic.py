@@ -50,6 +50,16 @@ def step(number: int) -> list[dict[str, Any]]:
 
 
 class TestRequest(ClaudeCase):
+    async def test_record_says_whether_tools_were_offered(self):
+        await self.start_relay()
+        tool = {"name": "Read", "description": "", "input_schema": {"type": "object"}}
+        cases: list[tuple[dict[str, Any], bool]] = [({"tools": [tool]}, True), ({}, False), ({"tools": []}, False)]
+        for fields, wanted in cases:
+            with self.subTest(fields=fields):
+                response = await self.ask(ask("build", **fields))
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIs((await self.record())["tools"], wanted)
+
     async def test_what_the_server_gets(self):
         await self.start_relay()
         body = ask("build", max_tokens=32000, thinking={"type": "adaptive"}, output_config={"effort": "low"})

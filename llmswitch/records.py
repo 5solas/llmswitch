@@ -50,6 +50,7 @@ class Record:
     skipped: int = 0
     history_uncached: int = 0
     canary: str = ""  # the marker `llm test` put into its question
+    tools: bool = False  # the request offered tools to the model; nothing of the tools themselves is kept
 
 
 class Records:
