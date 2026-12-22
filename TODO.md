@@ -9,9 +9,8 @@ llmswitch는 여러 AI 도구(Hermes, omo, opencode2, omp, Claude Code)가 쓰�
 
 | 브랜치 | 내용 |
 |---|---|
-| `main` | 뼈대와 계획서만 있음. 아직 아무것도 합치지 않음 |
-| `build-v1` | 구현과 최종 수정 전체. 테스트 1,188개 통과 |
-| `task/final`, `task/company` | 모두 `build-v1`에 합침. 더 할 일 없음 |
+| `build-v1` | 구현과 최종 수정 전체. 지금 일하는 곳 |
+| `main` | `build-v1`과 같음 |
 
 ## 먼저 읽을 것 (순서대로)
 
@@ -24,8 +23,8 @@ llmswitch는 여러 AI 도구(Hermes, omo, opencode2, omp, Claude Code)가 쓰�
 ## 지금 상태 확인
 
 ```sh
-git log --oneline build-v1..task/final
-git -C .worktrees/final status --short      # 저장하지 않은 수정이 있는지
+git log --oneline main..build-v1
+git status --short      # 저장하지 않은 수정이 있는지
 ```
 
 저장하지 않은 수정이 있고 계속 바뀐다면 다른 작업자가 아직 일하는 중입니다. 같은 폴더를 동시에 고치지 마세요.
@@ -76,9 +75,12 @@ A14~A16(구조 정리)은 **이번에 고치지 않기로** 했습니다.
 
 ### 4. 마무리
 
-- [ ] 사용자에게 물어볼 것: `build-v1`을 `main`에 합칠지, 다시 푸시할지
+- [x] `build-v1`을 `main`에 합치고 푸시 (`ce3fcfb`)
 - [ ] 아래 "결정한 것"과 "나중에"를 마지막 보고에 모두 적기
-- [ ] 끝난 작업 폴더와 브랜치 정리 (`.worktrees/final`, `.worktrees/company`), 이 문서와 `docs/handoff/` 삭제
+- [x] 끝난 작업 폴더와 로컬 브랜치 정리
+- [x] 두 모델이 모두 실패해도 `lead`, `build`, `review`가 Gemma로 넘어가지 않게 함 (`fallback`에서 뺌). 대체를 끄는 방법(`fallback = []`)을 README에 적음
+- [x] GitHub에 남은 `task/final` 브랜치 삭제
+- [ ] 이 문서와 `docs/handoff/` 삭제. 회사 서버에서 확인하는 동안은 남겨 둠
 
 ## 명령
 
