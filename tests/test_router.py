@@ -6,10 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from llmswitch.config import load_config
 from llmswitch.health import Health
 from llmswitch.router import NAMES, Route, UnknownModel, resolve
 from llmswitch.state import State
 from tests.routing_helpers import make_config
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.toml"
 
 
 class TestResolve(unittest.TestCase):
@@ -33,6 +36,21 @@ class TestResolve(unittest.TestCase):
         self.assertEqual(self.resolve("lead").role, "lead")
         self.assertEqual(self.resolve("inkling").candidates, ["inkling"])
         self.assertIsNone(self.resolve("inkling").role)
+
+    def test_example_never_moves_real_work_to_gemma(self) -> None:
+        """Gemma repeated a refused command without end when it had to edit files (README, known limits)."""
+        self.cfg = load_config(EXAMPLE)
+        for preset in self.cfg.presets:
+            self.state.use_preset(preset)
+            for role in ("lead", "build", "review"):
+                with self.subTest(preset=preset, role=role):
+                    self.assertNotIn("gemma", self.resolve(role).candidates)
+            self.assertEqual(self.resolve("quick").candidates, ["gemma", "nemotron", "inkling"])
+
+    def test_empty_fallback_leaves_only_the_assigned_model(self) -> None:
+        self.cfg = make_config(fallback=[])
+        self.break_model("inkling")
+        self.assertEqual(self.resolve("lead").candidates, ["inkling"])
 
     def test_direct_name_survives_preset_change(self) -> None:
         self.state.use_preset("nemotron")

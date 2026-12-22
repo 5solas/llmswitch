@@ -11,6 +11,7 @@ from llmswitch.config import data_dir
 from tests.fakes.fake_model_server import Call, answer_ok, delta, finish
 from tests.server_helpers import NAMES, RelayCase, chat, content_of, wait_until
 
+FALLBACK = 'fallback = ["nemotron", "inkling", "gemma"]'
 BUSY = {"error": {"message": "overloaded", "type": "server_error", "code": 503}}
 
 
@@ -35,6 +36,12 @@ async def cut_off(call: Call) -> None:
 
 
 class TestRouting(RelayCase):
+    def turn_fallback_off(self) -> None:
+        """What the README says to do while the relay runs."""
+        text = self.cfg_path.read_text(encoding="utf-8")
+        self.assertIn(FALLBACK, text)
+        self.cfg_path.write_text(text.replace(FALLBACK, "fallback = []"), encoding="utf-8")
+
     async def test_record_says_whether_tools_were_offered(self):
         await self.start_relay()
         tool = {"type": "function", "function": {"name": "read", "parameters": {}}}
@@ -91,6 +98,31 @@ class TestRouting(RelayCase):
         self.assertEqual((response.status_code, response.json()), (503, BUSY))
         self.assertEqual(self.upstream.models_called(), ["inkling"])
         self.assertIsNone((await self.record())["fallback_from"])
+
+    async def test_empty_fallback_turns_replacing_off_from_the_next_request(self):
+        self.upstream.answer = failing(nemotron=503)
+        await self.start_relay()
+        self.assertEqual(content_of((await self.post(chat("lead"))).content), "from inkling")
+        self.turn_fallback_off()
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                self.upstream.calls.clear()
+                response = await self.post(chat("lead", stream=stream))
+                self.assertEqual((response.status_code, response.json()), (503, BUSY))
+                self.assertEqual(self.upstream.models_called(), ["nemotron"])
+                self.assertIsNone((await self.record())["fallback_from"])
+
+    async def test_empty_fallback_waits_for_a_slow_model(self):
+        async def slow(call: Call) -> None:
+            await asyncio.sleep(0.5)
+            await answer_ok(call)
+
+        self.upstream.answer = slow
+        await self.start_relay(first_output_timeout_s=0.1)
+        self.turn_fallback_off()
+        response = await self.post(chat("lead"))
+        self.assertEqual(content_of(response.content), "from nemotron")
+        self.assertEqual(self.upstream.models_called(), ["nemotron"])
 
     async def test_statuses_that_move_on_and_that_do_not(self):
         await self.start_relay()

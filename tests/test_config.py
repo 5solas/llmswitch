@@ -86,7 +86,7 @@ class LoadTest(ConfigCase):
             cfg.presets["nemotron"], {"lead": "nemotron", "build": "nemotron", "quick": "gemma", "review": "inkling"}
         )
         self.assertEqual(cfg.default_preset, "nemotron")
-        self.assertEqual(cfg.fallback, ["nemotron", "inkling", "gemma"])
+        self.assertEqual(cfg.fallback, ["nemotron", "inkling"])
         self.assertEqual((cfg.first_output_timeout_s, cfg.total_wait_s), (75, 240))
         self.assertEqual((cfg.parallel, cfg.lead_extra), (24, 2))
         self.assertEqual(cfg.translation, TranslationConfig("gemma", True))
@@ -278,7 +278,7 @@ class ProblemTest(ConfigCase):
             (('default_preset = "nemotron"', 'default_preset = "x"'), "routing.default_preset"),
             (('default_preset = "nemotron"', ""), "routing.default_preset"),
             (('fallback = ["nemotron", ', 'fallback = ["nemotrn", '), "routing.fallback"),
-            (('fallback = ["nemotron", "inkling", "gemma"]', 'fallback = "gemma"'), "routing.fallback"),
+            (('fallback = ["nemotron", "inkling"]', 'fallback = "gemma"'), "routing.fallback"),
             (("first_output_timeout_s = 75", "first_output_timeout_s = 0"), "routing.first_output_timeout_s"),
             (("total_wait_s = 240", "total_wait_s = inf"), "routing.total_wait_s"),
             (("parallel = 24", "parallel = 0"), "limits.parallel"),
