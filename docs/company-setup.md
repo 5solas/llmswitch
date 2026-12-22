@@ -29,7 +29,7 @@ winget install --id=astral-sh.uv -e
 |---|---|---|
 | ① 어느 서버를 쓸지 | `provider = "deepinfra"` | `provider = "company"` |
 | ② 회사 서버 주소. `/v1`까지 적습니다 | `base_url = "http://CHANGE-ME:8000/v1"` | `base_url = "http://서버주소:8000/v1"` |
-| ③ 답하기 전에 생각하는 정도 | `thinking = "high"` | `thinking = "low"` (그대로 둬도 됩니다) |
+| ③ 답하기 전에 생각하는 정도 | `thinking = "high"` | nemotron은 `thinking = "medium"`, inkling은 `thinking = "low"` (그대로 둬도 됩니다. gemma는 `"off"` 그대로 둡니다) |
 | ④ 한 번에 읽는 최대 길이 | `context = 262144` | `context = 131072` (서버가 허용하는 값) |
 
 Hermes는 세 모델의 ④가 모두 약 84000 이상이어야 켜집니다. 서버가 그만큼 허용하지 않으면 서버 담당자에게 늘려 달라고 하세요.

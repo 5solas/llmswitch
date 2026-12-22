@@ -118,6 +118,7 @@ PC가 다른 일로 바쁘면 시간에 민감한 테스트가 실패할 수 있
 | `anthropic = "convert"`의 Claude Code | lead, review 성공. quick(Gemma)은 반복에 빠짐. 변환된 요청은 정확했음 |
 | 검토 모델, 번역 모델 비교 | `docs/research/2026-12-17-live-comparisons.md` |
 | 중계기 속도 | `docs/research/2026-12-17-relay-speed.md` |
+| 모델별로 실제로 통하는 추론 강도 | `docs/research/2026-12-22-thinking-levels.md` |
 
 2026-12-18에 다시 확인한 것:
 

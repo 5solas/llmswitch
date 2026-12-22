@@ -266,7 +266,7 @@ class ProblemTest(ConfigCase):
             (("context = 262144", "context = 262144\noutput = -1"), "models.nemotron.output"),
             (("context = 262144", "context = 262144\nparallel = 513"), "models.nemotron.parallel"),
             (("context = 262144", "context = 262144\nsampling = 1"), "models.nemotron.sampling"),
-            (("context = 262144", 'context = 262144\nthinking_style = "x"'), "models.nemotron.thinking_style"),
+            (('thinking_style = "template"', 'thinking_style = "x"'), "models.nemotron.thinking_style"),
             (("context = 262144", 'context = 262144\nprovider = "x"'), "models.nemotron.provider"),
             (("translate = true", 'translate = "yes"'), "models.nemotron.translate"),
             (('model_id = "google/gemma-4-26B-A4B-it"', 'model_id = " "'), "models.gemma.model_id"),

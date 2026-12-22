@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import copy
 import unittest
+from pathlib import Path
 from typing import Any
 
+from llmswitch.config import load_config
 from llmswitch.thinking import apply_anthropic, apply_openai
 from tests.routing_helpers import make_spec
 
+EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.toml"
 EFFORT = make_spec(thinking="high")
 TEMPLATE = make_spec(thinking="high", thinking_style="template")
 
@@ -27,6 +30,15 @@ class TestOpenAI(unittest.TestCase):
                 self.assertEqual(apply_openai({}, EFFORT, level), {"reasoning_effort": level})
                 kwargs = {"enable_thinking": True} | ({"medium_effort": True} if level == "medium" else {})
                 self.assertEqual(apply_openai({}, TEMPLATE, level), {"chat_template_kwargs": kwargs})
+
+    def test_example_uses_the_form_each_model_obeys(self) -> None:
+        """Measured on DeepInfra: docs/research/2026-12-22-thinking-levels.md."""
+        models = load_config(EXAMPLE).models
+        self.assertEqual(
+            apply_openai({}, models["nemotron"], "medium"),
+            {"chat_template_kwargs": {"enable_thinking": True, "medium_effort": True}},
+        )
+        self.assertEqual(apply_openai({}, models["inkling"], "low"), {"reasoning_effort": "low"})
 
     def test_level_defaults_to_the_model_setting(self) -> None:
         self.assertEqual(apply_openai({}, make_spec(thinking="low")), {"reasoning_effort": "low"})

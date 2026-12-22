@@ -6,20 +6,26 @@ base_url = "http://CHANGE-ME:8000/v1"       # ② /v1까지 그대로
 api_key_env = "LLMSWITCH_COMPANY_KEY"       #    키는 여기 적지 않고 이 이름의 환경 변수에 넣는다
 anthropic = "auto"                          #    Claude Code용. auto | native | convert
 
+# thinking은 답하기 전에 생각하는 정도입니다. 모델마다 실제로 통하는 값이 다릅니다 (DeepInfra에서 잰 결과).
+# 회사 서버에서는 다를 수 있습니다. 재는 방법: docs/research/2026-12-22-thinking-levels.md
+# default는 도구가 보낸 값을 그대로 보냅니다
 [models.nemotron]
 model_id = "nvidia/NVIDIA-Nemotron-3.5-Super-VL"
-thinking = "high"                           # ③ off | low | medium | high | default
+# 통하는 값: off, medium(생각을 줄여 더 빠름), high. low는 high와 같습니다. Claude Code에서는 medium도 high와 같습니다
+thinking = "high"                           # ③
+thinking_style = "template"                 #    이 줄이 있어야 medium이 통합니다
 context = 262144                            # ④ 최대 입력 길이
 translate = true                            #    한국어 질문을 영어로 바꿔 보낼 모델에만 적는다
 
 [models.gemma]
 model_id = "google/gemma-4-26B-A4B-it"
-# ③ gemma는 off 그대로 둡니다
+# ③ 통하는 값: off, high. low와 medium은 high와 같습니다. 켜면 답이 몇 배 늦어지므로 off 그대로 둡니다
 thinking = "off"
 context = 262144                            # ④
 
 [models.inkling]
 model_id = "thinkingmachines/Inkling-2-Small"
+# 통하는 값: off, low(생각을 줄여 더 빠름), high. medium은 high와 거의 같습니다. off여도 가끔 생각합니다
 thinking = "high"                           # ③
 context = 262144                            # ④
 

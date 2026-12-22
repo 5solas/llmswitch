@@ -62,6 +62,18 @@ fallback = []
 
 `llm use`와 `llm set`으로 바꾼 것은 다음 요청부터 적용되고, 중계기를 껐다 켜도 남습니다. 조합 자체를 고치려면 `config.toml`의 `[presets.이름]` 묶음을 고칩니다.
 
+## 추론 강도
+
+모델이 답하기 전에 얼마나 생각할지는 `config.toml`의 모델 묶음에 있는 `thinking` 줄로 정합니다. 저장하면 다음 요청부터 적용되고, 도구가 보낸 값은 이 값으로 바뀝니다. 모델마다 실제로 통하는 값이 다릅니다.
+
+| 모델 | 고를 만한 값 | 참고 |
+|---|---|---|
+| nemotron | `off`, `medium`, `high` (기본값) | `medium`은 생각을 절반 이하로 줄여 더 빨리 답합니다. `low`는 `high`와 같습니다. Claude Code에서는 `medium`도 `high`와 같습니다 |
+| gemma | `off` (기본값) | 켜면 답이 몇 배 늦어집니다 |
+| inkling | `off`, `low`, `high` (기본값) | `medium`은 `high`와 거의 같습니다 |
+
+`thinking_style`은 이 값을 서버에 전하는 방법입니다. nemotron에는 `"template"`이 있어야 `medium`이 통합니다. DeepInfra에서 잰 결과이므로 회사 서버에서는 다를 수 있습니다. 재는 방법과 자세한 결과는 [docs/research/2026-12-22-thinking-levels.md](docs/research/2026-12-22-thinking-levels.md)에 있습니다.
+
 ## 영어로 바꿔 보내는 모델
 
 처음에는 **Nemotron만** 질문을 영어로 받습니다. Gemma와 Inkling은 한국어 원문을 그대로 받습니다. 번역은 Gemma가 합니다.
