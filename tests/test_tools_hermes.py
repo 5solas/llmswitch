@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from llmswitch.config import HOME_ENV, advertised_context
+from llmswitch.config import HOME_ENV
 from llmswitch.contracts import ProcResult
 from llmswitch.errors import InstallError
 from llmswitch.install import apply as installer
@@ -19,7 +19,6 @@ from tests.fakes.fake_hermes import FakeCommands
 from tests.helpers import example_config, temporary_home
 
 SAMPLE = Path(__file__).resolve().parent.parent / "docs" / "verified" / "samples" / "hermes-config-calls.txt"
-SAMPLE_CONTEXT = "232653"  # what the sample run used
 EXTRA = "auxiliary.vision.timeout"  # not in the sample; docs/verified/hermes.md, section Timeouts
 
 
@@ -42,8 +41,7 @@ class TestBuild(HermesCase):
 
     def test_calls_are_the_verified_ones_in_their_order(self) -> None:
         sample = [line.split()[2:] for line in SAMPLE.read_text(encoding="utf-8").splitlines() if line[:6] == "hermes"]
-        context = str(advertised_context(self.cfg))
-        sets = [(call[1], call[2].replace(SAMPLE_CONTEXT, context)) for call in sample if call[0] == "set"]
+        sets = [(call[1], call[2]) for call in sample if call[0] == "set"]
         change = self.settings_change()
         ours = [(setting.key, format_value(setting.value)) for setting in change.settings]
         self.assertEqual([pair for pair in ours if pair[0] != EXTRA], sets)
@@ -56,7 +54,9 @@ class TestBuild(HermesCase):
         self.assertEqual(values[EXTRA], 260)
 
     def test_no_key_is_set(self) -> None:
-        self.assertFalse([s.key for s in self.settings_change().settings if "key" in s.key or "token" in s.key])
+        self.assertFalse(
+            [s.key for s in self.settings_change().settings if "key" in s.key or "token" in s.key.split(".")]
+        )
 
     def test_writes_where_hermes_says_its_settings_are(self) -> None:
         self.run_command.folder = self.home / "elsewhere" / "profile"

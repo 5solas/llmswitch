@@ -7,11 +7,11 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from llmswitch.config import HOST, ROLES, Config, ModelSpec, Provider
+from llmswitch.config import HOST, ROLES, Config, ModelSpec, Provider, model_context, role_context
 from llmswitch.contracts import Finding
 from llmswitch.modelnames import closest
 
@@ -138,20 +138,34 @@ def set_no_proxy(entries: Iterable[str]) -> str:
 
 
 def meanwhile(cfg: Config, model: str, bad: Collection[str]) -> str:
-    """Commands that move the work from ``model`` to models outside ``bad``, or ""."""
+    """Commands that move the work from ``model`` to models outside ``bad``, or "".
+
+    A role only gets a model that takes in what the tools were told for it, and that may stand in for others.
+    """
     usual = cfg.presets[cfg.default_preset]
     fitting = [name for name, preset in cfg.presets.items() if not set(bad).intersection(preset.values())]
-    good = [name for name in cfg.models if name not in bad]
+    good = [name for name in cfg.fallback or cfg.models if name not in bad]
     if fitting:
         nearest = max(fitting, key=lambda name: sum(usual[role] == cfg.presets[name][role] for role in ROLES))
         commands = ["llm use %s" % bare(nearest)]
-    elif good:
-        commands = ["llm set %s %s" % (role, bare(good[0])) for role in ROLES if usual[role] == model]
     else:
         commands = []
+        for role in (role for role in ROLES if usual[role] == model):
+            long_enough = [name for name in good if model_context(cfg, name) >= role_context(cfg, role)]
+            commands += ["llm set %s %s" % (role, bare(name)) for name in long_enough[:1]]
     if not commands:
         return ""
     return "그동안 다른 모델로 일하려면:\n" + "\n".join("  " + command for command in commands)
+
+
+def short_roles(cfg: Config, roles: Mapping[str, str]) -> dict[str, str]:
+    """For each role whose model takes in less than the tools were told for that role: what that means."""
+    text = (
+        "%s 역할은 도구에 %d까지 받는다고 알려 두었는데, 지금 모델 %s은(는) %d까지만 받습니다. "
+        "그보다 긴 대화는 더 긴 입력을 받는 모델이 대신 답하고, 그런 모델이 없으면 오류가 납니다."
+    )
+    lengths = {role: (role_context(cfg, role), model, model_context(cfg, model)) for role, model in roles.items()}
+    return {role: text % (role, told, model, takes) for role, (told, model, takes) in lengths.items() if takes < told}
 
 
 def paragraphs(*parts: str) -> str:

@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from llmswitch.config import HOME_ENV, ROLES, Config, advertised_context
+from llmswitch.config import COMPACT, HOME_ENV, ROLES, Config, role_context
 from llmswitch.contracts import HermesSetting, RunCommand
 from llmswitch.errors import InstallError
 from llmswitch.install import files, hermesset, proc
@@ -26,7 +26,7 @@ ASSETS = Path(__file__).resolve().parent.parent / "assets" / "hermes"
 
 AUXILIARY = {
     "vision": "build",
-    "compression": "quick",
+    "compression": COMPACT,
     "approval": "quick",
     "review": "review",
     "mcp": "quick",
@@ -35,6 +35,7 @@ AUXILIARY = {
     "group_router": "quick",
 }
 CHILDREN = 12
+COMPRESS_AT = 0.8  # of the length of lead; the gateway shortens conversations itself from 0.85
 # model.key_env would name a key the relay does not need; this Hermes no longer uses the two tasks.
 UNSET = ["model.key_env", "auxiliary.web_extract", "auxiliary.session_search"]
 VISION_MARGIN_S = 20  # Hermes must wait longer than the relay tries, or it sends the image twice
@@ -54,6 +55,8 @@ MODEL_SECTIONS = (
     "moa",
     "cron",
 )
+# The settings that follow config.toml; the others are always the same.
+_FOLLOWING = (".context_length", ".context_window", ".threshold_tokens", ".timeout")
 _ADDRESS_KEYS = ("base_url", "api_base", "api", "url")
 _PROVIDER_KEYS = ("provider", "model_provider")
 _ROUTE_KEYS = (*_ADDRESS_KEYS, *_PROVIDER_KEYS, "default", "model")
@@ -118,15 +121,11 @@ def write_settings(change: Change, run: RunCommand) -> None:
 
 def routes(cfg: Config, home: Path) -> list[tuple[str, bool]]:
     """Every address, provider and model name in config.yaml, and whether it leads to the relay."""
-    try:
-        recorded = recorded_path("hermes", "config.yaml")
-    except InstallError:  # the record of the install cannot be read; Hermes is usually in its default folder
-        recorded = None
-    raw = files.read(recorded or _default_folder(home) / "config.yaml")
-    if raw is None:
+    values = _installed(home)
+    if values is None:
         return []
     sections: dict[tuple[str, ...], dict[str, str]] = {}
-    for path, value in scalars(raw.decode("utf-8-sig", errors="replace")):
+    for path, value in values:
         if path[0] in MODEL_SECTIONS and path != _NOT_A_MODEL and value not in ("", "null", "~", "{}", "[]"):
             sections.setdefault(path[:-1], {})[path[-1]] = value
     main = sections.get(("model",), {})
@@ -146,9 +145,29 @@ def routes(cfg: Config, home: Path) -> list[tuple[str, bool]]:
     return found
 
 
+def has_other_numbers(cfg: Config, home: Path) -> bool:
+    """Whether config.yaml has other lengths or times than config.toml asks for. Reads the file; starts no program."""
+    installed = _installed(home)
+    if installed is None:
+        return False  # Hermes was removed: an install would not bring the file back
+    values = {".".join(path): value for path, value in installed}
+    numbers = [setting for setting in _settings(cfg) if setting.key.endswith(_FOLLOWING)]
+    return any(values.get(setting.key) != str(setting.value) for setting in numbers)
+
+
+def _installed(home: Path) -> list[tuple[tuple[str, ...], str]] | None:
+    """What config.yaml holds, or None without the file."""
+    try:
+        recorded = recorded_path("hermes", "config.yaml")
+    except InstallError:  # the record of the install cannot be read; Hermes is usually in its default folder
+        recorded = None
+    raw = files.read(recorded or _default_folder(home) / "config.yaml")
+    return None if raw is None else list(scalars(raw.decode("utf-8-sig", errors="replace")))
+
+
 def _settings(cfg: Config) -> list[HermesSetting]:
     """In the order that matters: a new provider can drop the address set before it."""
-    url, context = relay_url("hermes"), advertised_context(cfg)
+    url, context = relay_url("hermes"), role_context(cfg, "lead")
     pairs: list[tuple[str, Any]] = [
         ("model.provider", "custom"),
         ("model.base_url", url),
@@ -164,7 +183,12 @@ def _settings(cfg: Config) -> list[HermesSetting]:
         pairs += [(prefix + "provider", "custom"), (prefix + "base_url", url), (prefix + "model", role)]
     pairs.append(("auxiliary.vision.timeout", int(cfg.total_wait_s) + VISION_MARGIN_S))
     # model.context_length covers only the main model.
-    pairs += [("model_overrides.custom.%s.context_window" % role, context) for role in ROLES]
+    pairs += [("model_overrides.custom.%s.context_window" % role, role_context(cfg, role)) for role in ROLES]
+    pairs += [
+        ("auxiliary.compression.context_length", role_context(cfg, COMPACT)),
+        ("compression.threshold", COMPRESS_AT),
+        ("compression.threshold_tokens", context),  # some versions stop at 256,000 without it
+    ]
     return [HermesSetting(key, value) for key, value in pairs]
 
 

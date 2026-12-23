@@ -42,6 +42,7 @@ from llmswitch.advice import (
 )
 from llmswitch.bypass import Routes
 from llmswitch.config import (
+    COMPACT,
     HERMES_MINIMUM_CONTEXT,
     HOST,
     PORT,
@@ -50,8 +51,9 @@ from llmswitch.config import (
     Config,
     ModelSpec,
     Provider,
-    advertised_context,
     context_for,
+    model_context,
+    role_models,
 )
 from llmswitch.contracts import Finding
 from llmswitch.daemon import RelayStatus
@@ -60,6 +62,7 @@ from llmswitch.install.originals import UnreadableRecord
 from llmswitch.modelnames import resembling, short_name
 from llmswitch.network import proxy_setting
 from llmswitch.probe import Facts, ModelList, TimeLimits
+from llmswitch.router import told_context
 from llmswitch.serveradvice import chat_trouble, server_trouble
 from llmswitch.toolcommands import COMMANDS
 from llmswitch.translate import quality
@@ -69,6 +72,8 @@ SLOW_MS = 8000
 MANY_MODELS = 20  # a longer list is a public catalogue: only relatives of the configured models are shown
 SHOWN_MODELS = 10
 MINIMUM_OUTPUT = 2048  # a shorter answer limit would make every tool useless: not offered as a way out
+LONG_WORK = ("lead", "build", "review")  # the roles whose conversations get long and are shortened by "compact"
+HERMES_ROLES = (*LONG_WORK, COMPACT)  # Hermes refuses these when they are short; "quick" only gets small tasks
 INSTALL_AGAIN = "그다음 도구 설정도 새 값으로 바꾸세요:\n  llm install"
 REOPEN = "터미널(명령 창)을 모두 닫고 새로 여세요."
 FREE_PORT = """\
@@ -305,9 +310,7 @@ class _Checker:
     def contexts(self) -> list[Result]:
         results = []
         # Models without an answer count as bad here: they are no replacement.
-        bad = [
-            name for name, spec in self.cfg.models.items() if self._no_chat(spec) or self._shared_at_limit(spec) <= 0
-        ]
+        bad = [name for name, spec in self.cfg.models.items() if self._no_chat(spec) or self._too_short(spec)]
         for spec in self.cfg.models.values():
             reason = self._no_list(spec)
             if not reason and spec.model_id not in self._contexts(spec):
@@ -320,54 +323,67 @@ class _Checker:
                 detail = "서버가 최대 길이를 알려주지 않습니다. 설정한 값 %d이(가) 맞는지 서버 담당자에게 물어보세요."
                 results.append(Result(spec.name, UNKNOWN, detail % spec.context))
             elif spec.context > limit:
-                detail = "설정한 값은 %d인데 서버는 %d까지만 받습니다." % (spec.context, limit)
-                shared = self._shared_at_limit(spec)
-                if shared <= 0:  # a config.toml with this number is refused as a whole
-                    detail += " 에이전트 도구에 쓰기에는 너무 짧은 길이입니다."
-                    request = "서버 담당자에게 이 문장을 보내세요:\n  %s 모델의 최대 입력 길이를 %d까지 늘려 주세요."
-                    request %= (spec.model_id, spec.context)
-                    fix = paragraphs(request, meanwhile(self.cfg, spec.name, bad))
-                else:
-                    change = line(self.cfg, "models", spec.name, "context = %d" % limit)
-                    fix = paragraphs(change, "그다음 도구 설정도 새 값으로 바꾸세요:\n  llm install")
-                    if shared < advertised_context(self.cfg):
-                        detail += (
-                            " 맞추면 모든 도구의 최대 입력 길이가 줄어듭니다(새 값: %d)."
-                            " %d에서 답에 쓸 길이와 약간의 여유를 뺀 값입니다." % (shared, limit)
-                        )
-                        if self._hermes_here() and shared < HERMES_MINIMUM_CONTEXT:  # not into the trap unwarned
-                            detail += " 그러면 Hermes가 시작하지 않습니다(최소 %d 필요)." % HERMES_MINIMUM_CONTEXT
-                            fix = paragraphs(change, self._hermes_help()[0], INSTALL_AGAIN)
-                results.append(Result(spec.name, FAIL, detail, fix))
+                results.append(self._context_above(spec, limit, bad))
             else:
                 results.append(Result(spec.name, OK, "서버가 받는 길이 안에 있습니다."))
-        if self._hermes_here() and advertised_context(self.cfg) < HERMES_MINIMUM_CONTEXT:
-            detail = (
-                "Hermes는 최대 입력 길이가 %d보다 작으면 시작하지 않습니다. 지금 모든 도구에 알려 주는 길이는 %d입니다."
-                " 설정한 가장 짧은 길이에서 답에 쓸 길이와 약간의 여유를 뺀 값입니다."
+        return [*results, *self._short_for_hermes(), *self._short_for_compaction()]
+
+    def _context_above(self, spec: ModelSpec, limit: int, bad: list[str]) -> Result:
+        """``spec`` is set to more than the ``limit`` of its server."""
+        detail = "설정한 값은 %d인데 서버는 %d까지만 받습니다." % (spec.context, limit)
+        if self._too_short(spec):  # a config.toml with this number is refused as a whole
+            detail += " 에이전트 도구에 쓰기에는 너무 짧은 길이입니다."
+            request = "서버 담당자에게 이 문장을 보내세요:\n  %s 모델의 최대 입력 길이를 %d까지 늘려 주세요."
+            request %= (spec.model_id, spec.context)
+            return Result(spec.name, FAIL, detail, paragraphs(request, meanwhile(self.cfg, spec.name, bad)))
+        change = line(self.cfg, "models", spec.name, "context = %d" % limit)
+        lowered = self._at_limit(spec)
+        shorter = [role for role in ROLES if told_context(lowered, role) < told_context(self.cfg, role)]
+        if shorter:
+            told = ", ".join("%s %d" % (role, told_context(lowered, role)) for role in shorter)
+            detail += (
+                " 맞추면 이 모델을 쓰는 역할의 최대 입력 길이가 줄어듭니다(새 값: %s)."
+                " %d에서 답에 쓸 길이와 약간의 여유를 뺀 값입니다." % (told, limit)
             )
-            detail %= (HERMES_MINIMUM_CONTEXT, advertised_context(self.cfg))
-            text, editable = self._hermes_help()
-            results.append(Result("hermes", FAIL, detail, paragraphs(text, INSTALL_AGAIN) if editable else text))
-        return results
+        help_hermes = ""
+        if set(self._refused_by_hermes(lowered)).intersection(shorter):  # not into the trap unwarned
+            detail += " 그러면 Hermes가 시작하지 않습니다(최소 %d 필요)." % HERMES_MINIMUM_CONTEXT
+            help_hermes = self._hermes_help(lowered)[0]
+        return Result(spec.name, FAIL, detail, paragraphs(change, help_hermes, INSTALL_AGAIN))
 
-    def _hermes_here(self) -> bool:
-        return "hermes" not in self.missing
+    def _short_for_hermes(self) -> list[Result]:
+        roles = self._refused_by_hermes(self.cfg)
+        if not roles:
+            return []
+        detail = (
+            "Hermes는 최대 입력 길이가 %d보다 작으면 시작하지 않습니다. 지금 도구에 알려 주는 길이는 이렇습니다: %s."
+            " 그 역할의 모델에 설정한 가장 짧은 길이에서 답에 쓸 길이와 약간의 여유를 뺀 값입니다."
+        )
+        told = ", ".join("%s %d" % (role, told_context(self.cfg, role)) for role in roles)
+        text, editable = self._hermes_help(self.cfg)
+        fix = paragraphs(text, INSTALL_AGAIN) if editable else text
+        return [Result("hermes", FAIL, detail % (HERMES_MINIMUM_CONTEXT, told), fix)]
 
-    def _hermes_help(self) -> tuple[str, bool]:
-        """What lets Hermes start, and whether it is something to edit (then llm install follows).
+    def _refused_by_hermes(self, cfg: Config) -> list[str]:
+        """The roles that are too short for Hermes, when it is on this PC."""
+        if "hermes" in self.missing:
+            return []
+        return [role for role in HERMES_ROLES if told_context(cfg, role) < HERMES_MINIMUM_CONTEXT]
+
+    def _hermes_help(self, cfg: Config) -> tuple[str, bool]:
+        """What lets Hermes start with ``cfg``, and whether it is something to edit (then llm install follows).
 
         A longer context, or a shorter answer; or nothing, when the server allows no more.
         """
-        specs = list(self.cfg.models.values())
+        specs = {spec.name: spec for role in self._refused_by_hermes(cfg) for spec in role_models(cfg, role)}.values()
         output = max(spec.output for spec in specs)
-        # What every model can be set to: only where the server told a limit. A silent or unreached one sets none.
+        # What these models can be set to: only where the server told a limit. A silent or unreached one sets none.
         told = [limit for spec in specs if (limit := self._contexts(spec).get(spec.model_id))]
         reach = min(told) if told else None
         silent = len(told) < len(specs)
         spare = context_for(HERMES_MINIMUM_CONTEXT, 0)  # what a context must exceed by the longest answer
         need = context_for(HERMES_MINIMUM_CONTEXT, output)
-        every = "%s의 모든 [models.…] 묶음에서" % self.cfg.path.name
+        every = "%s의 %s 묶음에서" % (cfg.path.name, ", ".join("[models.%s]" % bare(spec.name) for spec in specs))
         other = "다른 도구는 그대로 쓸 수 있습니다."
         if reach is not None and reach < need:
             shorter = reach - spare  # the longest answer that still leaves enough
@@ -376,7 +392,8 @@ class _Checker:
                 text += "Hermes를 쓰려면 서버 담당자에게 최대 입력 길이를 %d 이상으로 늘려 달라고 하세요. " % need
                 return text + other, False
             text = "Hermes를 쓰려면 %s context를 %d에 맞추고 output = %d 줄을 넣거나 고치세요(없으면 추가)."
-            text += " 그러면 모든 도구에서 모델의 답이 짧아집니다. 그렇게 할 수 없으면 이 서버에서는 Hermes를 쓸 수 없습니다. "
+            text += " 그러면 모든 도구에서 이 모델의 답이 짧아집니다. "
+            text += "그렇게 할 수 없으면 이 서버에서는 Hermes를 쓸 수 없습니다. "
             return (text % (every, reach, shorter)) + other, True
         text = "Hermes를 쓰려면 %s context를 %d 이상으로 바꾸세요." % (every, need)
         if silent:
@@ -386,17 +403,41 @@ class _Checker:
         shorter = min(spec.context for spec in specs) - spare
         if MINIMUM_OUTPUT <= shorter < output:
             text += (
-                " 또는 %s output = %d 줄을 넣거나 고치세요(없으면 추가). 그러면 모든 도구에서 모델의 답이 짧아집니다."
+                " 또는 %s output = %d 줄을 넣거나 고치세요(없으면 추가). 그러면 모든 도구에서 이 모델의 답이 짧아집니다."
                 % (every, shorter)
             )
         return text, True
 
-    def _shared_at_limit(self, spec: ModelSpec) -> int:
-        """The length all tools would be told if ``spec`` were set to what its server accepts."""
-        found = self.facts.lists.get(spec.provider.name, ModelList())
-        limit = (found.contexts or {}).get(spec.model_id) or spec.context
+    def _short_for_compaction(self) -> list[Result]:
+        """The model that shortens conversations must take in what the others were allowed to write."""
+        longest = max(LONG_WORK, key=lambda role: told_context(self.cfg, role))
+        ours, theirs = told_context(self.cfg, COMPACT), told_context(self.cfg, longest)
+        if ours >= theirs:
+            return []
+        detail = (
+            "긴 대화를 줄이는 역할(%s)은 %d까지만 받는데 %s은(는) %d까지 씁니다. 그래서 도구가 대화를 더 일찍 줄이거나, "
+            "줄일 때 앞부분을 빠뜨릴 수 있습니다." % (COMPACT, ours, longest, theirs)
+        )
+        # With the same models as the longest role it is told the same length.
+        other = [name for name, preset in self.cfg.presets.items() if preset[COMPACT] != preset[longest]]
+        short = [name for name in other if model_context(self.cfg, self.cfg.presets[name][COMPACT]) < theirs]
+        changes = [
+            line(self.cfg, "presets", name, "%s = %s" % (COMPACT, quoted(self.cfg.presets[name][longest])))
+            for name in short or other
+        ]
+        return [Result(COMPACT, WARN, detail, paragraphs(*changes, INSTALL_AGAIN))]
+
+    def _at_limit(self, spec: ModelSpec) -> Config:
+        """The settings with ``spec`` set to what its server accepts."""
+        limit = self._contexts(spec).get(spec.model_id) or spec.context
         changed = replace(spec, context=min(spec.context, limit))
-        return advertised_context(replace(self.cfg, models=self.cfg.models | {spec.name: changed}))
+        return replace(self.cfg, models=self.cfg.models | {spec.name: changed})
+
+    def _too_short(self, spec: ModelSpec) -> bool:
+        """Whether a tool could not ask anything if ``spec`` were set to what its server accepts."""
+        cfg = self._at_limit(spec)
+        used = [role for role in ROLES if cfg.models[spec.name] in role_models(cfg, role)]
+        return min(told_context(cfg, name) for name in (spec.name, *used)) <= 0
 
     def tool_calls(self) -> list[Result]:
         facts = self.facts.tools
@@ -671,21 +712,23 @@ def _compare(cfg: Config, provider: Provider, offered: dict[str, int | None], ta
 
 def _new_model(cfg: Config, provider: Provider, name: str, model_id: str, limit: int | None) -> Finding:
     title = "새 모델: %s" % model_id
-    contexts = [spec.context for spec in cfg.models.values()]
-    # More than the longest configured context brings nothing, because tools are told the shortest one.
-    context = min(contexts) if limit is None else min(limit, max(contexts))
+    context = limit or min(spec.context for spec in cfg.models.values())
     spec = ModelSpec(name, provider, model_id, context=context)
-    allowed = advertised_context(replace(cfg, models=cfg.models | {name: spec}))
+    allowed = model_context(replace(cfg, models=cfg.models | {name: spec}), name)
     if allowed <= 0:
         return Finding(OK, title, "받을 수 있는 길이가 %d뿐이라 에이전트 도구에는 쓸 수 없습니다." % context)
+    role = next((role for role in ("lead", "quick") if allowed >= told_context(cfg, role)), "")
     detail = ""
     if limit is None:
         detail = "서버가 최대 길이를 알려주지 않습니다. 아래 context 값이 맞는지 서버 담당자에게 물어보세요."
-    elif allowed < advertised_context(cfg):
+    elif role == "quick":
+        detail = "지금 lead가 받는 길이(%d)보다 짧은 모델입니다(%d). 긴 작업을 하는 역할보다 quick에 어울립니다."
+        detail %= (told_context(cfg, "lead"), allowed)
+    elif not role:
         detail = (
-            "이 모델을 추가하면 모든 도구의 최대 입력 길이가 줄어듭니다(새 값: %d). "
-            "context에서 답에 쓸 길이와 약간의 여유를 뺀 값입니다." % allowed
+            "지금 quick이 받는 길이(%d)보다도 짧은 모델입니다(%d). 어느 역할에 써도 긴 대화에서 오류가 날 수 있습니다."
         )
+        detail %= (told_context(cfg, "quick"), allowed)
     lines = ["[models.%s]" % name, "model_id = %s" % quoted(model_id)]
     if len(_providers(cfg)) > 1:
         lines.append("provider = %s" % quoted(provider.name))
@@ -693,7 +736,8 @@ def _new_model(cfg: Config, provider: Provider, name: str, model_id: str, limit:
     fix = paragraphs(
         "이 모델을 쓰려면 %s 맨 아래에 이 줄들을 붙여 넣고 저장하세요:" % cfg.path.name,
         *("  " + text for text in lines),
-        "그다음 이 명령을 차례로 실행하세요:\n  llm check\n  llm install\n  llm set lead %s" % name,
+        "그다음 이 명령을 차례로 실행하세요:\n  llm check\n  llm install",
+        "  llm set %s %s" % (role, name) if role else "",
     )
     return Finding(OK, title, detail, fix)
 

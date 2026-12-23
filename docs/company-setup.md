@@ -30,9 +30,9 @@ winget install --id=astral-sh.uv -e
 | ① 어느 서버를 쓸지 | `provider = "deepinfra"` | `provider = "company"` |
 | ② 회사 서버 주소. `/v1`까지 적습니다 | `base_url = "http://CHANGE-ME:8000/v1"` | `base_url = "http://서버주소:8000/v1"` |
 | ③ 답하기 전에 생각하는 정도 | `thinking = "high"` | nemotron은 `thinking = "medium"`, inkling은 `thinking = "low"` (그대로 둬도 됩니다. gemma는 `"off"` 그대로 둡니다) |
-| ④ 한 번에 읽는 최대 길이 | `context = 262144` | `context = 131072` (서버가 허용하는 값) |
+| ④ 한 번에 읽는 최대 길이 | nemotron과 inkling은 `context = 1048576`, gemma는 `context = 131072` | 서버가 허용하는 값. 처음 값이 맞으면 그대로 둡니다 |
 
-Hermes는 세 모델의 ④가 모두 약 84000 이상이어야 켜집니다. 서버가 그만큼 허용하지 않으면 서버 담당자에게 늘려 달라고 하세요.
+④는 모델마다 따로 적습니다. gemma의 길이는 `quick` 역할에만 쓰이므로 짧아도 됩니다. nemotron과 inkling은 긴 작업과 대화 압축을 맡으므로 서버가 허용하는 만큼 길게 적으세요. Hermes는 이 두 모델의 ④가 약 84000 이상이어야 켜집니다. 서버가 그만큼 허용하지 않으면 서버 담당자에게 늘려 달라고 하세요.
 
 모델 이름은 이렇게 맞춥니다.
 
@@ -90,11 +90,29 @@ PC를 켤 때마다 중계기가 저절로 켜지게 하려면 `llm autostart on
 4. 모델이 늘거나 줄었거나 `context`를 바꿨으면 `llm install`을 다시 실행하고, 도구를 닫았다가 엽니다.
 5. 그 모델에 맡길 역할을 고릅니다. 예: `llm set lead 이름`
 
+## 예전에 설치한 PC에서 새 버전으로 바꿀 때
+
+예전 `config.toml`은 고치지 않아도 그대로 동작합니다. 다만 긴 입력을 다 쓰려면 직접 바꿔야 합니다.
+
+1. `llmswitch` 폴더의 파일을 새 버전으로 바꾸고 `uv sync --frozen`을 실행합니다. `config.toml`은 그대로 둡니다.
+2. `config.toml`에서 nemotron과 inkling은 `context = 1048576`, gemma는 `context = 131072`로 바꿉니다.
+3. 대화를 압축할 모델을 정하려면 `[presets.…]` 묶음마다 `compact = "nemotron"` 줄을 넣습니다. 이 줄이 없으면 그 프리셋의 `lead` 모델이 압축합니다.
+4. 이 명령을 차례로 실행하고, 도구를 모두 닫았다가 엽니다.
+
+```
+llm stop
+llm start
+llm check
+llm install
+```
+
+`llm check` 5번(최대 입력 길이)에 "서버는 …까지만 받습니다"라고 나오면 안내된 값으로 고친 뒤 `llm install`을 실행하세요.
+
 ## 오늘따라 느릴 때
 
 1. `llm status`를 실행합니다. 모델마다 "첫 응답" 시간과 "느림" 표시가 나옵니다.
 2. 느린 모델을 피해서 고릅니다. 설치를 다시 하지 않아도 다음 요청부터 바뀝니다.
    - Inkling이 느리면: `llm use no-inkling`
-   - Nemotron이 느리면: `llm use inkling`, 그다음 `llm set build inkling`
+   - Nemotron이 느리면: `llm use inkling`, 그다음 `llm set build inkling`과 `llm set compact inkling`
 3. 모든 모델이 느리면 `config.toml`의 `[routing]` 묶음에서 `first_output_timeout_s`를 늘리고 저장합니다. 답이 시작되지 않을 때 다음 모델로 넘어가기 전에 기다리는 시간이며, 처음 값은 75초입니다.
 4. 평소 상태로 돌아가려면 `llm use nemotron`을 실행합니다. `llm open`으로 여는 화면에서도 똑같이 바꿀 수 있습니다.

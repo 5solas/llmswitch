@@ -7,7 +7,7 @@ from typing import Any
 
 from llmswitch.install import jsonc
 from llmswitch.tools.opencode import POLICIES, build, routes
-from tests.tool_settings import SAMPLES, ToolSettingsCase
+from tests.tool_settings import LENGTHS, SAMPLES, ToolSettingsCase
 
 MAIN = ".config/opencode/opencode.jsonc"
 EXTRA = ".config/opencode/opencode.json"
@@ -30,9 +30,10 @@ class BuildTests(OpencodeCase):
         sample_models = sample["providers"]["llmswitch"].pop("models")
         models = main["providers"]["llmswitch"].pop("models")
         self.assertEqual(main, sample)
-        self.assertEqual(list(models), ["lead", "build", "quick", "review", "nemotron", "gemma", "inkling"])
+        self.assertEqual(list(models), ["lead", "build", "quick", "review", "compact", "nemotron", "gemma", "inkling"])
         for name, model in sample_models.items():
-            self.assertEqual(models[name], {**model, "limit": {"context": 233472, "output": 16384}})
+            self.assertEqual(models[name], model)
+        self.assertEqual({name: model["limit"]["context"] for name, model in models.items()}, LENGTHS)
         self.assertEqual(
             self.installed(EXTRA), {"$schema": "https://opencode.ai/config.json", "policies": sample["policies"]}
         )

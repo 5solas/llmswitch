@@ -10,7 +10,7 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-ROLES = {"lead": "nemotron", "build": "nemotron", "quick": "gemma", "review": "inkling"}
+ROLES = {"lead": "nemotron", "build": "nemotron", "quick": "gemma", "review": "inkling", "compact": "nemotron"}
 CANARY_RE = re.compile(r"LLMSWITCH-TEST-[0-9a-f]+")
 
 

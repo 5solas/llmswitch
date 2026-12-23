@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from llmswitch.config import ROLES, Config
+from llmswitch.config import ROLES, Config, model_context, role_context
 from llmswitch.errors import LlmSwitchError
 from llmswitch.health import Health
 from llmswitch.state import State
@@ -24,6 +24,11 @@ class Route:
 def NAMES(cfg: Config) -> list[str]:
     """Every name a tool may use: the roles, then the models."""
     return [*ROLES, *cfg.models]
+
+
+def told_context(cfg: Config, name: str) -> int:
+    """Context length told to the tools for one of ``NAMES``."""
+    return role_context(cfg, name) if name in ROLES else model_context(cfg, name)
 
 
 def _claude_role(name: str) -> str:

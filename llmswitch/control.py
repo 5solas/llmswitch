@@ -16,9 +16,9 @@ from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
 from llmswitch import __version__, probe
-from llmswitch.advice import FAIL, key_state, sendable
+from llmswitch.advice import FAIL, key_state, sendable, short_roles
 from llmswitch.check import SLOW_MS
-from llmswitch.config import ROLES, TOOLS, Config, ModelSpec
+from llmswitch.config import COMPACT, ROLES, TOOLS, Config, ModelSpec
 from llmswitch.errors import ConfigError
 from llmswitch.install import drift
 from llmswitch.install.drift import Drift
@@ -32,8 +32,9 @@ SHOWN_PAIRS = 50
 HOUR_S = 3600.0
 LOOK_S = 10.0  # how long what was found in the settings of the tools is used again
 NOT_LOOKED = "도구 설정을 살펴보지 못해 중계기를 거치는지 알 수 없습니다. 명령 창에서 llm check를 실행해 확인하세요."
-# Claude Code has no name that stands for the review role.
-PATHS = [(tool, role) for tool in TOOLS for role in ROLES if (tool, role) != ("claude", "review")]
+# Claude Code has no name that stands for the review role, and shortens a conversation with the model in use.
+UNUSED = (("claude", "review"), ("claude", COMPACT))
+PATHS = [(tool, role) for tool in TOOLS for role in ROLES if (tool, role) not in UNUSED]
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,7 @@ class _Control:
                     "slow": first_ms is not None and first_ms > SLOW_MS,
                 }
             )
+        short = short_roles(cfg, state.roles)
         slow, cooling = (
             [name for name, model in zip(cfg.models, models, strict=True) if model[key]] for key in ("slow", "cooling")
         )
@@ -124,6 +126,7 @@ class _Control:
                 "config_path": str(relay.cfg_path),
                 "config_problems": relay.config_problems,
                 "roles": state.roles,
+                "short_roles": short,
                 "preset": state.preset,
                 "preset_modified": state.modified(cfg),
                 "presets": cfg.presets,
@@ -133,6 +136,7 @@ class _Control:
                 "warnings": [
                     *relay.config_problems,
                     *_translation_warnings(relay.records.translation_trouble(HOUR_S)),
+                    *short.values(),
                     *found.warnings,
                 ],
                 "routes": found.routes,

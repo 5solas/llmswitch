@@ -3,7 +3,7 @@
 Checked 2026-12-17 on Windows 11 by running Hermes against a fake server on loopback, with `HERMES_HOME` in a throwaway
 folder that held a copy of the real `config.yaml`. No provider keys, dead proxy for everything outside. **(source)**
 marks what was only read in the installed code. Ordered calls: `samples/hermes-config-calls.txt` (39 calls, about 70 s;
-all succeeded when replayed on the copy).
+all succeeded when replayed on the copy). The lines about compression were added and checked on 2026-12-23.
 
 ## Differences from the plan
 
@@ -41,11 +41,20 @@ Auxiliary tasks in this version: `vision compression approval review mcp title_g
 tts_audio_tags voice_chat triage_specifier kanban_decomposer profile_describer goal_judge group_router curator monitor
 background_review moa_reference moa_aggregator`.
 
-- The sample sets `vision`=`build`, `review`=`review` and `compression approval mcp title_generation memory_query_rewrite
-  group_router`=`quick`. Each was called and reached its role.
+- The sample sets `vision`=`build`, `review`=`review`, `compression`=`compact` and `approval mcp title_generation
+  memory_query_rewrite group_router`=`quick`. Each was called and reached its role.
 - The rest stay on `auto`, which follows the main model, so they go through the relay as `lead`. The two `moa_*` tasks
   were not tested.
 - `web_extract` and `session_search` are no longer used and can be removed.
+
+## Long conversations (0.19.0, build 2026.9.24, checked 2026-12-23)
+
+- Hermes starts at `compression.threshold` (0.5 without the setting) times the length of the main model, but never above
+  the length of the compression model. So a short compression model makes a long main model useless.
+- With 980,582 for both and 0.8 its log says `threshold=784,465`; at 790,000 it shortened the conversation through
+  `compact`. The gateway shortens by itself from 0.85 **(source)**, so stay below that.
+- `compression.threshold_tokens` is an upper limit in tokens. Some versions use 256,000 when it is not set **(source)**.
+- Hermes sends at most 160,000 characters for one summary and cuts each message to about 6,000 **(source)**.
 
 ## What `config set` and `config unset` do
 
@@ -67,8 +76,8 @@ background_review moa_reference moa_aggregator`.
 | Image for the main model | described first by `auxiliary.vision`, then passed to `lead` as text |
 | Probes | `GET /hermes/api/v1/models`, `GET /hermes/v1/models`, `GET /hermes/v1/models/<id>`, `POST /hermes/api/show` |
 
-Compression was checked in a live session: all 17 summary calls went to `quick` as streams. Hermes streams an auxiliary
-call whenever a progress hook is active, and compression always installs one (`agent/conversation_compression.py`
+Compression was checked in a live session: all 17 summary calls went to its role (then `quick`) as streams. Hermes
+streams an auxiliary call whenever a progress hook is active, and compression always installs one (`agent/conversation_compression.py`
 `_run_summary_dispatch`, `agent/auxiliary_client.py` `_create_with_progress_once`). `moa_reference` does the same
 **(source)**. If the relay refuses the stream, Hermes may repeat the call without streaming **(source)**.
 

@@ -12,7 +12,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from llmswitch.config import Config, advertised_context
+from llmswitch.config import Config, role_context
 from llmswitch.errors import InstallError
 from llmswitch.install import files
 from llmswitch.install.apply import KIND_FILE, Change
@@ -61,7 +61,9 @@ def routes(cfg: Config, home: Path) -> list[tuple[str, bool]]:
 
 
 def _variables(cfg: Config) -> dict[str, str]:
-    context = str(advertised_context(cfg))
+    # One length for the whole program, so that of the models with long work. The relay hands a question that is too
+    # long for "quick" to a longer model.
+    context = str(min(role_context(cfg, role) for role in ("lead", "build")))
     return {
         "ANTHROPIC_BASE_URL": relay_url("claude"),
         "ANTHROPIC_AUTH_TOKEN": "local",  # a placeholder; the relay needs no key

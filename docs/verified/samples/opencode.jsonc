@@ -1,5 +1,5 @@
 {
-  // Minimal verified config for opencode 2.5.1. Target: ~/.config/opencode/opencode.jsonc
+  // Minimal verified config for opencode 2.6.6. Target: ~/.config/opencode/opencode.jsonc
   "$schema": "https://opencode.ai/config.json",
   "model": "llmswitch/build",
   // Only the relay may be used. A project-level config cannot undo "policies".
@@ -23,22 +23,27 @@
         "lead": {
           "name": "lead",
           "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
-          "limit": { "context": 230000, "output": 16384 }
+          "limit": { "context": 980582, "output": 16384 }
         },
         "build": {
           "name": "build",
           "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
-          "limit": { "context": 230000, "output": 16384 }
+          "limit": { "context": 980582, "output": 16384 }
         },
         "quick": {
           "name": "quick",
           "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
-          "limit": { "context": 230000, "output": 16384 }
+          "limit": { "context": 108953, "output": 16384 }
         },
         "review": {
           "name": "review",
           "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
-          "limit": { "context": 230000, "output": 16384 }
+          "limit": { "context": 980582, "output": 16384 }
+        },
+        "compact": {
+          "name": "compact",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"], "reasoning": { "supported": false } },
+          "limit": { "context": 980582, "output": 16384 }
         }
       }
     }
@@ -49,7 +54,7 @@
     "plan": { "model": "llmswitch/lead" },
     "explore": { "model": "llmswitch/quick" },
     "title": { "model": "llmswitch/quick" },
-    "compaction": { "model": "llmswitch/quick" },
+    "compaction": { "model": "llmswitch/compact" },
     "summary": { "model": "llmswitch/quick" },
     "reviewer": {
       "model": "llmswitch/review",

@@ -9,7 +9,7 @@ from typing import Any
 
 from llmswitch.tools import miniyaml
 from llmswitch.tools.omp import MODEL_ROLES, build, routes
-from tests.tool_settings import SAMPLES, ToolSettingsCase
+from tests.tool_settings import LENGTHS, SAMPLES, ToolSettingsCase
 
 MODELS = ".omp/agent/models.yml"
 CONFIG = ".omp/agent/config.yml"
@@ -246,9 +246,10 @@ class BuildTests(OmpCase):
         offered = {model["id"]: model for model in models["providers"]["llmswitch"].pop("models")}
         sample_models = sample["providers"]["llmswitch"].pop("models")
         self.assertEqual(models, sample)
-        self.assertEqual(list(offered), ["lead", "build", "quick", "review", "nemotron", "gemma", "inkling"])
+        self.assertEqual(list(offered), list(LENGTHS))
+        self.assertEqual({name: model["contextWindow"] for name, model in offered.items()}, LENGTHS)
         for model in sample_models:
-            self.assertEqual(offered[model["id"]], {**model, "contextWindow": 233472})
+            self.assertEqual(offered[model["id"]], model)
 
     def test_own_settings_are_kept_and_old_models_leave(self) -> None:
         self.put_user_files()
@@ -262,7 +263,9 @@ class BuildTests(OmpCase):
         self.assertNotIn("web", config["modelRoles"])
         self.assertEqual(config["disabledProviders"].count("groq"), 1)
         self.assertEqual(config["disabledProviders"][-1], "my-old-server")
-        self.assertEqual(config["compaction"], {"thresholdPercent": "80.5"})
+        # The user decides when to shorten, and we how: no other method asks the model that is chosen for it.
+        wanted = {"thresholdPercent": "80.5", "idleEnabled": False, "methodOrder": ["soft"]}
+        self.assertEqual(config["compaction"], wanted)
         self.assertIn("thresholdPercent: 80.5\n", (self.home / CONFIG).read_text("utf-8"))
         self.assertEqual(config["sharpshooter"], {"minPromptLength": 20})
         # The first rule that matches wins, so ours come before the user's "allow".

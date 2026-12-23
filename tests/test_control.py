@@ -168,6 +168,25 @@ class TestSwitching(ControlCase):
 
 
 class TestStatus(ControlCase):
+    async def test_role_with_a_model_that_takes_less_than_the_tools_expect(self) -> None:
+        await self.start_relay()
+        self.assertEqual((await self.status())["short_roles"], {})
+        text = self.cfg_path.read_text(encoding="utf-8")
+        text += '[models.small]\nmodel_id = "org/small"\ncontext = 65536\n'
+        self.cfg_path.write_text(text, encoding="utf-8")
+        status = await self.write("roles", role="build", model="small")
+        self.assertEqual(list(status["short_roles"]), ["build"])
+        self.assertIn("small", status["short_roles"]["build"])
+        self.assertIn("46694", status["short_roles"]["build"])  # (65536 - 16384) * 95 %
+        self.assertIn(status["short_roles"]["build"], status["warnings"])
+
+    async def test_only_what_a_tool_can_send_is_listed_as_seen_or_not(self) -> None:
+        await self.start_relay()
+        seen = {(entry["tool"], entry["role"]) for entry in (await self.status())["seen"]}
+        self.assertIn(("omo", "compact"), seen)
+        self.assertNotIn(("claude", "compact"), seen)
+        self.assertNotIn(("claude", "review"), seen)
+
     async def test_has_every_field_of_the_contract(self) -> None:
         block = re.search(r"`GET /api/status`:\n```json\n(.*?)```", CONTRACT.read_text(encoding="utf-8"), re.DOTALL)
         assert block is not None
@@ -177,7 +196,7 @@ class TestStatus(ControlCase):
         await self.post(chat("lead"))
         await self.record()
         found = shape(await self.status())
-        for key in ("roles", "presets", "roles_last_hour"):  # their keys are names of the config
+        for key in ("roles", "short_roles", "presets", "roles_last_hour"):  # their keys are names of the config
             found[key] = wanted[key] = None
         self.assertEqual(found, wanted)
 
@@ -187,7 +206,7 @@ class TestStatus(ControlCase):
         await self.post(chat("build"), tool="omp")
         await self.record()
         status = await self.status()
-        self.assertEqual(status["roles_last_hour"], {"lead": 0, "build": 1, "quick": 0, "review": 0})
+        self.assertEqual(status["roles_last_hour"], {"lead": 0, "build": 1, "quick": 0, "review": 0, "compact": 0})
         models = {model["name"]: model for model in status["models"]}
         self.assertEqual(list(models), ["nemotron", "gemma", "inkling"])
         self.assertIsInstance(models["nemotron"]["median_first_ms"], int)
@@ -261,10 +280,10 @@ class TestStatus(ControlCase):
         self.assertEqual(status["warnings"], [])
 
     async def test_suggestion_is_the_nearest_preset_without_a_failing_model(self) -> None:
-        roles = {"lead": "a", "build": "b", "quick": "c", "review": "slow"}
+        roles = {"lead": "a", "build": "b", "quick": "c", "review": "slow", "compact": "a"}
         presets = {
-            "far": {"lead": "b", "build": "c", "quick": "a", "review": "c"},
-            "near": {"lead": "a", "build": "b", "quick": "c", "review": "a"},
+            "far": {"lead": "b", "build": "c", "quick": "a", "review": "c", "compact": "c"},
+            "near": {"lead": "a", "build": "b", "quick": "c", "review": "a", "compact": "a"},
         }
         self.assertEqual(control.suggested_preset(presets, roles, {"slow"}, set()), "near")
         presets["near"]["review"] = "down"

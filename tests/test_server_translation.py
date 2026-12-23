@@ -57,6 +57,34 @@ class TestQuestions(TranslationCase):
         self.assertEqual((translator.model, translator.headers["authorization"][:7]), ("gemma", "Bearer "))
         self.assertEqual(translator.body["reasoning_effort"], "none")
 
+    async def test_shortening_a_conversation_is_never_translated(self):
+        """A tool sends the conversation as one text or as it was, and looks for its own headings in the answer."""
+        await self.start_relay()
+        self.text = ENGLISH
+        prompt = "Summarize the conversation above. Use the heading ## Objective."
+        whole = "<conversation>\n[User]: %s\n\n[Assistant]: %s\n</conversation>\n\n%s" % (QUESTION, KOREAN, prompt)
+        turns = [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": KOREAN}]
+        await self.converse(("lead", QUESTION))  # its translation is kept, but not used here either
+        self.sources.clear()
+        for messages in (
+            [{"role": "user", "content": whole}],
+            [*turns, {"role": "user", "content": prompt}],
+            [{"role": "user", "content": QUESTION + "\n\n" + prompt}],
+        ):
+            messages = [{"role": "system", "content": "You are a coding agent."}, *messages]
+            for stream in (True, False):
+                with self.subTest(messages=len(messages), stream=stream):
+                    response = await self.post({"model": "compact", "messages": messages, "stream": stream})
+                    text = (
+                        content_of(response.content) if stream else response.json()["choices"][0]["message"]["content"]
+                    )
+                    self.assertEqual(text, ENGLISH)
+                    self.assertEqual(self.asked[-1].model, "nemotron")
+                    self.assertEqual(self.asked[-1].body["messages"], messages)
+                    record = await self.record()
+                    self.assertEqual((record["role"], record["input"], record["answer"]), ("compact", "compaction", ""))
+        self.assertEqual(self.sources, [])
+
     async def test_fallback_to_unmarked_model_sends_original(self):
         async def answer(call: Call) -> None:
             if call.model == "nemotron":

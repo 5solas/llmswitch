@@ -82,7 +82,7 @@ class State:
     path: Path
     cfg: Config = field(repr=False)
     preset: str = ""
-    roles: dict[str, str] = field(default_factory=dict)  # always all four roles
+    roles: dict[str, str] = field(default_factory=dict)  # always all of ROLES
     parallel: dict[str, int] = field(default_factory=dict)  # every configured model
     translate: dict[str, bool] = field(default_factory=dict)  # every configured model
     _switches: Switches = field(default_factory=Switches)

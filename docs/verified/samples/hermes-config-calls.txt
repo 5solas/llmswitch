@@ -4,7 +4,7 @@
 hermes config set model.provider custom
 hermes config set model.base_url http://127.0.0.1:8791/hermes/v1
 hermes config set model.default lead
-hermes config set model.context_length 232653
+hermes config set model.context_length 980582
 hermes config unset model.key_env
 # subagents
 hermes config set delegation.provider custom
@@ -19,7 +19,7 @@ hermes config set auxiliary.vision.base_url http://127.0.0.1:8791/hermes/v1
 hermes config set auxiliary.vision.model build
 hermes config set auxiliary.compression.provider custom
 hermes config set auxiliary.compression.base_url http://127.0.0.1:8791/hermes/v1
-hermes config set auxiliary.compression.model quick
+hermes config set auxiliary.compression.model compact
 hermes config set auxiliary.approval.provider custom
 hermes config set auxiliary.approval.base_url http://127.0.0.1:8791/hermes/v1
 hermes config set auxiliary.approval.model quick
@@ -39,7 +39,12 @@ hermes config set auxiliary.group_router.provider custom
 hermes config set auxiliary.group_router.base_url http://127.0.0.1:8791/hermes/v1
 hermes config set auxiliary.group_router.model quick
 # context of every role; model.context_length covers only the main model
-hermes config set model_overrides.custom.lead.context_window 232653
-hermes config set model_overrides.custom.build.context_window 232653
-hermes config set model_overrides.custom.quick.context_window 232653
-hermes config set model_overrides.custom.review.context_window 232653
+hermes config set model_overrides.custom.lead.context_window 980582
+hermes config set model_overrides.custom.build.context_window 980582
+hermes config set model_overrides.custom.quick.context_window 108953
+hermes config set model_overrides.custom.review.context_window 980582
+hermes config set model_overrides.custom.compact.context_window 980582
+# shortening of long conversations; without threshold_tokens some versions start at 256,000 whatever the model takes
+hermes config set auxiliary.compression.context_length 980582
+hermes config set compression.threshold 0.8
+hermes config set compression.threshold_tokens 980582

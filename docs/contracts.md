@@ -16,10 +16,15 @@ that modules built in parallel must agree on. Change it only together with every
 ## Routing (Task 2)
 Signatures as in the plan, plus:
 - `State.load(path, cfg)` never raises for a missing or damaged state file; it falls back to the default preset and to
-  config values. `state.roles` always has all four `ROLES`. `state.reconcile(cfg)` drops removed models and adds new
+  config values. `state.roles` always has all `ROLES`. `state.reconcile(cfg)` drops removed models and adds new
   ones; the server calls it after each config reload. `state.save()` writes atomically. Setters validate (Korean
   `ConfigError`) and save. `state.modified(cfg) -> bool`: roles differ from the named preset.
-- `router.NAMES(cfg) -> list[str]`: four roles, then model names. Roles and models may not share a name (config error).
+- `router.NAMES(cfg) -> list[str]`: the five roles, then model names. Roles and models may not share a name (config error).
+- `config.role_context(cfg, role)` and `config.model_context(cfg, name)`: the length tools are told, `(shortest context -
+  longest output) * 95 // 100` of the models that the presets give to the role, or of that model alone.
+  `router.told_context(cfg, name)` takes either kind of name. The models chosen with `llm set` do not count: tools read
+  the length only when they are installed. `advice.short_roles(cfg, roles) -> dict[str, str]` tells where that matters.
+- `COMPACT = "compact"` is the role that shortens conversations for the tools. A preset without it uses its `lead`.
 - `resolve` order: the assigned model, then `cfg.fallback` without duplicates; cooling models go last, never removed.
   Model names give exactly one candidate.
 - `limiter.LimitTimeout` is raised when `deadline` (a `time.monotonic()` value) passes while waiting.
@@ -42,10 +47,14 @@ Signatures as in the plan, plus:
 - `GET /health` -> `{"app": "llmswitch", "version": str, "pid": int, "config_path": str}`.
 - Test correlation: a request may carry a canary `LLMSWITCH-TEST-<hex>` in its text. `Record.canary` stores only that
   token (never other text). `llm test` matches on it.
-- `Record.input` values: `translated cached no-korean model-off not-applicable failed hangul-left`.
+- `Record.input` values: `translated cached no-korean model-off compaction not-applicable failed hangul-left`.
   `Record.history_uncached: int`, `Record.skipped: int` as in the plan section on checking the translation.
 - `relay.pairs.recent(50) -> list[{"ts","tool","model","source","english"}]`, memory only.
 
+- A question for the role `compact` is never translated and gets no request to answer in Korean (`compaction`).
+- A 400 or 413 that says the question is too long (`Reply.too_long`) goes on to the next candidate with a longer `context`,
+  without a mark against the model. When none answers, the tool gets the refusal of the role's own model, whatever the
+  others said; the refusal of a model that stood in counts less than a failure.
 - A model has `first_output_timeout_s` to begin a stream while another candidate with a usable key is left. The last one,
   and a model called by its own name, have all that is left of `total_wait_s`.
 
@@ -77,7 +86,7 @@ running relay through this API and edits `state.json` directly (through `State`)
 `GET /api/status`:
 ```json
 {"version": "0.1.0", "pid": 1, "started_ts": 0.0, "config_path": "", "config_problems": [],
- "roles": {"lead": "nemotron"}, "preset": "nemotron", "preset_modified": false,
+ "roles": {"lead": "nemotron"}, "short_roles": {"lead": "Korean text"}, "preset": "nemotron", "preset_modified": false,
  "presets": {"nemotron": {"lead": "nemotron"}},
  "models": [{"name": "nemotron", "model_id": "", "provider": "deepinfra", "thinking": "high", "context": 262144,
              "translate": true, "can_translate": true, "parallel": 24, "running": 0, "waiting": 0, "cooling": false,
@@ -93,8 +102,9 @@ running relay through this API and edits `state.json` directly (through `State`)
 `waiting` of the translator model includes the translations that wait for one of its 4 slots, and `wait_ms` the time a
 question spent there, except when the tool hung up during that wait. `recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
 `"" korean corrected failed not-checked`. `warnings` covers config problems, translation failures, Korean left over,
-a changed config that needs `llm install`, routes that bypass the relay, and tool settings that could not be checked; not
-slowness (the page shows that itself). `seen` and `median_first_ms`: last use since the start, and the last hour only.
+a changed config that needs `llm install`, roles whose model takes less than the tools were told (also in `short_roles`,
+by role), routes that bypass the relay, and tool settings that could not be checked; not slowness (the page shows that
+itself). `seen` and `median_first_ms`: last use since the start, and the last hour only.
 `GET /api/translations` -> `{"pairs": [...]}`. POST bodies: `/api/roles {"role","model"}`, `/api/preset {"name"}`,
 `/api/limit {"model","parallel"}`, `/api/translation {"model","on"}`, `/api/measure {}`. Success returns the new status
 JSON; a mistake returns 400 `{"error": "Korean text"}`. Writes need header `X-LLMSwitch: 1`.
@@ -106,7 +116,9 @@ Task 8/9 table and `docs/verified` disagree, `docs/verified` wins. Decisions tha
 - opencode: no valid config means prompts go to its hosted provider, so the two `provider.use` policies go into both
   files and files are written atomically; command bans go in `policies`. Restart the service only if it is running.
 - omo: `model_profile`/`model_profiles` and the native reviewer agents are pinned, `_migrations` is kept.
-- omp: provider `type:` plus `reasoning: false`, reviewer override and `compactionModel` set.
+- omp: provider `type:` plus `reasoning: false`, reviewer override and `compactionModel` set. It is only used with
+  `compaction.methodOrder: [soft]`.
+- omo: `compaction.model`, and per model a `reserveTokens` that starts the shortening at 62 % of what `compact` takes.
 - claude-local: also `ANTHROPIC_MODEL=lead`. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` stays unset, so haiku keeps `quick`.
 
 ```python

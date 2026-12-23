@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import llmswitch
+from llmswitch.config import ROLES
 
 PAGE = Path(llmswitch.__file__).parent / "web" / "index.html"
 MODELS = ("nemotron", "inkling", "minimax")
@@ -353,6 +355,18 @@ class Page:
 
 
 @unittest.skipUnless(BROWSER, "needs Edge or Chrome")
+class WordsTest(unittest.TestCase):
+    def test_every_role_and_every_kind_of_input_has_korean_words(self) -> None:
+        text = PAGE.read_text(encoding="utf-8")
+        for role in ROLES:
+            self.assertRegex(text, r'\n  %s: \["[^"]*[가-힣]' % role)
+        contract = (Path(__file__).resolve().parent.parent / "docs" / "contracts.md").read_text(encoding="utf-8")
+        kinds = re.search(r"`Record\.input` values: `([^`]+)`", contract)
+        assert kinds is not None
+        for kind in kinds[1].split():
+            self.assertRegex(text, r'"%s": "[^"]*[가-힣]' % kind)
+
+
 class RoleCardTest(unittest.TestCase):
     pages: dict[str, Page]
 

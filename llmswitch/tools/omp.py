@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from llmswitch.config import Config
+from llmswitch.config import COMPACT, Config
 from llmswitch.install.apply import Change
 from llmswitch.tools import miniyaml, relay_url
 from llmswitch.tools.modelrefs import (
@@ -57,6 +57,10 @@ DISABLED_PROVIDERS = (
 BLOCKED_COMMANDS = ("git push*", "git reset --hard*", "git reset HEAD --hard*", "rm -rf /*", "sudo *")
 # Saved sets of roles, and the set a new session starts with: they would replace modelRoles.
 PRESETS = ("modelPresets", "modelPreset")
+# Unless the user chose otherwise: shorten at 80 % instead of at most 690,000 tokens, and not while nobody works.
+COMPACTION = {"thresholdPercent": 80, "idleEnabled": False}
+# The only way of shortening that asks "compactionModel". The usual first one sends pictures to the model in use.
+COMPACTION_METHODS = ["soft"]
 
 # From the setting ids that omp 19.7.0 registers. Not listed, because they are no models: the addresses of the user's
 # own web search, memory, browser and sharing servers ("searxng.endpoint", "hindsight.apiUrl", ...).
@@ -133,7 +137,7 @@ def _provider(cfg: Config) -> dict[str, Any]:
                 "input": ["text", "image"],
                 "contextWindow": model.context,
                 "maxTokens": model.output,
-                "compactionModel": role_model("quick"),
+                "compactionModel": role_model(COMPACT),
             }
             for model in relay_models(cfg)
         ],
@@ -158,6 +162,7 @@ def _config_yml(cfg: Config, source: Source) -> Change:
             # The bundled reviewer follows the slow role (lead) without this line.
             "agentModelOverrides": {"reviewer": role_model("review")},
         },
+        "compaction": {**COMPACTION, **section(source, "compaction", dict), "methodOrder": COMPACTION_METHODS},
         "startup": {**section(source, "startup", dict), "checkUpdate": False, "setupWizard": False},
         "marketplace": {**section(source, "marketplace", dict), "autoUpdate": "off"},
         "bash": {**section(source, "bash", dict), "patterns": ours + own},  # the first rule that matches wins

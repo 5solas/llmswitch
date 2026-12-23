@@ -113,13 +113,14 @@ def _routes(cfg: Config, tool: str) -> list[tuple[str, bool]]:
 def is_old(cfg: Config, tool: str) -> bool | None:
     """Whether an install would change a file of ``tool``, or None when that cannot be found out.
 
-    Hermes is left out because its build starts a program. The context it is told is written for Claude Code too.
+    Of Hermes only the numbers that follow config.toml are compared, because its build starts a program.
     The `llm` commands are left out because they name the Python they were installed with.
     """
-    if tool == "hermes":
-        return False
     try:
-        changes = importlib.import_module("llmswitch.tools." + tool).build(cfg, home_dir())
+        module = importlib.import_module("llmswitch.tools." + tool)
+        if tool == "hermes":
+            return module.has_other_numbers(cfg, home_dir())
+        changes = module.build(cfg, home_dir())
         return any(
             change.tool == tool
             and change.kind == KIND_FILE

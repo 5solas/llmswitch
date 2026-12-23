@@ -7,9 +7,9 @@ from dataclasses import replace
 from typing import Any
 
 from llmswitch.install import jsonc
-from llmswitch.tools.omo import build, routes
+from llmswitch.tools.omo import MIGRATIONS, build, routes
 from tests.routing_helpers import make_spec, without_inkling
-from tests.tool_settings import SAMPLES, ToolSettingsCase
+from tests.tool_settings import LENGTHS, LONG, SAMPLES, SHORT, ToolSettingsCase
 
 OMO = ".omo/omo.jsonc"
 MODELS = ".omo/agent/models.json"
@@ -33,23 +33,72 @@ class BuildTests(OmoCase):
         sample = jsonc.loads((SAMPLES / "omo.jsonc").read_text("utf-8"))
         del sample["memory"]  # shown there as an example of a user's own setting
         self.assertEqual(self.installed(OMO), sample)
-        self.assertEqual(self.installed(SETTINGS), jsonc.loads((SAMPLES / "agent/settings.json").read_text("utf-8")))
+        settings = self.installed(SETTINGS)
+        for name in ("nemotron", "inkling"):  # called by their own names; the samples show the roles
+            self.assertEqual(
+                settings["compaction"]["modelOverrides"].pop("llmswitch/" + name), {"reserveTokens": 372622}
+            )
+        self.assertEqual(settings, jsonc.loads((SAMPLES / "agent/settings.json").read_text("utf-8")))
         provider = self.installed(MODELS)["providers"]["llmswitch"]
         wanted = jsonc.loads((SAMPLES / "agent/models.json").read_text("utf-8"))["providers"]["llmswitch"]
         models = {model["id"]: model for model in provider.pop("models")}
         sample_models = wanted.pop("models")
         self.assertEqual(provider, wanted)
         for model in sample_models:
-            self.assertEqual(models[model["id"]], {**model, "contextWindow": 233472})
+            self.assertEqual(models[model["id"]], model)
+        self.assertEqual({name: model["contextWindow"] for name, model in models.items()}, LENGTHS)
+
+    def reserves(self) -> dict[str, Any]:
+        """What is kept free for each name when omo shortens a conversation."""
+        overrides = self.installed(SETTINGS)["compaction"]["modelOverrides"]
+        return {name.removeprefix("llmswitch/"): value.get("reserveTokens") for name, value in overrides.items()}
+
+    def test_shortening_starts_before_omo_would_drop_what_the_model_cannot_take(self) -> None:
+        self.install(build)
+        names = [name for name, length in LENGTHS.items() if length == LONG]  # the short ones start early enough
+        self.assertEqual(self.reserves(), dict.fromkeys(names, LONG - LONG * 62 // 100))
+        self.assertLess(LONG * 62 // 100 - 20_000, LONG * 60 // 100)  # all but the newest part goes to the summary
+        presets = {name: {**preset, "compact": "gemma"} for name, preset in self.cfg.presets.items()}
+        self.cfg = replace(self.cfg, presets=presets)
+        self.install(build)
+        start = SHORT * 62 // 100
+        wanted = {name: LENGTHS[name] - start for name in LENGTHS} | {"compact": SHORT - start}
+        self.assertEqual(self.reserves(), wanted)
+        self.assert_idempotent(build)
+
+    def test_short_models_keep_the_room_omo_needs_to_start(self) -> None:
+        # Seen with omo 5.1.164: told 69,935 with 25,177 of them reserved, it refused to start.
+        models = {name: replace(spec, context=90000) for name, spec in self.cfg.models.items()}
+        self.cfg = replace(self.cfg, models=models)
+        self.install(build)
+        self.assertEqual(self.reserves(), {})
+        models["nemotron"] = models["inkling"] = replace(models["nemotron"], context=1048576)
+        presets = {name: {**preset, "compact": "gemma"} for name, preset in self.cfg.presets.items()}
+        self.cfg = replace(self.cfg, models=models, presets=presets)
+        self.install(build)
+        self.assertEqual(self.reserves()["lead"], LONG - 64000)
+
+    def test_own_settings_about_shortening_are_kept(self) -> None:
+        own = {"keepRecentTokens": 9000, "model": "openai/x", "modelOverrides": {"a/b": {"reserveTokens": 7}}}
+        own["modelOverrides"]["llmswitch/quick"] = {"reserveTokens": 5}  # from an earlier install
+        self.put(SETTINGS, json.dumps({"compaction": own}))
+        self.install(build)
+        compaction = self.installed(SETTINGS)["compaction"]
+        self.assertEqual((compaction["keepRecentTokens"], compaction["model"]), (9000, "llmswitch/compact"))
+        self.assertEqual(compaction["modelOverrides"]["a/b"], {"reserveTokens": 7})
+        self.assertNotIn("llmswitch/quick", compaction["modelOverrides"])
+        self.assertEqual([name for name, ok in routes(self.cfg, self.home) if not ok], [])
 
     def test_every_name_of_the_relay_is_offered(self) -> None:
-        self.cfg = replace(self.cfg, models={**self.cfg.models, "small": make_spec("small", output=4096)})
+        presets = {**self.cfg.presets, "fast": {**self.cfg.presets["nemotron"], "lead": "small"}}
+        models = {**self.cfg.models, "small": make_spec("small", output=4096)}
+        self.cfg = replace(self.cfg, models=models, presets=presets)
         self.install(build)
         models = self.installed(MODELS)["providers"]["llmswitch"]["models"]
         answer = {model["id"]: model["maxTokens"] for model in models}
-        self.assertEqual(list(answer), ["lead", "build", "quick", "review", "nemotron", "gemma", "inkling", "small"])
-        # A role may be switched to the model with the shortest answers.
-        self.assertEqual((answer["lead"], answer["small"], answer["gemma"]), (4096, 4096, 16384))
+        self.assertEqual(list(answer), [*LENGTHS, "small"])
+        # A preset can give "lead" to the model with the shortest answers.
+        self.assertEqual((answer["lead"], answer["small"], answer["build"]), (4096, 4096, 16384))
 
     def test_old_models_are_replaced_whole_and_the_rest_is_kept(self) -> None:
         self.put_user_files()
@@ -71,14 +120,16 @@ class BuildTests(OmoCase):
         )
         self.assertEqual(omo["[native]"], {"telemetry": {"enabled": False}})
         self.assertEqual(omo["memory"], {"recall": {"category": "quick"}, "facts": {"debounce_settles": 4}})
-        self.assertEqual(omo["_migrations"], ["2026-08-reasoning-unification", "2026-09-opencode-routing-notice"])
+        # omo would make the changes that are missing here to the file it finds, which already has them.
+        self.assertEqual(omo["_migrations"], list(MIGRATIONS))
         settings = self.installed(SETTINGS)
         self.assertEqual(settings["defaultModel"], "build")
         self.assertEqual(settings["theme"], "dark")
         self.assertEqual(settings["shellPath"], "C:\\Tools\\bash.exe")
         self.assertEqual(settings["retry"], {"maxRetries": 5})
         self.assertNotIn("favoriteModels", settings)
-        everything = "".join((self.home / name).read_text("utf-8") for name in (OMO, SETTINGS))
+        del omo["_migrations"]  # one is called "deepinfra-catalog-refresh"
+        everything = json.dumps([omo, settings])
         self.assertNotIn("deepinfra", everything)
         self.assertNotIn("anthropic", everything)
 
@@ -102,7 +153,6 @@ class BuildTests(OmoCase):
         self.assertIn("agents.explore.models", changes["omo.jsonc"].keys)
         self.assertIn("models", changes["omo.jsonc"].keys)
         self.assertNotIn("memory.recall.category", changes["omo.jsonc"].keys)
-        self.assertNotIn("_migrations", changes["omo.jsonc"].keys)
         self.assertNotIn("theme", changes["settings.json"].keys)
 
     def test_lost_comments_are_announced(self) -> None:

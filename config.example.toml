@@ -14,20 +14,20 @@ model_id = "nvidia/NVIDIA-Nemotron-3.5-Super-VL"
 # 통하는 값: off, medium(생각을 줄여 더 빠름), high. low는 high와 같습니다. Claude Code에서는 medium도 high와 같습니다
 thinking = "high"                           # ③
 thinking_style = "template"                 #    이 줄이 있어야 medium이 통합니다
-context = 262144                            # ④ 최대 입력 길이
+context = 1048576                           # ④ 서버가 받는 최대 입력 길이. DeepInfra는 262144까지만 받습니다
 translate = true                            #    한국어 질문을 영어로 바꿔 보낼 모델에만 적는다
 
 [models.gemma]
 model_id = "google/gemma-4-26B-A4B-it"
 # ③ 통하는 값: off, high. low와 medium은 high와 같습니다. 켜면 답이 몇 배 늦어지므로 off 그대로 둡니다
 thinking = "off"
-context = 262144                            # ④
+context = 131072                            # ④ quick만 이 길이에 맞춥니다
 
 [models.inkling]
 model_id = "thinkingmachines/Inkling-2-Small"
 # 통하는 값: off, low(생각을 줄여 더 빠름), high. medium은 high와 거의 같습니다. off여도 가끔 생각합니다
 thinking = "high"                           # ③
-context = 262144                            # ④
+context = 1048576                           # ④
 
 # ───────── 보통은 그대로 두는 곳 ─────────
 [providers.deepinfra]
@@ -36,23 +36,28 @@ anthropic_url = "https://api.deepinfra.com/anthropic/v1"
 api_key_env = "DEEPINFRA_API_KEY"
 anthropic = "native"
 
+# 역할마다 쓸 모델. 도구에는 역할마다 여기 적힌 모델 중 가장 짧은 context를 알려 줍니다.
+# compact는 길어진 대화를 요약으로 줄이는 역할입니다. lead, build, review만큼 긴 모델을 적으세요
 [presets.inkling]
 lead = "inkling"
 build = "nemotron"
 quick = "gemma"
 review = "inkling"
+compact = "nemotron"
 
 [presets.nemotron]
 lead = "nemotron"
 build = "nemotron"
 quick = "gemma"
 review = "inkling"                          # 호출이 적어 느려도 영향이 작다. 무응답이면 nemotron
+compact = "nemotron"
 
 [presets.no-inkling]                        # Inkling을 전혀 못 쓸 때
 lead = "nemotron"
 build = "nemotron"
 quick = "gemma"
 review = "nemotron"
+compact = "nemotron"
 
 [routing]
 default_preset = "nemotron"

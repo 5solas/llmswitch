@@ -26,12 +26,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from llmswitch import __version__, control
 from llmswitch.anthropic.count import count_tokens
 from llmswitch.anthropic.dialect import ANTHROPIC
-from llmswitch.config import HOST, PORT, TOOLS, advertised_context, data_dir, default_config_path, load_config
+from llmswitch.config import HOST, PORT, TOOLS, Config, data_dir, default_config_path, load_config
 from llmswitch.dialect import OPENAI, Dialect
 from llmswitch.errors import ConfigError
 from llmswitch.exchange import Exchange
 from llmswitch.relay import Relay
-from llmswitch.router import NAMES
+from llmswitch.router import NAMES, told_context
 from llmswitch.state import State
 
 CLAUDE = "claude"  # the one tool that speaks the Messages API
@@ -122,18 +122,21 @@ async def _count(request: Request) -> Response:
     return _not_json(request.scope) or await count_tokens(request)
 
 
+def _lengths(cfg: Config, name: str) -> dict[str, int]:
+    """Under the names that tools look for."""
+    return dict.fromkeys(("context_length", "max_model_len"), told_context(cfg, name))
+
+
 async def _models(request: Request) -> Response:
     relay: Relay = request.app.state.relay
     relay.reload_if_changed()
-    context = advertised_context(relay.cfg)
     entries = [
         {
             "id": name,
             "object": "model",
             "created": 0,
             "owned_by": "llmswitch",
-            "context_length": context,
-            "max_model_len": context,
+            **_lengths(relay.cfg, name),
         }
         for name in NAMES(relay.cfg)
     ]
@@ -143,7 +146,6 @@ async def _models(request: Request) -> Response:
 async def _claude_models(request: Request) -> Response:
     relay: Relay = request.app.state.relay
     relay.reload_if_changed()
-    context = advertised_context(relay.cfg)
     names = NAMES(relay.cfg)
     entries = [
         {
@@ -151,8 +153,7 @@ async def _claude_models(request: Request) -> Response:
             "id": name,
             "display_name": name,
             "created_at": "1970-01-01T00:00:00Z",
-            "context_length": context,
-            "max_model_len": context,
+            **_lengths(relay.cfg, name),
         }
         for name in names
     ]

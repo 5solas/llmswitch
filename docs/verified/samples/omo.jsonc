@@ -13,10 +13,12 @@
     "omo-native-gate-reviewer": {"models": ["llmswitch/review"]},
     "omo-native-qa-executor": {"models": ["llmswitch/build"]}
   },
-  // All 10 built-in categories plus "git", which is our own and therefore needs a description.
+  // All 9 built-in categories, "deep-high" and "deep-low" for omo before 5.1.164 (now "deep"), and "git", which is
+  // our own and therefore needs a description.
   "categories": {
     "architect": {"models": ["llmswitch/lead"]},
     "ultrabrain": {"models": ["llmswitch/lead"]},
+    "deep": {"models": ["llmswitch/lead"]},
     "deep-high": {"models": ["llmswitch/lead"]},
     "artistry": {"models": ["llmswitch/lead"]},
     "quick": {"models": ["llmswitch/quick"]},
@@ -31,6 +33,11 @@
   "task": { "default_concurrency": 24, "global_concurrency": 24, "provider_concurrency": { "llmswitch": 24 } },
   // User setting, kept as is.
   "memory": { "recall": { "category": "quick" } },
-  // Written by omo. Keep it: without it omo rewrites this file and adds a .bak copy.
-  "_migrations": ["2026-08-reasoning-unification"]
+  // Written by omo. Keep it: omo makes every change that is not listed, rewrites this file and adds a .bak copy.
+  "_migrations": [
+    "2026-08-reasoning-unification",
+    "2026-09-opencode-routing-notice",
+    "2026-12-category-deep-merge",
+    "2026-12-deepinfra-catalog-refresh"
+  ]
 }

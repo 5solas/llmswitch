@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from llmswitch import daemon
+from llmswitch.advice import short_roles
 from llmswitch.config import HOST, PORT, Config, data_dir
 from llmswitch.errors import LlmSwitchError
 from llmswitch.state import State
@@ -78,6 +79,7 @@ class Controls:
 def _saved_status(state: State) -> dict[str, Any]:
     return {
         "roles": state.roles,
+        "short_roles": short_roles(state.cfg, state.roles),
         "preset": state.preset,
         "preset_modified": state.modified(state.cfg),
         "presets": state.cfg.presets,

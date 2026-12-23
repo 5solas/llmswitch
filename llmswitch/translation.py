@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from llmswitch.config import Config, ModelSpec, data_dir
+from llmswitch.config import COMPACT, Config, ModelSpec, data_dir
 from llmswitch.keys import KeyProblem, usable_key
 from llmswitch.translate.cache import DAY_S, TranslationCache, cache_key
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
@@ -219,8 +219,13 @@ class Question:
         self._sent_english = False
 
     async def prepare(self, cfg: Config, rec: Record, marked: bool, deadline: float) -> tuple[dict[str, Any], bool]:
-        """The body for the model named in ``rec``, and whether its answer must be in Korean."""
-        rec.input = "model-off"
+        """The body for the model named in ``rec``, and whether its answer must be in Korean.
+
+        A conversation to be shortened stays as it is: translating all of it would take minutes and stop halfway, and
+        the tool looks for its own English headings in the answer.
+        """
+        marked = marked and rec.role != COMPACT
+        rec.input = "compaction" if rec.role == COMPACT else "model-off"
         rec.answer = ""
         rec.hangul_left = False
         rec.skipped = rec.history_uncached = 0

@@ -17,14 +17,14 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 from llmswitch import daemon, remote
 from llmswitch.advice import llm_command
-from llmswitch.config import HOST, ROLES, TOOLS, Config, data_dir, default_config_path, load_config
+from llmswitch.config import COMPACT, HOST, ROLES, TOOLS, Config, data_dir, default_config_path, load_config
 from llmswitch.errors import ConfigError, LlmSwitchError
 from llmswitch.remote import Controls
 
 if TYPE_CHECKING:
     from llmswitch.contracts import Finding
 
-ROLE_TITLES = {"lead": "주력", "build": "작업", "quick": "빠른 일", "review": "검토"}
+ROLE_TITLES = {"lead": "주력", "build": "작업", "quick": "빠른 일", "review": "검토", COMPACT: "대화 압축"}
 DAILY, MODELS, SETUP, TROUBLE = "매일 쓰는 명령", "모델이 바뀌거나 느릴 때", "처음 설정할 때", "문제가 있을 때"
 TURN_ON = "중계기가 꺼져 있습니다. 켜려면: llm start"
 
@@ -184,8 +184,13 @@ def _show_roles(controls: Controls) -> None:
 
 
 def _roles_text(status: Mapping[str, Any]) -> str:
-    roles = _table([role, ROLE_TITLES[role], status["roles"][role]] for role in ROLES)
+    roles = _table([role, ROLE_TITLES[role], status["roles"][role]] for role in _known_roles(status))
     return "\n".join([*roles, "  " + _preset_line(status)])
+
+
+def _known_roles(status: Mapping[str, Any]) -> list[str]:
+    """A relay that was started before an update does not know the newest role."""
+    return [role for role in ROLES if role in status["roles"]]
 
 
 def _preset_line(status: Mapping[str, Any]) -> str:
@@ -236,7 +241,7 @@ def _status(args: argparse.Namespace) -> int:
     print()
     roles = [
         [role, ROLE_TITLES[role], status["roles"][role], "%d건" % uses[role] if uses[role] else "없음"]
-        for role in ROLES
+        for role in _known_roles(status)
     ]
     print("\n".join(_table([["역할", "", "모델", "최근 1시간 요청"], *roles])))
     print()
@@ -297,6 +302,8 @@ def _use(args: argparse.Namespace) -> int:
     controls.use_preset(name)
     _changed(controls, "%s 프리셋으로 바꿨습니다." % name)
     print(_roles_text(controls.status))
+    for text in _short_roles(controls).values():
+        _say(text)
     return 0
 
 
@@ -306,7 +313,13 @@ def _set(args: argparse.Namespace) -> int:
     model = _known_model(controls, args.model)
     controls.set_role(role, model)
     _changed(controls, "%s(%s) 역할을 %s 모델로 바꿨습니다." % (role, ROLE_TITLES[role], model))
+    if role in _short_roles(controls):
+        _say(_short_roles(controls)[role])
     return 0
+
+
+def _short_roles(controls: Controls) -> dict[str, str]:
+    return controls.status.get("short_roles", {})  # a relay from before an update does not tell them
 
 
 def _known_model(controls: Controls, name: str) -> str:
@@ -561,7 +574,7 @@ COMMANDS = (
         "use",
         DAILY,
         "use 프리셋",
-        "네 역할의 모델을 정해 둔 조합으로 한 번에 바꿉니다.",
+        "모든 역할의 모델을 정해 둔 조합으로 한 번에 바꿉니다.",
         _use,
         "use nemotron",
         {"preset": {}},

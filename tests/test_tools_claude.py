@@ -15,7 +15,6 @@ from functools import partial
 from pathlib import Path
 from unittest import mock
 
-from llmswitch.config import advertised_context
 from llmswitch.contracts import ProcResult
 from llmswitch.errors import InstallError
 from llmswitch.install import proc
@@ -137,8 +136,6 @@ class TestRunning(LauncherCase):
             for name, value in re.findall(r"^(\w+)=(.*)$", SAMPLE.read_text(encoding="utf-8"), re.MULTILINE)
             if value
         }
-        for name in ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"):
-            self.expected[name] = str(advertised_context(self.cfg))
 
     def env(self, **more: str) -> dict[str, str]:
         # A key and an address the user already has must not reach the relay process.

@@ -72,9 +72,34 @@ class TestDrift(unittest.TestCase):
     def test_hermes_is_read_but_not_started(self) -> None:
         self.run_command.hermes_missing = False
         self.install()
-        found = self.look(self.changed())
+        found = self.look()
         self.assertIn("hermes", {route["tool"] for route in found.routes})
-        self.assertNotIn("Hermes", found.warnings[-1])
+        self.assertEqual(found.warnings, [])
+
+    def test_hermes_with_other_lengths_asks_for_an_install(self) -> None:
+        self.run_command.hermes_missing = False
+        self.install()
+        models = self.cfg.models | {"gemma": replace(self.cfg.models["gemma"], context=100000)}
+        (warning,) = self.look(replace(self.cfg, models=models)).warnings
+        self.assertIn("Hermes", warning)
+        # As left by a version of this program without the role "compact".
+        del self.run_command.settings["auxiliary"]["compression"]["context_length"]
+        self.run_command._write()
+        (warning,) = self.look().warnings
+        self.assertIn("Hermes", warning)
+        self.assertNotIn("omo", warning)
+
+    def test_hermes_that_would_give_up_before_the_relay_asks_for_an_install(self) -> None:
+        self.run_command.hermes_missing = False
+        self.install()
+        (warning,) = self.look(replace(self.cfg, total_wait_s=600)).warnings
+        self.assertIn("Hermes", warning)
+
+    def test_hermes_that_was_removed_asks_for_nothing(self) -> None:
+        self.run_command.hermes_missing = False
+        self.install()
+        (self.run_command.folder / "config.yaml").unlink()
+        self.assertEqual(self.look().warnings, [])
 
     def test_changed_config_asks_for_an_install(self) -> None:
         self.install()

@@ -56,8 +56,20 @@ web speech dictation judge` (leave unset). A role can be used as `--model @slow`
 Two things the roles alone do not cover:
 - The bundled **`reviewer` subagent uses `slow`**, so it goes to `lead`. `task.agentModelOverrides: { reviewer:
   llmswitch/review }` sends it to `review` (verified).
-- **Compaction uses the model of the session**, not a role. `compactionModel: llmswitch/quick` on each model moves it to
-  `quick` (verified).
+- **Compaction uses the model of the session**, not a role; see "Long conversations".
+
+## Long conversations (omp 19.8.9, checked 2026-12-23)
+
+- `compactionModel` on a model is **ignored** unless `compaction.methodOrder` is `[soft]`. The default order begins with
+  `snapcompact`, which draws the old conversation as pictures and sends them to the model of the session. 19.7.0 used
+  `compactionModel` without this setting.
+- `soft` puts the whole old conversation as text into one user message and sends `max_tokens: 8192`.
+- Without `compaction.thresholdPercent` omp starts at 690,000 tokens at most, however long the model is. With 80 and a
+  length of 980,582 it did not start at 750,000 and did at 790,000. Near the start it already asks for a summary in
+  advance, which it may not use.
+- After 5 idle minutes and more than 200,000 tokens omp shortens old tool results; `compaction.idleEnabled: false` stops it
+  **(source)**.
+- `models.yml` is read when omp starts, so a new length needs a new omp.
 
 ## Requests at start
 

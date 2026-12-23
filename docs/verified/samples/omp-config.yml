@@ -1,4 +1,4 @@
-# Minimal verified settings file for omp 19.7.0. Target: ~/.omp/agent/config.yml
+# Minimal verified settings file for omp 19.8.9. Target: ~/.omp/agent/config.yml
 modelRoles:
   default: llmswitch/build
   task: llmswitch/build
@@ -26,6 +26,8 @@ models: { offline: true }
 task:
   # The bundled reviewer agent follows the slow role (lead) without this line.
   agentModelOverrides: { reviewer: llmswitch/review }
+# "soft" is the only method that asks compactionModel. Without thresholdPercent omp waits for 690,000 tokens at most.
+compaction: { methodOrder: [soft], thresholdPercent: 80, idleEnabled: false }
 startup: { checkUpdate: false, setupWizard: false }
 marketplace: { autoUpdate: "off" }
 bash:

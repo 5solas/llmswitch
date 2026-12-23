@@ -67,6 +67,10 @@ With both context variables at 232653 the usable window is 212,653. A conversati
 one at 212,000 was, before the next request. With `AUTO_COMPACT_WINDOW` alone the threshold was set but there was no hard
 limit, so keep both.
 
+With both at 980582 (Claude Code 2.1.355, checked 2026-12-23) a conversation at 900,000 tokens was not compacted
+and one at 965,000 was. The model of the session writes the summary, in two requests; there is no setting for another one. Both
+variables apply to every model, also to `quick`.
+
 ## Permissions with `-p --permission-mode acceptEdits`
 
 | Action | Result |

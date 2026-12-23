@@ -15,6 +15,9 @@ FALLBACK = 'fallback = ["nemotron", "inkling", "gemma"]'
 BUSY = {"error": {"message": "overloaded", "type": "server_error", "code": 503}}
 
 
+TOO_LONG = "This model's maximum context length is %d tokens. However, your prompt contains more."
+
+
 def failing(**statuses: int) -> Callable[[Call], Awaitable[None]]:
     """The named models answer with that status, the others work."""
 
@@ -199,6 +202,120 @@ class TestRouting(RelayCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("maximum context length", response.json()["error"]["message"])
         self.assertEqual(self.upstream.models_called(), ["nemotron", "nemotron"])
+
+
+def limited(**limits: int) -> Callable[[Call], Awaitable[None]]:
+    """Models that take as many characters as given here, or that fail when the number is a negative HTTP status."""
+
+    async def answer(call: Call) -> None:
+        limit = limits.get(call.model)
+        size = sum(len(message["content"]) for message in call.body["messages"])
+        if limit is not None and limit < 0:
+            await call.reply(-limit, BUSY)
+        elif limit is not None and size > limit:
+            await call.reply(400, {"error": {"message": TOO_LONG % limit, "code": 400}})
+        else:
+            await answer_ok(call)
+
+    return answer
+
+
+class TestTooLong(RelayCase):
+    """A question that one model cannot hold goes to a model that is configured with a longer context."""
+
+    async def start(self, **contexts: int) -> None:
+        await self.start_relay()
+        text = self.cfg_path.read_text(encoding="utf-8")
+        for name, context in contexts.items():
+            text = text.replace('model_id = "org/%s"' % name, 'model_id = "org/%s"\ncontext = %d' % (name, context))
+        self.cfg_path.write_text(text, encoding="utf-8")
+
+    async def test_a_longer_model_takes_over(self):
+        self.upstream.answer = limited(gemma=100)
+        await self.start(nemotron=1048576, gemma=131072, inkling=1048576)
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                self.upstream.calls.clear()
+                response = await self.post(chat("quick", "x" * 200, stream=stream))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.upstream.models_called(), ["gemma", "nemotron"])
+                record = await self.record()
+                self.assertEqual((record["model"], record["fallback_from"]), ("nemotron", "gemma"))
+                self.assertEqual((record["status"], record["error"]), (200, ""))
+        self.upstream.calls.clear()
+        await self.post(chat("quick", "short"))  # the model is not at fault, so it is asked first again
+        self.assertEqual(self.upstream.models_called(), ["gemma"])
+
+    async def test_words_of_other_servers(self):
+        await self.start(gemma=131072)
+        for status, words in (
+            (400, "Input too long: 290029 input tokens, limit is 262144 for this model"),
+            (400, "The input (290029 tokens) is longer than the model's context length (131072 tokens)."),
+            (413, "prompt is too long: 270000 tokens > 131072 maximum"),
+            (400, "The decoder prompt (length 290029) is longer than the maximum model length of 131072."),
+            (400, "Your input exceeds the context window of this model."),
+        ):
+            with self.subTest(words=words):
+
+                async def answer(call: Call, status: int = status, words: str = words) -> None:
+                    if call.model == "gemma":
+                        await call.reply(status, {"error": {"message": words}})
+                    else:
+                        await answer_ok(call)
+
+                self.upstream.answer = answer
+                self.assertEqual(content_of((await self.post(chat("quick"))).content), "from nemotron")
+
+    async def test_without_a_longer_model_the_tool_gets_the_words_of_the_server(self):
+        self.upstream.answer = limited(nemotron=100, gemma=100, inkling=100)
+        await self.start(nemotron=1048576, gemma=131072, inkling=1048576)
+        for model, asked in (("lead", ["nemotron"]), ("quick", ["gemma", "nemotron"]), ("gemma", ["gemma"])):
+            with self.subTest(model=model):
+                self.upstream.calls.clear()
+                response = await self.post(chat(model, "x" * 200))
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("maximum context length", response.json()["error"]["message"])
+                self.assertEqual(self.upstream.models_called(), asked)
+
+    async def test_a_failure_before_it_is_what_the_tool_hears(self):
+        """It tries again after a 503, but would shorten the conversation after the 400 of the smaller model."""
+        self.upstream.answer = limited(nemotron=-503, inkling=100, gemma=100)
+        await self.start(nemotron=1048576, gemma=131072, inkling=262144)
+        response = await self.post(chat("lead", "x" * 200))
+        self.assertEqual((response.status_code, response.json()), (503, BUSY))
+        self.assertEqual(self.upstream.models_called(), ["nemotron", "inkling"])  # gemma is shorter still
+        self.assertEqual((await self.record())["model"], "nemotron")
+
+    async def test_the_refusal_of_the_roles_own_model_beats_every_error_after_it(self):
+        """That model is well: once the tool has shortened the conversation, it can answer."""
+        await self.start(nemotron=1048576, gemma=131072, inkling=1048576)
+        for status in (503, 401, 422):
+            with self.subTest(status=status):
+                self.upstream.calls.clear()
+                self.upstream.answer = limited(gemma=100, nemotron=-status, inkling=-status)
+                response = await self.post(chat("quick", "x" * 200))
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("maximum context length", response.json()["error"]["message"])
+                self.assertEqual(self.upstream.models_called()[0], "gemma")
+                record = await self.record()
+                self.assertEqual((record["model"], record["fallback_from"]), ("gemma", None))
+        self.upstream.answer = limited(gemma=100, nemotron=-422)
+        self.assertEqual(content_of((await self.post(chat("quick", "x" * 200))).content), "from inkling")
+
+    async def test_the_last_model_that_is_long_enough_gets_all_the_time(self):
+        async def answer(call: Call) -> None:
+            if call.model == "gemma":
+                return await call.reply(400, {"error": {"message": TOO_LONG % 100}})
+            await asyncio.sleep(0.5)
+            await answer_ok(call)
+
+        self.upstream.answer = answer
+        await self.start(nemotron=1048576, gemma=131072, inkling=131072)  # inkling would refuse it like gemma
+        text = self.cfg_path.read_text(encoding="utf-8")
+        self.cfg_path.write_text(
+            text.replace("first_output_timeout_s = 5", "first_output_timeout_s = 0.1"), encoding="utf-8"
+        )
+        self.assertEqual(content_of((await self.post(chat("quick"))).content), "from nemotron")
 
 
 class TestFirstOutput(RelayCase):

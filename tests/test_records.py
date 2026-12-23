@@ -97,7 +97,7 @@ class TestRecords(unittest.TestCase):
         now = time.time()
         for ts, role in ((now, "lead"), (now - 100, "lead"), (now, None), (now - 4000, "quick")):
             self.records.add(Record(ts=ts, role=role))
-        self.assertEqual(self.records.by_role(3600), {"lead": 2, "build": 0, "quick": 0, "review": 0})
+        self.assertEqual(self.records.by_role(3600), {"lead": 2, "build": 0, "quick": 0, "review": 0, "compact": 0})
         for _ in range(600):  # more than recent() keeps
             self.records.add(Record(ts=now, role="build"))
         self.assertEqual(self.records.by_role(3600)["lead"], 2)

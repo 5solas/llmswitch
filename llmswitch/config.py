@@ -15,7 +15,8 @@ from llmswitch import winenv
 from llmswitch.errors import ConfigError
 from llmswitch.tomltable import SINGULAR_PROVIDER, Table, read_toml, unreadable_value
 
-ROLES = ("lead", "build", "quick", "review")
+COMPACT = "compact"  # shortens long conversations for the tools
+ROLES = ("lead", "build", "quick", "review", COMPACT)
 THINKING_LEVELS = ("off", "low", "medium", "high", "default")
 THINKING_STYLES = ("effort", "template")
 ANTHROPIC_MODES = ("auto", "native", "convert")
@@ -160,10 +161,7 @@ def _load(path: Path) -> Config:
                 "models.%s" % name,
                 "역할 이름(%s)은 모델 이름으로 쓸 수 없습니다. 다른 이름으로 바꾸세요." % ", ".join(ROLES),
             )
-    presets = {
-        name: {role: table.choice(role, sorted(models)) for role in ROLES}
-        for name, table in root.named_tables("presets", ROLES).items()
-    }
+    presets = {name: _preset(table, sorted(models)) for name, table in root.named_tables("presets", ROLES).items()}
     routing = root.table("routing", _ROUTING_KEYS)
     default_preset = routing.choice("default_preset", presets)
     fallback = routing.choices("fallback", sorted(models))
@@ -180,7 +178,7 @@ def _load(path: Path) -> Config:
             "models.%s.translate" % translation.translator,
             "번역을 맡은 모델(translation.translator)에는 쓸 수 없습니다. 이 줄을 지우거나 false로 바꾸세요.",
         )
-    _check_context(root, models.values())
+    _check_context(root, models, presets)
     if problems:
         raise ConfigError(problems)
     return Config(
@@ -202,9 +200,19 @@ def _load(path: Path) -> Config:
 HERMES_MINIMUM_CONTEXT = 64_000
 
 
-def advertised_context(cfg: Config) -> int:
-    """Context length told to every tool: safe whichever model a role is switched to."""
-    return _shared_context(cfg.models.values())
+def role_models(cfg: Config, role: str) -> list[ModelSpec]:
+    """The models that the presets give to ``role``."""
+    return [cfg.models[name] for name in dict.fromkeys(preset[role] for preset in cfg.presets.values())]
+
+
+def role_context(cfg: Config, role: str) -> int:
+    """Context length told to the tools for ``role``: safe whichever preset is used."""
+    return _shared_context(role_models(cfg, role))
+
+
+def model_context(cfg: Config, name: str) -> int:
+    """Context length told to the tools for a model they call by its own name."""
+    return _shared_context([cfg.models[name]])
 
 
 def _shared_context(models: Iterable[ModelSpec]) -> int:
@@ -214,8 +222,15 @@ def _shared_context(models: Iterable[ModelSpec]) -> int:
 
 
 def context_for(advertised: int, output: int) -> int:
-    """The smallest context for which ``advertised_context`` gives at least ``advertised``, with this longest answer."""
+    """The smallest context for which tools are told at least ``advertised``, with this longest answer."""
     return output + -(-advertised * 100 // 95)
+
+
+def _preset(table: Table, models: list[str]) -> dict[str, str]:
+    """The model of every role. Files from before the role "compact" do not name it; "lead" has the longest work."""
+    preset = {role: table.choice(role, models) for role in ROLES if role != COMPACT}
+    preset[COMPACT] = table.choice(COMPACT, models) if COMPACT in table.data else preset["lead"]
+    return preset
 
 
 def _provider(name: str, table: Table) -> Provider:
@@ -271,14 +286,21 @@ def _model(
     )
 
 
-def _check_context(root: Table, models: Iterable[ModelSpec]) -> None:
-    models = list(models)
-    if not models or _shared_context(models) > 0:
-        return
-    smallest = min(models, key=lambda spec: spec.context)
-    longest = max(models, key=lambda spec: spec.output)
-    root.problem(
-        "models.%s.context" % smallest.name,
-        "가장 긴 답변 길이인 models.%s.output(%d)보다 커야 합니다. 이 값을 늘리거나 output을 줄이세요."
-        % (longest.name, longest.output),
-    )
+def _check_context(root: Table, models: Mapping[str, ModelSpec], presets: Mapping[str, Mapping[str, str]]) -> None:
+    """Every model alone, and the models that share a role, must leave room for a question."""
+    groups = [[spec] for spec in models.values()]
+    groups += [[models[name] for preset in presets.values() if (name := preset[role]) in models] for role in ROLES]
+    reported = set[str]()
+    for group in groups:
+        if not group or _shared_context(group) > 0:
+            continue
+        smallest = min(group, key=lambda spec: spec.context)
+        longest = max(group, key=lambda spec: spec.output)
+        if smallest.name in reported:
+            continue
+        reported.add(smallest.name)
+        root.problem(
+            "models.%s.context" % smallest.name,
+            "가장 긴 답변 길이인 models.%s.output(%d)보다 커야 합니다. 이 값을 늘리거나 output을 줄이세요."
+            % (longest.name, longest.output),
+        )

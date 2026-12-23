@@ -7,8 +7,10 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from llmswitch.config import ROLES
+from llmswitch.config import COMPACT, ROLES
 from llmswitch.tools.modelrefs import role_model
+
+ASKED = tuple(role for role in ROLES if role != COMPACT)  # nobody asks "compact": a tool uses it for itself
 
 
 @dataclass(frozen=True)
@@ -17,7 +19,7 @@ class ToolCommand:
 
     argv: Callable[[str], list[str]]  # for a role
     answer: Callable[[str], bool]  # whether this output holds an answer of the model
-    roles: tuple[str, ...] = ROLES  # those the tool's settings use
+    roles: tuple[str, ...] = ASKED  # those a question can be given to
     side_requests: int = 0  # how many requests with the question in them the tool may send to "quick" by itself
     starts: str = ""  # the program behind a launcher, which can be missing although the launcher is there
 

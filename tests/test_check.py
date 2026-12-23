@@ -10,12 +10,14 @@ import time
 import tomllib
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 from llmswitch import check, daemon, probe
+from llmswitch.advice import meanwhile
 from llmswitch.bypass import installed_routes
 from llmswitch.check import compare_models, format_findings, run_checks
 from llmswitch.config import ROLES, TOOLS, Config, load_config
@@ -26,6 +28,7 @@ from llmswitch.install.originals import UnreadableRecord, originals_dir
 from llmswitch.modelnames import closest, resembling, short_name
 from llmswitch.probe import Facts, TimeLimits
 from tests.fakes.fake_provider import FakeModel, FakeProvider
+from tests.helpers import example_config
 
 KEY = "sk-very-secret-value"
 KEY_ENV = "LLMSWITCH_COMPANY_KEY"
@@ -402,10 +405,20 @@ class TestModels(CheckCase):
                 self.follow(finding)
                 self.assert_fine(self.run_checks())
 
-    def test_context_that_shortens_every_tool_says_why_and_warns_hermes(self) -> None:
+    def test_shorter_context_for_quick_alone_is_no_trouble_for_the_other_roles(self) -> None:
         self.serve(healthy(gemma=FakeModel(context=65536)))
         finding = self.only(self.run_checks(), 5, FAIL)
-        self.assertIn("46694", finding.detail)  # (65536 - 16384) * 95 %
+        self.assertIn("quick 46694", finding.detail)
+        self.assertNotIn("lead", finding.detail)
+        self.assertNotIn("Hermes", finding.detail + finding.fix)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_context_that_shortens_the_long_work_says_why_and_warns_hermes(self) -> None:
+        self.serve(healthy(nemotron=FakeModel(context=65536)))
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("lead 46694, build 46694, review 46694, compact 46694", finding.detail)  # (65536 - 16384) * 95 %
+        self.assertNotIn("quick", finding.detail)
         self.assertIn("여유", finding.detail)  # why it differs from the number the user typed
         self.assertNotIn("(으)로", finding.detail)
         self.assertIn("Hermes", finding.detail)
@@ -418,23 +431,24 @@ class TestModels(CheckCase):
         self.assertIn("65536에서", finding.detail)  # the number the reason is about
 
     def test_tiny_output_is_not_offered(self) -> None:
-        self.serve(healthy(gemma=FakeModel(context=67400)))
+        self.serve(healthy(nemotron=FakeModel(context=67400)))
         finding = self.only(self.run_checks(), 5, FAIL)
         self.assertNotIn("output = 31", finding.fix)
         self.assertIn("쓸 수 없", finding.fix)
 
     def test_lowered_context_leaves_no_trap_when_hermes_is_not_here(self) -> None:
-        self.serve(healthy(gemma=FakeModel(context=65536)))
+        self.serve(healthy(nemotron=FakeModel(context=65536)))
         findings = self.run_checks(which=lambda name: None if name == "hermes" else name)
         finding = self.only([f for f in findings if f.status != SKIPPED], 5, FAIL)
         self.assertNotIn("Hermes", finding.detail + finding.fix)
 
     def test_lowered_context_names_the_output_that_keeps_hermes_going(self) -> None:
-        self.serve(healthy(gemma=FakeModel(context=70000)))
+        self.serve(healthy(nemotron=FakeModel(context=70000)))
         finding = self.only(self.run_checks(), 5, FAIL)
         self.assertIn("2631", finding.fix)  # 70000 - 67369: the longest answer that still gives 64000 to Hermes
         self.assertIn("output = 2631", finding.fix)
         self.assertNotIn("이 서버가 받는 길이", finding.fix)
+        self.assertNotIn("[models.gemma]", finding.fix)  # which only has "quick"
 
     def test_hermes_that_would_not_start_gets_the_context_that_is_enough(self) -> None:
         self.serve(healthy())
@@ -490,7 +504,7 @@ class TestModels(CheckCase):
         self.assertNotIn("받는 길이(65536)", text)
 
     def test_output_advice_says_where_to_type_it_and_ends_with_install(self) -> None:
-        self.serve(healthy(gemma=FakeModel(context=70000)))
+        self.serve(healthy(nemotron=FakeModel(context=70000)))
         finding = self.only(self.run_checks(), 5, FAIL)
         self.assertIn("output = 2631", finding.fix)
         self.assertIn("없으면 추가", finding.fix)
@@ -502,6 +516,36 @@ class TestModels(CheckCase):
         self.edit("context = 262144\ntranslate", "context = 65536\ntranslate")
         findings = self.run_checks(which=lambda name: None if name == "hermes" else name)
         self.assertEqual([f for f in findings if number(f) == 5 and f.status != OK], [])
+
+    def test_compaction_by_a_model_that_takes_less_than_the_others_is_told(self) -> None:
+        self.serve(healthy())
+        self.edit('review = "inkling"\n', 'review = "inkling"\ncompact = "gemma"\n')
+        self.edit('review = "nemotron"\n', 'review = "nemotron"\ncompact = "nemotron"\n')
+        self.assert_fine(self.run_checks())  # as long as the others
+        self.edit('thinking = "off"\ncontext = 262144', 'thinking = "off"\ncontext = 131072')
+        finding = self.only(self.run_checks(), 5, WARN)
+        self.assertIn("compact", finding.title)
+        self.assertIn("108953", finding.detail)
+        self.assertIn("233472", finding.detail)
+        self.assertNotIn("[presets.no-inkling]", finding.fix)
+        self.assertIn('\n  compact = "nemotron"', finding.fix)
+        self.assertTrue(finding.fix.rstrip().endswith("llm install"), finding.fix)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_compaction_by_a_model_with_a_longer_answer_gets_a_line_that_helps(self) -> None:
+        # As much context as the others, but a longer answer leaves less room for the question.
+        self.serve(healthy())
+        self.edit('review = "inkling"\n', 'review = "nemotron"\ncompact = "inkling"\n')
+        self.edit('review = "nemotron"\n\n[routing]', 'review = "nemotron"\ncompact = "nemotron"\n\n[routing]')
+        self.edit(
+            'thinking = "high"\ncontext = 262144\n\n[presets',
+            'thinking = "high"\ncontext = 262144\noutput = 32768\n\n[presets',
+        )
+        finding = self.only(self.run_checks(), 5, WARN)
+        self.assertIn("compact", finding.title)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
 
     def test_context_too_short_for_any_tool_gives_no_line(self) -> None:
         # config.toml with "context = 16384" would be refused, because the longest answer is as long.
@@ -954,6 +998,30 @@ class TestRelayToolsAndEnvironment(CheckCase):
         self.assert_fine(self.run_checks(saved=saved_as(ANTHROPIC_BASE_URL=(relay, other))))  # the user's value wins
 
 
+class TestMeanwhile(unittest.TestCase):
+    """Which models `llm check` names for the time in which one does not work."""
+
+    def commands(self, model: str, *bad: str, **changes: Any) -> list[str]:
+        text = meanwhile(replace(example_config(), **changes), model, {model, *bad})
+        return [line.strip() for line in text.splitlines()[1:]]
+
+    def test_long_work_goes_only_to_models_that_are_long_enough(self) -> None:
+        commands = self.commands("nemotron")
+        self.assertIn("llm set lead inkling", commands)
+        self.assertIn("llm set compact inkling", commands)
+        self.assertNotIn("gemma", " ".join(commands))
+        self.assertEqual(self.commands("nemotron", "inkling"), [])
+        self.assertEqual(self.commands("nemotron", "inkling", fallback=[]), [])
+        self.assertEqual(self.commands("gemma"), ["llm set quick nemotron"])
+
+    def test_only_models_that_may_stand_in_are_named(self) -> None:
+        """Without "gemma" in the fallback list it gets no long work, however long its context is."""
+        cfg = example_config()
+        models = {name: replace(spec, context=262144) for name, spec in cfg.models.items()}
+        self.assertEqual(self.commands("nemotron", "inkling", models=models), [])
+        self.assertIn("llm set lead gemma", self.commands("nemotron", "inkling", models=models, fallback=[]))
+
+
 class TestCompareModels(CheckCase):
     def compare(self, env: Mapping[str, str] | None = None) -> list[Finding]:
         findings = compare_models(load_config(self.path), env={KEY_ENV: KEY} if env is None else env)
@@ -1013,7 +1081,27 @@ class TestCompareModels(CheckCase):
         self.assertNotIn("[models.", tiny.fix)
         self.assertIn("8192", tiny.detail)
         self.assertIn("[models.", half.fix)
-        self.assertIn("46694", half.detail)  # (65536 - 16384) * 95 %: what every tool would be limited to
+        self.assertIn("46694", half.detail)  # (65536 - 16384) * 95 %: what a tool would be told for it
+        self.assertNotIn("llm set", half.fix)  # shorter than what the tools are told for any role
+
+    def test_new_model_is_offered_for_the_role_it_is_long_enough_for(self) -> None:
+        provider = healthy()
+        provider.models["b/half-model"] = FakeModel(context=131072)
+        self.serve(provider)
+        self.edit('thinking = "off"\ncontext = 262144', 'thinking = "off"\ncontext = 131072')
+        (half,) = (f for f in self.compare() if "새 모델" in f.title)
+        self.assertIn("quick", half.detail)
+        self.assertRegex(half.fix, r"\n  llm set quick \S+$")
+        self.assertNotIn("lead", half.fix)
+
+    def test_new_model_gets_all_that_its_server_takes(self) -> None:
+        provider = healthy()
+        provider.models["a/long-model"] = FakeModel(context=1048576)
+        self.serve(provider)
+        (new,) = (f for f in self.compare() if "새 모델" in f.title)
+        self.assertIn("\n  context = 1048576", new.fix)
+        self.assertRegex(new.fix, r"\n  llm set lead \S+$")
+        self.assertEqual(new.detail, "")
 
     def test_unreachable_server(self) -> None:
         # Nothing can connect to 0.0.0.0: Windows says so at once, while a closed port takes 2 s to be given up on.

@@ -27,7 +27,7 @@ from tests.fakes.fake_model_server import FakeModelServer
 SSL_CONTEXT = httpx.create_ssl_context()  # the relay's own client only speaks plain http, so one is enough
 KEY_ENV = "LLMSWITCH_TEST_KEY"
 KEY = "sk-test-VERYSECRETVALUE"
-NAMES = ["lead", "build", "quick", "review", "nemotron", "gemma", "inkling"]
+NAMES = ["lead", "build", "quick", "review", "compact", "nemotron", "gemma", "inkling"]
 
 CONFIG = """
 provider = "fake"

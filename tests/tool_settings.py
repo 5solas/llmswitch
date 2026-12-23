@@ -16,6 +16,11 @@ from tests.routing_helpers import make_config
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SAMPLES = Path(__file__).resolve().parent.parent / "docs" / "verified" / "samples"
 Build = Callable[[Config, Path], list[Change]]
+LONG, SHORT = 980582, 108953  # (1048576 - 16384) * 95 % and (131072 - 16384) * 95 %
+LENGTHS = {
+    name: SHORT if name in ("quick", "gemma") else LONG
+    for name in ("lead", "build", "quick", "review", "compact", "nemotron", "gemma", "inkling")
+}
 
 
 class ToolSettingsCase(unittest.TestCase):

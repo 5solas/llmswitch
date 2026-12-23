@@ -14,8 +14,8 @@ import warnings
 from unittest import mock
 
 from llmswitch import __version__, daemon, exchange, server
-from llmswitch.config import advertised_context
 from llmswitch.relay import new_client
+from llmswitch.router import told_context
 from tests.fakes.fake_model_server import Call, answer_ok
 from tests.server_helpers import KEY, KEY_ENV, NAMES, RelayCase, chat
 
@@ -93,8 +93,20 @@ class TestHttp(RelayCase):
             entries = (await self.client.get("/%s/v1/models" % tool)).json()["data"]
             self.assertEqual([entry["id"] for entry in entries], NAMES)
             for entry in entries:
-                self.assertEqual(entry["context_length"], advertised_context(self.relay.cfg))
-                self.assertEqual(entry["max_model_len"], advertised_context(self.relay.cfg))
+                self.assertEqual(entry["context_length"], told_context(self.relay.cfg, entry["id"]))
+                self.assertEqual(entry["max_model_len"], entry["context_length"])
+
+    async def test_models_tell_the_length_of_each_name(self):
+        await self.start_relay()
+        text = self.cfg_path.read_text(encoding="utf-8")
+        self.cfg_path.write_text(
+            text.replace('"org/gemma"', '"org/gemma"\ncontext = 131072'), encoding="utf-8", newline="\n"
+        )
+        for path in ("/omo/v1/models", "/claude/v1/models"):
+            entries = (await self.client.get(path)).json()["data"]
+            lengths = {entry["id"]: entry["context_length"] for entry in entries}
+            long, short = (262144 - 1000) * 95 // 100, (131072 - 1000) * 95 // 100
+            self.assertEqual(lengths, dict.fromkeys(NAMES, long) | {"quick": short, "gemma": short})
 
     async def test_health(self):
         await self.start_relay()

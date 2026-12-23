@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from llmswitch.config import Config
+from llmswitch.config import COMPACT, Config
 from llmswitch.install import jsonc
 from llmswitch.install.apply import Change
 from llmswitch.tools import relay_url
@@ -42,7 +42,7 @@ AGENTS: dict[str, dict[str, Any]] = {
     "plan": {"model": role_model("lead")},
     "explore": {"model": role_model("quick")},
     "title": {"model": role_model("quick")},
-    "compaction": {"model": role_model("quick")},
+    "compaction": {"model": role_model(COMPACT)},
     "summary": {"model": role_model("quick")},
     "reviewer": {
         "model": role_model("review"),

@@ -20,14 +20,32 @@ def make_config(**fields: Any) -> Config:
     cfg = Config(
         path=Path("config.toml"),
         models={
-            "nemotron": make_spec("nemotron", translate=True),
-            "gemma": make_spec("gemma"),
-            "inkling": make_spec("inkling"),
+            "nemotron": make_spec("nemotron", context=1048576, translate=True),
+            "gemma": make_spec("gemma", context=131072),
+            "inkling": make_spec("inkling", context=1048576),
         },
         presets={
-            "inkling": {"lead": "inkling", "build": "nemotron", "quick": "gemma", "review": "inkling"},
-            "nemotron": {"lead": "nemotron", "build": "nemotron", "quick": "gemma", "review": "inkling"},
-            "no-inkling": {"lead": "nemotron", "build": "nemotron", "quick": "gemma", "review": "nemotron"},
+            "inkling": {
+                "lead": "inkling",
+                "build": "nemotron",
+                "quick": "gemma",
+                "review": "inkling",
+                "compact": "nemotron",
+            },
+            "nemotron": {
+                "lead": "nemotron",
+                "build": "nemotron",
+                "quick": "gemma",
+                "review": "inkling",
+                "compact": "nemotron",
+            },
+            "no-inkling": {
+                "lead": "nemotron",
+                "build": "nemotron",
+                "quick": "gemma",
+                "review": "nemotron",
+                "compact": "nemotron",
+            },
         },
         default_preset="nemotron",
         fallback=["nemotron", "inkling", "gemma"],

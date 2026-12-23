@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from llmswitch.config import ROLES, Config, advertised_context
-from llmswitch.router import NAMES
+from llmswitch.config import ROLES, Config, role_models
+from llmswitch.router import NAMES, told_context
 from llmswitch.tools import relay_url
 
 PROVIDER = "llmswitch"  # the name under which every tool knows the relay
@@ -207,7 +207,7 @@ def _model_ids(models: Any) -> list[str]:
 
 @dataclass(frozen=True)
 class RelayModel:
-    """One name a tool may call, with limits that hold for every model behind it."""
+    """One name a tool may call, with limits that hold for every model the presets put behind it."""
 
     name: str
     context: int
@@ -215,11 +215,9 @@ class RelayModel:
 
 
 def relay_models(cfg: Config) -> list[RelayModel]:
-    """A role can be switched to any model, so it gets the smallest answer length of all."""
-    context = advertised_context(cfg)
-    shortest = min(spec.output for spec in cfg.models.values())
-    roles = [RelayModel(role, context, shortest) for role in ROLES]
-    return roles + [RelayModel(name, context, spec.output) for name, spec in cfg.models.items()]
+    outputs = {role: min(spec.output for spec in role_models(cfg, role)) for role in ROLES}
+    outputs |= {name: spec.output for name, spec in cfg.models.items()}
+    return [RelayModel(name, told_context(cfg, name), output) for name, output in outputs.items()]
 
 
 def role_model(role: str) -> str:

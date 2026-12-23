@@ -10,7 +10,8 @@ Working samples: `samples/omo.jsonc`, `samples/agent/models.json`, `samples/agen
 2. `defaultProvider`/`defaultModel` are not enough. When a Claude, Kimi or GLM provider is usable, the built-in profile
    `daily-normal` replaces them, and the main session bypasses the relay. `model_profile` plus `model_profiles` in
    `omo.jsonc` stops this, and so does `--model` on the command line.
-3. Keep `_migrations` in `omo.jsonc`. Without it omo rewrites the file and adds `omo.jsonc.bak.<time>`.
+3. Keep `_migrations` in `omo.jsonc`. omo makes every change that is not listed there, rewrites the file and adds
+   `omo.jsonc.bak.<time>`. 5.1.164 knows the four in the sample; with them it left the file alone (checked 2026-12-23).
 4. Seven agents exist, not four. The three `omo-native-*` ones need a model too.
 5. `task.global_concurrency` must be raised as well as `default_concurrency`.
 
@@ -49,18 +50,36 @@ Working samples: `samples/omo.jsonc`, `samples/agent/models.json`, `samples/agen
 | agent | `plan-consultant` | `lead` |
 | agent | `plan-reviewer`, `omo-native-code-reviewer`, `omo-native-gate-reviewer` | `review` |
 | agent | `omo-native-qa-executor` | `build` |
-| category | `architect`, `ultrabrain`, `deep-high`, `artistry` | `lead` |
-| category | `deep-low`, `unspecified-low`, `unspecified-high`, `visual-engineering` | `build` |
+| category | `architect`, `ultrabrain`, `deep` (5.1.164) or `deep-high` (5.1.63), `artistry` | `lead` |
+| category | `deep-low` (5.1.63), `unspecified-low`, `unspecified-high`, `visual-engineering` | `build` |
 | category | `quick`, `writing` | `quick` |
 | category, ours | `git` (not built in, needs `description`) | `quick` |
 
-All 18 were started and reached the role above. `deep` is an old name for `deep-low`.
+All 18 of 5.1.63 were started and reached the role above. There `deep` is an old name for `deep-low`; 5.1.164 has only
+`deep` and ignores the other two, so all three are written. `omo doctor` of 5.1.164 calls all its categories usable.
 
 - An agent or category without a usable model fails with "no usable model"; it does not use the main model.
 - Unpinned `omo-native-*` agents fall back to categories: code-reviewer to `unspecified-high`, qa-executor to `deep-low`
   then `unspecified-low`, gate-reviewer to `deep-high` then `unspecified-high`.
 - Value: `{"models": ["llmswitch/<role>"]}`. Other agent keys: `model`, `models_distribution`, `reasoning`, `tools`,
   `max_turns`, `temperature`, `disable`, `permission`, `prompt_append` **(source)**.
+
+## Long conversations (omo 5.1.164, checked 2026-12-23)
+
+Settings in `agent/settings.json`, described in the package's `docs/settings.md`.
+
+- `compaction.model: llmswitch/compact` writes the summaries; without it the model of the session does.
+- omo sends at most 60 % of that model's length and drops what is older without a message. It keeps the newest 20,000
+  tokens out of the summary, so with 980,582 a start at 62 % loses nothing (607,960 - 20,000 is less than 588,349); 64 %
+  would. The start is `contextWindow - reserveTokens`, set for each model in `compaction.modelOverrides`. By default it is
+  80 % (70 % up to 512,000 tokens).
+- With 980,582 and `reserveTokens: 372622` (start 607,960) nothing happened at 550,000; at 600,000 and a question of 30,000
+  the conversation was shortened. The summary is written in the background from about 32,000 tokens before the start.
+- **omo refuses to start when too little is left before the start**: told 69,935 with 25,177 reserved it wanted 71,075.
+  The installer therefore never sets a start below 64,000.
+- `compaction.summarizationMaxDurationMs`: one attempt gets 2 ms for each token (at least 120 s, at most 30 min)
+  **(source)**. The sample sets the 30 minutes.
+- From about half of the length omo sends old answers shortened. No setting for that was found.
 
 ## Old DeepInfra names
 

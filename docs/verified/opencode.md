@@ -48,7 +48,7 @@ Requests never contained a thinking setting with the sample. Other body fields: 
 | `plan` | `lead` | yes |
 | `explore` | `quick` | yes |
 | `title` | `quick` | yes: one extra request per new session. If it fails, it is retried with the session's own model |
-| `compaction` | `quick` | yes, triggered by a reported prompt size of 225000 |
+| `compaction` | `compact` | yes, see below |
 | `summary` | `quick` | **never called.** The agent exists and accepts a model, but no caller was found in 2.5.1 **(source)**. Harmless to set |
 | `reviewer` (added) | `review` | yes, through the `subagent` tool and through `run --agent reviewer` |
 
@@ -57,8 +57,12 @@ Requests never contained a thinking setting with the sample. Other body fields: 
 - A new subagent needs only `model`, `mode: "subagent"` and `description`; the main agent then lists it in its
   `subagent` tool. Default permissions allow everything, so the sample denies `edit` and `subagent`. `shell` stays
   allowed, so this is not a read-only guarantee.
-- Automatic compaction starts at `context - max(15%, 16000)` tokens, 195500 for 230000 **(source)**.
-  `compaction.buffer` changes it.
+- Automatic compaction starts at `context - max(15%, 16000)` tokens **(source)**; `compaction.buffer` changes it. With
+  2.6.6 and 980,582 the conversation was not shortened at 800,000 and was at 840,000 (checked 2026-12-23). Before that
+  opencode already asks for a summary in advance at the end of a run, which it may not use.
+- The conversation goes to the `compaction` model as it is, with an English instruction at the end. The answer must have the
+  English heading `## Objective`, or the compaction counts as failed. When that model takes less than the conversation,
+  opencode cuts old parts without a message. An unknown model name is replaced by the model of the session, also silently.
 
 ## Blocking commands
 

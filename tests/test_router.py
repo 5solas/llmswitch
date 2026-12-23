@@ -92,7 +92,9 @@ class TestResolve(unittest.TestCase):
         self.assertRegex(str(ctx.exception), "[가-힣]")
 
     def test_names(self) -> None:
-        self.assertEqual(NAMES(self.cfg), ["lead", "build", "quick", "review", "nemotron", "gemma", "inkling"])
+        self.assertEqual(
+            NAMES(self.cfg), ["lead", "build", "quick", "review", "compact", "nemotron", "gemma", "inkling"]
+        )
 
 
 if __name__ == "__main__":

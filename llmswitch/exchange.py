@@ -46,6 +46,10 @@ MAX_NAME = 100  # characters of an unknown model name that are recorded
 _EVENT_ENDS = (b"\n\n", b"\r\n\r\n", b"\r\r")
 _BROKEN = (httpx.HTTPError, OSError)  # no connection, or one that was cut
 _CANARY_RE = re.compile(rb"LLMSWITCH-TEST-[0-9A-Fa-f]{1,64}")
+# How servers say that a question is longer than the model can take: vLLM, SGLang, DeepInfra, Anthropic.
+_TOO_LONG_RE = re.compile(
+    rb"context[ _](?:length|window)|maximum model length|(?:prompt|input) (?:is )?too long", re.IGNORECASE
+)
 _JSON = [(b"content-type", b"application/json")]
 # Headers of the model server that describe its own connection, or that its answer no longer fits.
 _DROPPED = frozenset(
@@ -66,6 +70,11 @@ class Reply:
     error: str = ""
     failed: bool = False  # the model is at fault: count it, and let the next one try
     own: bool = False  # in the relay's words, not in those of the model's server
+
+    @property
+    def too_long(self) -> bool:
+        """Whether the server refused the question for its length, which a model with a longer context may not."""
+        return self.status in (400, 413) and not self.own and _TOO_LONG_RE.search(self.body) is not None
 
 
 class _Refused(Exception):
@@ -244,11 +253,16 @@ class Exchange:
     ) -> Reply | None:
         relay = self._relay
         question = Question(relay.translation, relay.pairs, self._dialect, body)
-        reply = None
+        failure: tuple[Reply, ModelSpec] | None = None
+        refusal: tuple[Reply, ModelSpec] | None = None  # because of the question's length
+        own_refusal = False  # by the role's own model, which is well and can answer a shorter question
+        refused_at = 0  # the longest context that was too short for the question
         missing = ""
-        last = next((name for name in reversed(route.candidates) if _has_key(cfg.models[name])), None)
+        ready = [name for name in route.candidates if _has_key(cfg.models[name])]
         for name in route.candidates:
             spec = cfg.models[name]
+            if spec.context <= refused_at:
+                continue
             try:
                 key = usable_key(spec)
             except KeyProblem as exc:
@@ -258,6 +272,7 @@ class Exchange:
                 self._asking(spec, None)
                 raise _Refused(401, str(exc)) from None
             self._asking(spec, assigned if name != assigned else None)
+            self._asked.append(name)
             # A model's slot is for its own work only, so the question is translated first.
             prepared, check = await question.prepare(cfg, self._rec, relay.state.translate[name], deadline)
             queued = time.monotonic()
@@ -269,6 +284,7 @@ class Exchange:
                 self._rec.wait_ms += int((time.monotonic() - queued) * 1000)
             try:
                 # Whoever could take over gets a chance in time. Without anyone else, a slow answer is better than none.
+                last = next((other for other in reversed(ready) if cfg.models[other].context > refused_at), None)
                 patience = math.inf if name == last else cfg.first_output_timeout_s
                 reply, english = await self._ask(cfg, spec, key, question, prepared, deadline, patience, check)
             finally:
@@ -277,18 +293,32 @@ class Exchange:
                 await self._correct(cfg, english)
             elif check and reply is not None and reply.status < 300:
                 reply = await self._corrected(cfg, reply)
-            if reply is None or not reply.failed:
+            if reply is None:
+                return None
+            if reply.too_long:
+                own_refusal = own_refusal or name == assigned
+                if refusal is None or name == assigned:
+                    refusal = reply, spec
+                refused_at = max(refused_at, spec.context)
+                continue
+            if not reply.failed and (reply.status < 400 or not own_refusal):
                 return reply
-            relay.health.record(name, False, None, time.monotonic())
-        if reply is None:
+            failure = reply, spec
+            if reply.failed:
+                relay.health.record(name, False, None, time.monotonic())
+        # A tool tries again after a failure, but shortens the conversation when it hears that it is too long. So the
+        # refusal of the role's own model has the last word, and that of a smaller model that stood in has not.
+        last_word = refusal if own_refusal else failure or refusal
+        if last_word is None:
             raise _Refused(401, missing)
+        reply, spec = last_word
+        self._asking(spec, assigned if spec.name != assigned else None)
         return reply
 
     def _asking(self, spec: ModelSpec, fallback_from: str | None) -> None:
         self._rec.model = spec.name
         self._rec.upstream_model = spec.model_id
         self._rec.fallback_from = fallback_from
-        self._asked.append(spec.name)
 
     # ---- one attempt
 

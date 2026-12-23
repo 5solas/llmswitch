@@ -25,7 +25,7 @@ Hermes, omo, opencode2, omp, Claude Code
 | `llm start` | 중계기를 켭니다. 명령 창을 닫아도 계속 켜져 있습니다 |
 | `llm status` | 역할마다 쓰는 모델, 속도, 확인할 문제를 보여줍니다 |
 | `llm open` | 같은 내용을 보고 바꾸는 화면을 브라우저에서 엽니다 |
-| `llm use inkling` | 네 역할의 모델을 정해 둔 조합(프리셋)으로 한 번에 바꿉니다 |
+| `llm use inkling` | 모든 역할의 모델을 정해 둔 조합(프리셋)으로 한 번에 바꿉니다 |
 | `llm set lead inkling` | 한 역할의 모델만 바꿉니다 |
 | `llm stop` | 중계기를 끕니다 |
 
@@ -39,8 +39,9 @@ Hermes, omo, opencode2, omp, Claude Code
 |---|---|---|
 | `lead` (주력) | 계획을 세우고 어려운 판단을 합니다 | Hermes와의 대화, Claude Code의 opus |
 | `build` (작업) | 코드를 쓰고 고칩니다 | Hermes가 일을 맡기는 작업자, opencode의 build |
-| `quick` (빠른 일) | 요약, 검색, 제목 짓기처럼 가벼운 일을 합니다 | 대화 제목, Claude Code의 haiku |
+| `quick` (빠른 일) | 검색, 제목 짓기처럼 가벼운 일을 합니다 | 대화 제목, Claude Code의 haiku |
 | `review` (검토) | 만든 결과에서 잘못된 곳을 찾습니다 | opencode의 reviewer |
+| `compact` (대화 압축) | 길어진 대화의 앞부분을 요약으로 줄입니다 | 긴 작업 도중 도구가 스스로 부릅니다 |
 
 역할에 정해 둔 모델이 답하지 않으면 중계기가 다른 모델에게 대신 물어봅니다. 순서는 `config.toml`의 `fallback` 줄에 있습니다. Gemma는 파일을 고치는 일에 맞지 않아 이 줄에 넣지 않았습니다. 그래서 Nemotron과 Inkling이 모두 답하지 않으면 `lead`, `build`, `review`는 Gemma에게 묻지 않고 오류를 보여줍니다. 도구에서 `nemotron`처럼 모델 이름을 직접 고르면 그 모델에만 물어보고, 안 되면 오류를 보여줍니다.
 
@@ -52,15 +53,39 @@ fallback = []
 
 끄면 모델이 멈췄을 때 75초 뒤에 다른 모델로 넘어가지 않고, 답이 나오기 시작할 때까지 최대 240초를 기다린 뒤 오류를 보여줍니다. 그때는 `llm set lead inkling`처럼 직접 바꾸세요.
 
-**프리셋**은 네 역할의 모델을 미리 정해 둔 조합입니다.
+**프리셋**은 역할마다 쓸 모델을 미리 정해 둔 조합입니다.
 
-| 프리셋 | lead | build | quick | review | 언제 |
-|---|---|---|---|---|---|
-| `nemotron` | nemotron | nemotron | gemma | inkling | 평소 (기본값) |
-| `inkling` | inkling | nemotron | gemma | inkling | Inkling이 빠른 날 |
-| `no-inkling` | nemotron | nemotron | gemma | nemotron | Inkling을 전혀 못 쓰는 날 |
+| 프리셋 | lead | build | quick | review | compact | 언제 |
+|---|---|---|---|---|---|---|
+| `nemotron` | nemotron | nemotron | gemma | inkling | nemotron | 평소 (기본값) |
+| `inkling` | inkling | nemotron | gemma | inkling | nemotron | Inkling이 빠른 날 |
+| `no-inkling` | nemotron | nemotron | gemma | nemotron | nemotron | Inkling을 전혀 못 쓰는 날 |
 
 `llm use`와 `llm set`으로 바꾼 것은 다음 요청부터 적용되고, 중계기를 껐다 켜도 남습니다. 조합 자체를 고치려면 `config.toml`의 `[presets.이름]` 묶음을 고칩니다.
+
+## 긴 대화와 압축
+
+모델마다 한 번에 읽을 수 있는 길이가 다릅니다. 이 길이는 `config.toml`의 `context` 줄에 적습니다. 중계기는 도구에게 **역할마다 다른 길이**를 알려 줍니다. 그 역할에 프리셋이 정해 둔 모델 중 가장 짧은 길이에서, 답에 쓸 길이와 약간의 여유를 뺀 값입니다. 처음 설정에서는 이렇습니다.
+
+| 역할 | 모델의 `context` | 도구에 알려 주는 길이 |
+|---|---|---|
+| `lead`, `build`, `review`, `compact` | 1048576 | 980582 |
+| `quick` | 131072 (Gemma) | 108953 |
+
+대화가 이 길이에 가까워지면 도구가 앞부분을 요약으로 줄입니다. 이것이 **압축**이고, `compact` 역할의 모델이 맡습니다.
+
+| 도구 | 압축을 시작하는 때 (알려 준 길이에서) | 압축하는 모델 |
+|---|---|---|
+| Hermes, omp | 80% | `compact` |
+| opencode2 | 85% | `compact` |
+| omo | 62%. 더 늦게 시작하면 omo가 오래된 대화를 알리지 않고 버립니다 | `compact` |
+| Claude Code | 거의 다 찼을 때 | 대화하던 모델. 따로 고를 수 없습니다 |
+
+- 압축하는 모델을 바꾸려면 `llm set compact inkling`처럼 실행합니다. `lead`만큼 긴 입력을 받는 모델을 고르세요. 더 짧은 모델을 고르면 도구가 너무 일찍 압축하거나 앞부분을 빠뜨릴 수 있습니다. 그런 모델을 고르면 `llm set`과 `llm status`, `llm open` 화면이 알려 주고, 프리셋에 적은 모델은 `llm check`가 알려 줍니다.
+- 압축은 영어로 바꿔 보내지 않습니다. 대화 전체를 번역하면 몇십 초에서 몇 분이 더 걸리기 때문입니다.
+- 질문이 모델이 받는 길이보다 길면, 중계기가 `fallback` 줄에서 더 긴 입력을 받는 모델을 찾아 대신 물어봅니다.
+- `context`나 프리셋의 모델을 바꿨으면 `llm install`을 다시 실행하고 도구를 닫았다가 여세요.
+- DeepInfra의 Nemotron은 262144까지만 받습니다. 집에서는 그 값으로 적으세요.
 
 ## 추론 강도
 
@@ -121,7 +146,7 @@ llm restore
 
 | 위치 | 내용 |
 |---|---|
-| `llmswitch` 폴더의 `config.toml` | 직접 고치는 유일한 설정 파일. 저장하면 다음 요청부터 적용됩니다. `context`나 모델 목록을 바꿨으면 `llm install`도 다시 실행합니다 |
+| `llmswitch` 폴더의 `config.toml` | 직접 고치는 유일한 설정 파일. 저장하면 다음 요청부터 적용됩니다. `context`, 프리셋, 모델 목록을 바꿨으면 `llm install`도 다시 실행합니다 |
 | `%USERPROFILE%\.llmswitch\state.json` | `llm use`, `llm set` 등으로 바꾼 값. `config.toml`보다 우선합니다 |
 | `%USERPROFILE%\.llmswitch\logs` | 요청 기록 30일치와 중계기 기록. 질문과 답변 내용은 남기지 않습니다 |
 | `%USERPROFILE%\.llmswitch\cache.sqlite3` | 번역한 문장과 그 원문. 30일 동안 쓰이지 않으면 저절로 지워집니다. 바로 모두 지우려면 `llm cache clear` |
@@ -137,6 +162,7 @@ llmswitch는 키를 어느 설정 파일에도 적지 않고 환경 변수에서
 - **Hermes의 작업자로 쓰는 `claude-local`은 작업 폴더 안의 파일을 고치고 지우는 일과 점검 명령 말고는 실행하지 못하고 커밋도 못 합니다.** 커밋은 Hermes가 대신 합니다. 작업자가 보고서에 "고쳤다"고 써도 실제로는 거절당했을 수 있으니, 점검 명령의 결과만 믿으세요.
 - **`quick`의 기본 모델인 Gemma는 Claude Code에서 파일을 고치는 일에 맞지 않습니다.** 거절당한 명령을 끝없이 되풀이한 적이 있습니다. 그런 일은 `claude-local --model build`나 `claude-local --model lead`처럼 `build`나 `lead`로 시키세요. 그냥 `claude-local`은 `lead`를 씁니다.
 - **opencode의 금지 명령은 완전하지 않습니다.** `git push` 같은 명령을 막아 두었지만 `git -C . push`처럼 다르게 쓰면 통과합니다. 실수를 줄여 줄 뿐입니다.
+- **Claude Code에는 길이를 하나만 알려 줄 수 있습니다.** 그래서 `quick`에도 `lead`의 길이가 적용됩니다. `quick`이 받는 길이를 넘은 질문은 중계기가 더 긴 모델에게 넘깁니다.
 - **중계기의 속도에는 끝이 있습니다.** Python 프로그램이라 모든 요청을 합쳐 1초에 약 19,000토큰(글자 조각)까지 전달합니다.
 - **중계기를 껐다 켜면 진행 중인 요청이 끊깁니다.** 모델만 바꿀 때는 끄지 말고 `llm use`나 `llm set`을 쓰세요.
 - **`llm install` 전에 열어 둔 도구는 예전 설정을 계속 씁니다.** 닫았다가 다시 여세요. Hermes는 새 대화를 시작해야 합니다.

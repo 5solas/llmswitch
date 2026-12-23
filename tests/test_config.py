@@ -11,7 +11,16 @@ from pathlib import Path
 from unittest import mock
 
 from llmswitch import winenv
-from llmswitch.config import ROLES, Config, ModelSpec, TranslationConfig, advertised_context, context_for, load_config
+from llmswitch.config import (
+    ROLES,
+    Config,
+    ModelSpec,
+    TranslationConfig,
+    context_for,
+    load_config,
+    model_context,
+    role_context,
+)
 from llmswitch.errors import ConfigError
 from tests.helpers import make_spec
 
@@ -70,7 +79,10 @@ class LoadTest(ConfigCase):
         cfg = load_config(EXAMPLE)
         self.assertEqual(cfg.path, EXAMPLE)
         self.assertEqual(sorted(cfg.models), ["gemma", "inkling", "nemotron"])
-        self.assertEqual(advertised_context(cfg), 233472)
+        self.assertEqual(
+            {role: role_context(cfg, role) for role in ROLES},
+            {"lead": 980582, "build": 980582, "quick": 108953, "review": 980582, "compact": 980582},
+        )
         inkling = cfg.models["inkling"]
         self.assertEqual(inkling.provider.name, "deepinfra")
         self.assertEqual(inkling.base_url, "https://api.deepinfra.com/v1/openai")
@@ -78,12 +90,13 @@ class LoadTest(ConfigCase):
         self.assertEqual(inkling.provider.anthropic, "native")
         self.assertEqual(inkling.provider.api_key_env, "DEEPINFRA_API_KEY")
         self.assertEqual(inkling.model_id, "thinkingmachines/Inkling-2-Small")
-        self.assertEqual((inkling.context, inkling.output, inkling.parallel), (262144, 16384, 24))
+        self.assertEqual((inkling.context, inkling.output, inkling.parallel), (1048576, 16384, 24))
         self.assertEqual({name: spec.thinking for name, spec in cfg.models.items()}["gemma"], "off")
         self.assertEqual([name for name, spec in cfg.models.items() if spec.translate], ["nemotron"])
         self.assertEqual(list(cfg.presets), ["inkling", "nemotron", "no-inkling"])
         self.assertEqual(
-            cfg.presets["nemotron"], {"lead": "nemotron", "build": "nemotron", "quick": "gemma", "review": "inkling"}
+            cfg.presets["nemotron"],
+            {"lead": "nemotron", "build": "nemotron", "quick": "gemma", "review": "inkling", "compact": "nemotron"},
         )
         self.assertEqual(cfg.default_preset, "nemotron")
         self.assertEqual(cfg.fallback, ["nemotron", "inkling"])
@@ -133,12 +146,28 @@ class LoadTest(ConfigCase):
                 self.assertGreaterEqual((need - output) * 95 // 100, advertised)
                 self.assertLess((need - 1 - output) * 95 // 100, advertised)
 
-    def test_advertised_context_uses_the_worst_model(self) -> None:
-        text = self.edited(
-            ('thinking = "off"\ncontext = 262144', 'thinking = "off"\ncontext = 100001'),
-            ('Inkling-2-Small"', 'Inkling-2-Small"\noutput = 32000'),
+    def test_a_role_is_told_what_all_its_models_can_take(self) -> None:
+        cfg = self.load(
+            self.edited(
+                ("context = 1048576                           # ④ ", "context = 200001  # "),  # nemotron
+                ('Inkling-2-Small"', 'Inkling-2-Small"\noutput = 32000'),
+            )
         )
-        self.assertEqual(advertised_context(self.load(text)), 64600)  # 68001 * 0.95, rounded down
+        told = {role: role_context(cfg, role) for role in ROLES}
+        # The shortest context and the longest answer of nemotron and inkling: 168001 * 0.95, rounded down.
+        self.assertEqual((told["lead"], told["review"]), (159600, 159600))
+        self.assertEqual((told["build"], told["compact"]), (174436, 174436))  # nemotron in every preset
+        self.assertEqual(told["quick"], 108953)  # gemma, which shortens nobody else
+        self.assertEqual({name: model_context(cfg, name) for name in cfg.models}["inkling"], 965747)
+
+    def test_a_preset_without_compact_uses_its_lead(self) -> None:
+        cfg = self.load(EXAMPLE_TEXT.replace('compact = "nemotron"\n', ""))
+        self.assertEqual({name: preset["compact"] for name, preset in cfg.presets.items()}["inkling"], "inkling")
+        self.assertEqual(cfg.presets["nemotron"]["compact"], "nemotron")
+
+    def test_a_wrong_compact_is_reported(self) -> None:
+        text = EXAMPLE_TEXT.replace('compact = "nemotron"', 'compact = "nemo"', 1)
+        self.assertIn("presets.inkling.compact", self.problem(text))
 
 
 class AddressTest(ConfigCase):
@@ -223,7 +252,7 @@ class ProblemTest(ConfigCase):
     def test_all_problems_reported_together(self) -> None:
         text = self.edited(
             ('thinking = "high"', 'thinking = "hihg"'),
-            ("context = 262144", "context = 0"),
+            ("context = 1048576", "context = 0"),
             ('review = "nemotron"', 'review = "nemotrom"'),
         )
         problems = self.problems(text)
@@ -237,7 +266,7 @@ class ProblemTest(ConfigCase):
     def test_unknown_keys_name_the_closest_valid_key(self) -> None:
         cases = [
             (('model_id = "google', 'thinkng = "off"\nmodel_id = "google'), "models.gemma.thinkng", '"thinking"'),
-            (("context = 262144", "Context = 262144"), "models.nemotron.Context", '"context"'),
+            (("context = 1048576", "Context = 262144"), "models.nemotron.Context", '"context"'),
             (("lead_extra = 2", "lead_xtra = 2"), "limits.lead_xtra", '"lead_extra"'),
             (("total_wait_s", "total_wait"), "routing.total_wait", '"total_wait_s"'),
             (("answer_korean", "answer_korea"), "translation.answer_korea", '"answer_korean"'),
@@ -260,14 +289,14 @@ class ProblemTest(ConfigCase):
 
     def test_one_problem_each(self) -> None:
         cases = [
-            (("context = 262144", 'context = "262144"'), "models.nemotron.context"),
-            (("context = 262144", "context = true"), "models.nemotron.context"),
-            (("context = 262144", "context = 16384"), "models.nemotron.context"),
-            (("context = 262144", "context = 262144\noutput = -1"), "models.nemotron.output"),
-            (("context = 262144", "context = 262144\nparallel = 513"), "models.nemotron.parallel"),
-            (("context = 262144", "context = 262144\nsampling = 1"), "models.nemotron.sampling"),
+            (("context = 1048576", 'context = "262144"'), "models.nemotron.context"),
+            (("context = 1048576", "context = true"), "models.nemotron.context"),
+            (("context = 1048576", "context = 16384"), "models.nemotron.context"),
+            (("context = 1048576", "context = 262144\noutput = -1"), "models.nemotron.output"),
+            (("context = 1048576", "context = 262144\nparallel = 513"), "models.nemotron.parallel"),
+            (("context = 1048576", "context = 262144\nsampling = 1"), "models.nemotron.sampling"),
             (('thinking_style = "template"', 'thinking_style = "x"'), "models.nemotron.thinking_style"),
-            (("context = 262144", 'context = 262144\nprovider = "x"'), "models.nemotron.provider"),
+            (("context = 1048576", 'context = 262144\nprovider = "x"'), "models.nemotron.provider"),
             (("translate = true", 'translate = "yes"'), "models.nemotron.translate"),
             (('model_id = "google/gemma-4-26B-A4B-it"', 'model_id = " "'), "models.gemma.model_id"),
             (('model_id = "google/gemma-4-26B-A4B-it"\n', ""), "models.gemma.model_id"),
@@ -290,15 +319,14 @@ class ProblemTest(ConfigCase):
                 problem = self.problem(self.edited(change))
                 self.assertTrue(problem.startswith(path + ": "), problem)
 
-    def test_output_of_one_model_must_fit_the_context_of_every_model(self) -> None:
-        """Tools are told one context length, so the smallest context must hold the largest answer."""
-        text = self.edited(
-            ('thinking = "off"\ncontext = 262144', 'thinking = "off"\ncontext = 20000'),
-            ('Inkling-2-Small"', 'Inkling-2-Small"\noutput = 32000'),
-        )
-        problem = self.problem(text)
-        self.assertTrue(problem.startswith("models.gemma.context: "), problem)
+    def test_models_that_share_a_role_must_fit_each_other(self) -> None:
+        """Tools are told one context length for a role: its smallest context must hold its largest answer."""
+        long_answers = ('Inkling-2-Small"', 'Inkling-2-Small"\noutput = 32000')
+        problem = self.problem(self.edited(("context = 1048576", "context = 20000"), long_answers))
+        self.assertTrue(problem.startswith("models.nemotron.context: "), problem)
         self.assertIn("models.inkling.output", problem)
+        apart = self.edited(('thinking = "off"\ncontext = 131072', 'thinking = "off"\ncontext = 20000'), long_answers)
+        self.assertEqual(role_context(self.load(apart), "quick"), 3435)  # gemma and inkling never share a role
 
     def test_a_role_name_cannot_be_a_model_name(self) -> None:
         for role in ROLES:
@@ -463,10 +491,13 @@ class FileTest(ConfigCase):
         for change, path in (
             (("first_output_timeout_s = 75", "first_output_timeout_s = " + digits), "routing.first_output_timeout_s"),
             (("total_wait_s = 240", "total_wait_s = " + hexadecimal), "routing.total_wait_s"),
-            (("context = 262144", "context = 262144\noutput = " + hexadecimal), "models.nemotron.output"),
-            (("context = 262144", "context = " + hexadecimal), "models.nemotron.context"),
-            (("context = 262144", "context = 262144\nparallel = " + hexadecimal), "models.nemotron.parallel"),
-            (("context = 262144", "context = 262144\nsampling = { x = %s }" % hexadecimal), "models.nemotron.sampling"),
+            (("context = 1048576", "context = 262144\noutput = " + hexadecimal), "models.nemotron.output"),
+            (("context = 1048576", "context = " + hexadecimal), "models.nemotron.context"),
+            (("context = 1048576", "context = 262144\nparallel = " + hexadecimal), "models.nemotron.parallel"),
+            (
+                ("context = 1048576", "context = 262144\nsampling = { x = %s }" % hexadecimal),
+                "models.nemotron.sampling",
+            ),
         ):
             with self.subTest(path=path):
                 problem = self.problem(self.edited(change))

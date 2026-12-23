@@ -211,6 +211,23 @@ class TestSwitchesWhileOff(CliCase):
                 self.assertEqual(self.saved()[key], value)
         self.assertRegex(self.works(), r"lead +주력 +gemma")
 
+    def test_role_for_shortening_conversations(self) -> None:
+        self.assertRegex(self.works(), r"compact +대화 압축 +nemotron")
+        self.works("set", "compact", "inkling")
+        self.assertEqual(self.saved()["roles"], {"compact": "inkling"})
+
+    def test_model_that_takes_less_than_the_tools_expect_is_told(self) -> None:
+        text = self.cfg_path.read_text(encoding="utf-8")
+        self.cfg_path.write_text(text + '\n[models.small]\nmodel_id = "a/small"\ncontext = 65536\n', encoding="utf-8")
+        self.assertIn("46694", self.works("set", "lead", "small"))
+        self.assertNotIn("46694", self.works("set", "quick", "gemma"))
+        self.assertIn("quick", self.works("set", "quick", "small"))
+        self.assertNotIn("46694", self.works("use", "nemotron"))
+
+    def test_relay_from_before_an_update_is_still_shown(self) -> None:
+        status = {"roles": {"lead": "a"}, "preset": "p", "preset_modified": False}
+        self.assertEqual(cli._roles_text(status).splitlines()[0].split(), ["lead", "주력", "a"])
+
     def test_status_says_that_it_is_off(self) -> None:
         with unused_port() as port, mock.patch.object(remote, "PORT", port):  # a real refused connection
             out = self.fails("status", code=1)

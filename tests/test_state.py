@@ -87,7 +87,8 @@ class TestLoad(StateCase):
         state.set_translate("nemotron", False)
         again = self.load()
         self.assertEqual(again.preset, "inkling")
-        self.assertEqual(again.roles, {"lead": "inkling", "build": "gemma", "quick": "gemma", "review": "inkling"})
+        roles = {"lead": "inkling", "build": "gemma", "quick": "gemma", "review": "inkling", "compact": "nemotron"}
+        self.assertEqual(again.roles, roles)
         self.assertEqual(again.parallel, {"nemotron": 24, "gemma": 48, "inkling": 24})
         self.assertEqual(again.translate, {"nemotron": False, "gemma": False, "inkling": False})
 
@@ -171,8 +172,9 @@ class TestReconcile(StateCase):
         )
         state.reconcile(cfg)
         restarted = State.load(self.path, cfg)
+        roles = {"lead": "gemma", "build": "nemotron", "quick": "gemma", "review": "gemma", "compact": "nemotron"}
         for current in (state, restarted):
-            self.assertEqual(current.roles, {"lead": "gemma", "build": "nemotron", "quick": "gemma", "review": "gemma"})
+            self.assertEqual(current.roles, roles)
             self.assertEqual(current.parallel, {"nemotron": 8, "gemma": 48, "inkling": 8})
             self.assertEqual(current.translate, {"nemotron": False, "gemma": False, "inkling": False})
 

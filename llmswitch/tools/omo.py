@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from llmswitch.config import Config
+from llmswitch.config import COMPACT, Config, role_context
 from llmswitch.install import jsonc
 from llmswitch.install.apply import Change
 from llmswitch.tools import relay_url
@@ -34,7 +34,13 @@ from llmswitch.tools.settingsfile import Source, file_change, installed_data, re
 TOOL = "omo"
 CONCURRENCY = 24
 SCHEMA = "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json"
-MIGRATIONS = ["2026-08-reasoning-unification"]  # without this key omo rewrites the file itself
+# Changes that omo makes to the file itself unless they are listed. All are about the sections replaced here.
+MIGRATIONS = (
+    "2026-08-reasoning-unification",
+    "2026-09-opencode-routing-notice",
+    "2026-12-category-deep-merge",
+    "2026-12-deepinfra-catalog-refresh",
+)
 
 # An agent or category without a usable model fails, so every built-in one is listed.
 AGENTS = {
@@ -49,7 +55,8 @@ AGENTS = {
 CATEGORIES = {
     "architect": "lead",
     "ultrabrain": "lead",
-    "deep-high": "lead",
+    "deep": "lead",
+    "deep-high": "lead",  # this and "deep-low" became "deep" in omo 5.1; older versions need them
     "artistry": "lead",
     "quick": "quick",
     "writing": "quick",
@@ -61,6 +68,11 @@ CATEGORIES = {
 }
 # Replaced as a whole. The same names inside "[native]", "profiles.x" and so on would win over them.
 SECTIONS = ("model_profile", "model_profiles", "models", "agents", "categories", "task")
+# omo hands at most 60 % of the compaction model's length to it and silently drops what is older. The newest 20,000
+# tokens are kept out of that, so with up to 1,000,000 tokens nothing is lost by starting at 62 %.
+COMPACTION_SHARE = 62
+EARLIEST_START = 64_000  # omo does not start with a model that leaves less than about 50,000 before the shortening
+SUMMARY_WAIT_MS = 1_800_000  # the longest omo ever waits; usually 2 ms for each token, too short for a busy server
 # In settings.json; the model is a bare name there.
 DEFAULTS = ("defaultProvider", "defaultModel")
 
@@ -136,10 +148,27 @@ def _provider(cfg: Config) -> dict[str, Any]:
 
 
 def _settings_json(cfg: Config, source: Source) -> Change:
-    data, removed = without_bypass(source.data, KEYS, relay_for(cfg, TOOL))
+    managed = {"compaction": _compaction(cfg, section(source, "compaction", dict))}
+    data, removed = without_bypass(source.data | managed, KEYS, relay_for(cfg, TOOL))
     # omo wants the bare id here; "llmswitch/build" would silently select the first model of the list.
     data |= {"defaultProvider": PROVIDER, "defaultModel": "build", "defaultThinkingLevel": "off"}
     return file_change(TOOL, source, data, jsonc.dumps, removed_note(source.path, removed))
+
+
+def _compaction(cfg: Config, old: dict[str, Any]) -> dict[str, Any]:
+    """Shortening of long conversations: by ``compact``, and early enough for what it is sent."""
+    overrides = {name: value for name, value in _dict(old.get("modelOverrides")).items() if not _is_ours(name)}
+    start = max(role_context(cfg, COMPACT) * COMPACTION_SHARE // 100, EARLIEST_START)
+    for model in relay_models(cfg):
+        usual = model.context * (80 if model.context > 512_000 else 70) // 100
+        if start < usual:
+            overrides[role_model(model.name)] = {"reserveTokens": model.context - start}
+    ours = {"model": role_model(COMPACT), "summarizationMaxDurationMs": SUMMARY_WAIT_MS}
+    return {**old, **ours, "modelOverrides": overrides}
+
+
+def _is_ours(name: str) -> bool:
+    return name.startswith(PROVIDER + "/")
 
 
 def _omo_jsonc(cfg: Config, home: Path) -> Change:
@@ -177,7 +206,8 @@ def _omo_jsonc(cfg: Config, home: Path) -> Change:
     # The managed keys stand in for the old ones before the search, so only what is kept gets examined.
     data, bypass = without_bypass(old | managed, KEYS, relay_for(cfg, TOOL))
     data.setdefault("$schema", SCHEMA)
-    data.setdefault("_migrations", MIGRATIONS)
+    done = section(source, "_migrations", list)
+    data["_migrations"] = done + [name for name in MIGRATIONS if name not in done]
 
     notes = removed_note(path, removed + bypass)
     if replaced:
