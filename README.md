@@ -166,3 +166,7 @@ llmswitch는 키를 어느 설정 파일에도 적지 않고 환경 변수에서
 - **중계기의 속도에는 끝이 있습니다.** Python 프로그램이라 모든 요청을 합쳐 1초에 약 19,000토큰(글자 조각)까지 전달합니다.
 - **중계기를 껐다 켜면 진행 중인 요청이 끊깁니다.** 모델만 바꿀 때는 끄지 말고 `llm use`나 `llm set`을 쓰세요.
 - **`llm install` 전에 열어 둔 도구는 예전 설정을 계속 씁니다.** 닫았다가 다시 여세요. Hermes는 새 대화를 시작해야 합니다.
+
+## 에이전트 활용 자료
+
+- [docs/research/2026-12-25-agent-goal-loop-and-invocation.md](docs/research/2026-12-25-agent-goal-loop-and-invocation.md): `omo`, `omp`, `opencode2`, `agy`, `claude`, `hermes`의 `goal`/`loop` 장기 실행 기능 비교와 Orca·Hermes에서의 Chat Mode(RPC/API/ACP)·Terminal Mode(PTY) 호출 가이드
