@@ -112,13 +112,25 @@ class MockCompanyServer:
                     return
 
                 template_kwargs = body.get("chat_template_kwargs") or {}
-                thinking_on = bool(template_kwargs.get("enable_thinking") is True)
-                if thinking_on and template_kwargs.get("medium_effort") is True:
-                    reasoning_tokens = 120
-                elif thinking_on:
-                    reasoning_tokens = 300
+                reasoning_effort = body.get("reasoning_effort")
+                lower_model = model_id.lower()
+                if "nemotron" in lower_model:
+                    # Default OFF; controlled via chat_template_kwargs.
+                    if template_kwargs.get("enable_thinking") is True:
+                        reasoning_tokens = 120 if template_kwargs.get("medium_effort") is True else 300
+                    else:
+                        reasoning_tokens = 0
+                elif "inkling" in lower_model:
+                    # Default ON; ignores chat_template_kwargs; controlled via reasoning_effort.
+                    if reasoning_effort == "none":
+                        reasoning_tokens = 0
+                    elif reasoning_effort == "low":
+                        reasoning_tokens = 90
+                    else:
+                        reasoning_tokens = 300
                 else:
-                    reasoning_tokens = 0
+                    # Gemma: default ON; only reasoning_effort="none" turns thinking off; ignores template/low/medium.
+                    reasoning_tokens = 0 if reasoning_effort == "none" else 250
 
                 if "IMPORTANT RECORD: start_code =" in joined_text:
                     start_m = re.search(r"start_code = (\S+)", joined_text)
@@ -271,7 +283,7 @@ class MockCompanyServer:
                     mock.seen_prefix_keys.add(prefix_key)
 
                 usage: dict[str, Any] = {
-                    "prompt_tokens": est_prompt_tokens + (12 if thinking_on else 0),
+                    "prompt_tokens": est_prompt_tokens + (12 if reasoning_tokens > 0 else 0),
                     "completion_tokens": 20 + reasoning_tokens,
                     "completion_tokens_details": {"reasoning_tokens": reasoning_tokens},
                 }
@@ -359,6 +371,7 @@ class CompanyHarnessProbeTest(unittest.TestCase):
             self.assertEqual(nemotron["thinking"]["server_default"], "off")
             self.assertTrue(nemotron["thinking"]["can_enable"])
             self.assertEqual(nemotron["thinking"]["recommended_llmswitch_thinking_style"], "template")
+            self.assertEqual(nemotron["thinking"]["recommended_llmswitch_thinking_level"], "medium")
             self.assertEqual(nemotron["agent_harness_fit"]["multi_tool_scaling"]["selection_accuracy"], "5/5")
             self.assertEqual(nemotron["agent_harness_fit"]["code_edit_formats"]["search_replace"]["pass_rate"], "1/1")
             self.assertEqual(nemotron["agent_harness_fit"]["code_edit_formats"]["unified_diff"]["pass_rate"], "1/1")
@@ -372,13 +385,37 @@ class CompanyHarnessProbeTest(unittest.TestCase):
             )
             self.assertTrue(nemotron["performance_and_concurrency"]["prefix_caching"]["detected"])
 
+            inkling = data["models"]["inkling"]
+            self.assertEqual(inkling["thinking"]["server_default"], "on")
+            self.assertTrue(inkling["thinking"]["can_disable"])
+            self.assertEqual(inkling["thinking"]["recommended_llmswitch_thinking_style"], "effort")
+            self.assertEqual(inkling["thinking"]["recommended_llmswitch_thinking_level"], "low")
+            self.assertIn("off", inkling["thinking"]["distinct_levels_obeyed"])
+            self.assertIn("low", inkling["thinking"]["distinct_levels_obeyed"])
+
             gemma = data["models"]["gemma"]
+            self.assertEqual(gemma["thinking"]["server_default"], "on")
+            self.assertTrue(gemma["thinking"]["can_disable"])
+            self.assertEqual(gemma["thinking"]["recommended_llmswitch_thinking_style"], "effort")
+            self.assertNotIn("medium", gemma["thinking"]["distinct_levels_obeyed"])
             self.assertFalse(gemma["tool_calling"]["role_quirks"]["developer_role_ok"])
             self.assertEqual(
                 gemma["agent_harness_fit"]["error_recovery_and_stop"]["permission_denial_behavior"],
                 "retries_same_call",
             )
             self.assertNotIn("build", gemma["language_and_role_fit"]["recommended_roles"])
+
+            for section in (
+                "## 0. 환경 & 엔드포인트",
+                "## 1. 컨텍스트 & 출력 한도",
+                "## 2. Thinking 제어 & 스위치 실측",
+                "## 3. Temperature & Sampling",
+                "## 4. Tool Calling & Agent Harness Fit",
+                "## 5. Long Context, Compaction, Prefix Cache & Concurrency",
+                "## 6. 한국어·번역·역할 & `llmswitch_gaps`",
+                "비식별화 검사: **`PASS`**",
+            ):
+                self.assertIn(section, report_text)
 
             resume_run = subprocess.run(
                 [*cmd, "--resume"], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace"

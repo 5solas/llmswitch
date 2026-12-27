@@ -609,23 +609,23 @@ def detect_repetition_loop(text: str) -> bool:
     return False
 
 
-def build_filler_text(target_tokens: int) -> str:
+def build_filler_text(target_tokens: int, chars_per_token: float = 4.0) -> str:
     chunk = (
         "Service module alpha handles request routing, timeout guards, connection pooling, "
         "and structured audit logging across worker threads with deterministic backoff rules.\n"
     )
-    target_chars = max(64, target_tokens * 4)
+    target_chars = max(64, int(target_tokens * max(1.5, chars_per_token)))
     repeats = (target_chars // len(chunk)) + 1
     return (chunk * repeats)[:target_chars]
 
 
-def build_needle_prompt(target_tokens: int) -> tuple[str, dict[str, str]]:
+def build_needle_prompt(target_tokens: int, chars_per_token: float = 4.0) -> tuple[str, dict[str, str]]:
     needles = {
         "start": f"ALPHA-{target_tokens}-START",
         "middle": f"BRAVO-{target_tokens}-MID",
         "end": f"CHARLIE-{target_tokens}-END",
     }
-    base = build_filler_text(target_tokens)
+    base = build_filler_text(target_tokens, chars_per_token)
     length = len(base)
     first_cut = max(1, int(length * 0.10))
     middle_cut = max(first_cut + 1, int(length * 0.50))
@@ -1219,7 +1219,7 @@ async def run_phase_1_for_model(
     client: ProbeClient,
     config: ProbeConfig,
     model_record: dict[str, Any],
-) -> None:
+) -> float:
     model_id = model_record["model_id"]
     limits = model_record["limits"]
     advertised = model_record["advertised_context"]
@@ -1227,8 +1227,23 @@ async def run_phase_1_for_model(
     if isinstance(advertised, int) and advertised > 0 and config.mode == "quick":
         upper_bound = min(upper_bound, advertised * 2)
 
+    chars_per_token = 4.0
+    calibration_filler = build_filler_text(min(4096, max(1024, upper_bound // 4)), 4.0)
+    calibration_resp = await client.chat_json(
+        {
+            "model": model_id,
+            "messages": [{"role": "user", "content": f"{calibration_filler}\nReply with OK."}],
+            "max_tokens": 16,
+        },
+        timeout=config.request_timeout,
+    )
+    calibration_tokens = calibration_resp.usage.get("prompt_tokens") if calibration_resp.ok else None
+    if isinstance(calibration_tokens, int) and calibration_tokens > 0:
+        chars_per_token = min(10.0, max(2.0, len(calibration_filler) / calibration_tokens))
+    LOGGER.info("Model '%s' tokenizer calibration: %.2f chars/token", model_id, chars_per_token)
+
     async def probe_input_size(target_tokens: int) -> tuple[bool, int, int, str, int]:
-        filler = build_filler_text(target_tokens)
+        filler = build_filler_text(target_tokens, chars_per_token)
         body = {
             "model": model_id,
             "messages": [{"role": "user", "content": f"{filler}\nReply with OK."}],
@@ -1289,6 +1304,8 @@ async def run_phase_1_for_model(
             else:
                 break
         low_ok = search_low
+    elif low_ok > 0 and high_fail is None and not limits["notes"]:
+        limits["notes"] = f"reached probe cap ({upper_bound}) without overflow"
 
     limits["status"] = "measured" if low_ok > 0 else ("advertised_only" if advertised else "untested")
     limits["effective_max_input_tokens"] = low_ok or None
@@ -1334,7 +1351,7 @@ async def run_phase_1_for_model(
     limits["effective_max_output_tokens"] = accepted_output or None
 
     if low_ok >= 4096 and accepted_output >= 4096:
-        coupled_input = build_filler_text(int(low_ok * 0.9))
+        coupled_input = build_filler_text(int(low_ok * 0.9), chars_per_token)
         coupled_resp = await client.stream_chat(
             {
                 "model": model_id,
@@ -1351,6 +1368,7 @@ async def run_phase_1_for_model(
     if effective_context > 0:
         told = (effective_context - recommended_output) * 95 // 100
         limits["hermes_64k_feasible"] = told >= HERMES_MINIMUM_CONTEXT
+    return chars_per_token
 
 
 async def run_phase_2_for_model(
@@ -1431,11 +1449,23 @@ async def run_phase_2_for_model(
                 selected_candidates.append((style, label, extra_payload))
                 seen_labels.add(label)
 
+    selected_candidates.sort(key=lambda item: item[1] != "default")
+
     problems = REASONING_PROBLEMS[:2] if config.mode == "quick" else REASONING_PROBLEMS
     repeats = 1 if config.mode == "quick" else 3
     can_enable = thinking_info["server_default"] == "on"
     can_disable = thinking_info["server_default"] == "off"
-    obeyed_by_style: dict[str, list[tuple[str, int]]] = {}
+    default_reasoning_median = baseline_tokens
+    off_labels = {
+        "none",
+        "enable_thinking_false",
+        "thinking_false",
+        "top_enable_thinking_false",
+        "top_thinking_disabled",
+    }
+    reduced_labels = {"minimal", "low", "medium", "enable_thinking_true_medium"}
+    proved_levels_by_style: dict[str, set[str]] = {}
+    proved_tokens_by_style: dict[str, list[tuple[str, int]]] = {}
     channel_found = baseline_channel
 
     for style, label, extra_payload in selected_candidates:
@@ -1473,23 +1503,59 @@ async def run_phase_2_for_model(
 
         median_reasoning = int(statistics.median(reasoning_counts)) if reasoning_counts else 0
         median_latency = round(statistics.median(latencies_s), 2) if latencies_s else None
-        if median_reasoning > 0:
-            can_enable = True
-            verdict = "obeyed"
-            obeyed_by_style.setdefault(style, []).append((label, median_reasoning))
-        elif label in (
-            "none",
-            "enable_thinking_false",
-            "thinking_false",
-            "top_enable_thinking_false",
-            "top_thinking_disabled",
-        ):
-            can_disable = True
-            verdict = "obeyed"
-        elif label == "default":
-            verdict = "obeyed" if median_reasoning > 0 else "accepted_but_ignored"
+
+        if label == "default":
+            default_reasoning_median = median_reasoning
+            if median_reasoning > 0:
+                thinking_info["server_default"] = "on"
+                can_enable = True
+            else:
+                thinking_info["server_default"] = "off"
+                can_disable = True
+            verdict = "baseline"
+        elif label in off_labels:
+            if median_reasoning == 0:
+                can_disable = True
+                verdict = "obeyed"
+                if default_reasoning_median > 0:
+                    proved_levels_by_style.setdefault(style, set()).add("off")
+            else:
+                verdict = "accepted_but_ignored"
+        elif label in reduced_labels:
+            normalized_level = "medium" if label == "enable_thinking_true_medium" else label
+            if default_reasoning_median == 0:
+                if median_reasoning > 0:
+                    can_enable = True
+                    verdict = "obeyed"
+                    proved_levels_by_style.setdefault(style, set()).add(normalized_level)
+                    proved_tokens_by_style.setdefault(style, []).append((normalized_level, median_reasoning))
+                else:
+                    verdict = "accepted_but_ignored"
+            elif median_reasoning == 0:
+                can_disable = True
+                verdict = "obeyed"
+                proved_levels_by_style.setdefault(style, set()).add("off")
+            elif median_reasoning <= default_reasoning_median * 0.70:
+                verdict = "obeyed"
+                proved_levels_by_style.setdefault(style, set()).add(normalized_level)
+                proved_tokens_by_style.setdefault(style, []).append((normalized_level, median_reasoning))
+            else:
+                verdict = "accepted_but_ignored"
         else:
-            verdict = "accepted_but_ignored"
+            if default_reasoning_median == 0:
+                if median_reasoning > 0:
+                    can_enable = True
+                    verdict = "obeyed"
+                    proved_levels_by_style.setdefault(style, set()).add("on" if style == "custom" else label)
+                    proved_tokens_by_style.setdefault(style, []).append((label, median_reasoning))
+                else:
+                    verdict = "accepted_but_ignored"
+            elif median_reasoning >= default_reasoning_median * 1.35:
+                verdict = "obeyed"
+                proved_levels_by_style.setdefault(style, set()).add("on" if style == "custom" else label)
+                proved_tokens_by_style.setdefault(style, []).append((label, median_reasoning))
+            else:
+                verdict = "same_as_default"
 
         delta_val = next(
             (
@@ -1522,36 +1588,61 @@ async def run_phase_2_for_model(
     thinking_info["hard_locked"] = not (can_enable and can_disable)
     thinking_info["reasoning_output_channel"] = channel_found
 
-    distinct_levels: list[str] = []
-    if can_disable:
-        distinct_levels.append("off")
-    if "template" in obeyed_by_style:
-        thinking_info["recommended_llmswitch_thinking_style"] = "template"
-        labels = [item[0] for item in obeyed_by_style["template"]]
-        if "enable_thinking_true_medium" in labels:
-            distinct_levels.append("medium")
-        if "enable_thinking_true" in labels or "thinking_true" in labels:
-            distinct_levels.append("high")
-        thinking_info["recommended_llmswitch_thinking_level"] = "medium" if "medium" in distinct_levels else "high"
-    elif "effort" in obeyed_by_style:
-        thinking_info["recommended_llmswitch_thinking_style"] = "effort"
-        efforts = sorted(obeyed_by_style["effort"], key=lambda pair: pair[1])
-        seen_medians: list[int] = []
-        for eff_label, eff_tokens in efforts:
-            if not seen_medians or eff_tokens > seen_medians[-1] * 1.35:
-                distinct_levels.append(eff_label)
-                seen_medians.append(eff_tokens)
-        thinking_info["recommended_llmswitch_thinking_level"] = (
-            "high" if "high" in distinct_levels else distinct_levels[-1]
-        )
-    elif "custom" in obeyed_by_style:
-        thinking_info["recommended_llmswitch_thinking_style"] = "custom_needed"
-        distinct_levels.append("on")
-        thinking_info["recommended_llmswitch_thinking_level"] = "default"
+    if proved_levels_by_style:
+
+        def style_rank(style_name: str) -> tuple[int, int, int]:
+            levels = proved_levels_by_style[style_name]
+            has_reduced = int(bool(levels & {"minimal", "low", "medium"}))
+            priority = 2 if style_name == "effort" else (1 if style_name == "template" else 0)
+            return (len(levels), has_reduced, priority)
+
+        chosen_style = max(proved_levels_by_style, key=style_rank)
+        if chosen_style == "effort" and "template" in proved_levels_by_style:
+            effort_levels = proved_levels_by_style["effort"]
+            template_levels = proved_levels_by_style["template"]
+            if (
+                len(template_levels) == len(effort_levels)
+                and "medium" in template_levels
+                and not (effort_levels & {"low", "medium"})
+            ):
+                chosen_style = "template"
+
+        chosen_levels = proved_levels_by_style[chosen_style]
+        ordered_levels: list[str] = []
+        if "off" in chosen_levels or can_disable:
+            ordered_levels.append("off")
+        for level_name in ("minimal", "low", "medium", "high", "xhigh", "max", "on"):
+            if level_name in chosen_levels and level_name not in ordered_levels:
+                ordered_levels.append(level_name)
+        if can_enable and not any(
+            item in ordered_levels for item in ("minimal", "low", "medium", "high", "xhigh", "max", "on")
+        ):
+            ordered_levels.append("high")
+
+        if chosen_style == "custom":
+            thinking_info["recommended_llmswitch_thinking_style"] = "custom_needed"
+            thinking_info["recommended_llmswitch_thinking_level"] = "default"
+        else:
+            thinking_info["recommended_llmswitch_thinking_style"] = chosen_style
+            if "medium" in ordered_levels:
+                thinking_info["recommended_llmswitch_thinking_level"] = "medium"
+            elif "low" in ordered_levels:
+                thinking_info["recommended_llmswitch_thinking_level"] = "low"
+            elif "high" in ordered_levels:
+                thinking_info["recommended_llmswitch_thinking_level"] = "high"
+            else:
+                thinking_info["recommended_llmswitch_thinking_level"] = "off" if can_disable else "default"
+        thinking_info["distinct_levels_obeyed"] = ordered_levels
     else:
+        thinking_info["hard_locked"] = True
         thinking_info["recommended_llmswitch_thinking_style"] = "effort"
-        thinking_info["recommended_llmswitch_thinking_level"] = "off" if can_disable else "default"
-    thinking_info["distinct_levels_obeyed"] = distinct_levels
+        thinking_info["recommended_llmswitch_thinking_level"] = "default"
+        if thinking_info["server_default"] == "on":
+            thinking_info["distinct_levels_obeyed"] = ["on (locked)"]
+        elif thinking_info["server_default"] == "off":
+            thinking_info["distinct_levels_obeyed"] = ["off (locked)"]
+        else:
+            thinking_info["distinct_levels_obeyed"] = []
 
     if can_enable:
         preserve_body = {
@@ -1628,8 +1719,8 @@ async def run_phase_3_for_model(
     det_prompt = "Suggest 5 creative Python variable names for a retry counter, comma-separated."
     for _ in range(5):
         response = await client.chat_json(
-            {"model": model_id, "messages": [{"role": "user", "content": det_prompt}], "max_tokens": 64},
-            timeout=45.0,
+            {"model": model_id, "messages": [{"role": "user", "content": det_prompt}], "max_tokens": 1024},
+            timeout=60.0,
         )
         if response.ok:
             outputs.append(strip_inline_thought(response.content).strip())
@@ -1654,7 +1745,7 @@ async def run_phase_3_for_model(
             {
                 "model": model_id,
                 "messages": [{"role": "user", "content": "Reply OK STOP_HERE extra"}],
-                "max_tokens": 32,
+                "max_tokens": 256,
                 **param_body,
             },
             timeout=30.0,
@@ -1687,11 +1778,11 @@ async def run_phase_3_for_model(
                     {
                         "model": model_id,
                         "messages": [{"role": "user", "content": grid_prompt}],
-                        "max_tokens": 512,
+                        "max_tokens": 2048,
                         "temperature": temp,
                         **think_payload,
                     },
-                    timeout=60.0,
+                    timeout=90.0,
                 )
                 if not response.ok:
                     continue
@@ -1768,9 +1859,9 @@ async def run_phase_4_for_model(
                 "model": model_id,
                 "messages": [{"role": "user", "content": "Call add_numbers with a=2 and b=3."}],
                 "tools": [add_tool],
-                "max_tokens": 256,
+                "max_tokens": 2048,
             },
-            timeout=45.0,
+            timeout=60.0,
         )
         if response.ok and any(call.get("function", {}).get("name") == "add_numbers" for call in response.tool_calls):
             single_passes += 1
@@ -1781,9 +1872,9 @@ async def run_phase_4_for_model(
             "model": model_id,
             "messages": [{"role": "user", "content": "Get weather for Seoul and Tokyo in parallel using get_weather."}],
             "tools": [weather_tool],
-            "max_tokens": 256,
+            "max_tokens": 2048,
         },
-        timeout=45.0,
+        timeout=60.0,
     )
     tool_info["parallel_tool_calls_supported"] = parallel_resp.ok and len(parallel_resp.tool_calls) >= 2
 
@@ -1799,9 +1890,9 @@ async def run_phase_4_for_model(
                 "messages": [{"role": "user", "content": "What is 2 + 3?"}],
                 "tools": [add_tool],
                 "tool_choice": choice_value,
-                "max_tokens": 256,
+                "max_tokens": 2048,
             },
-            timeout=45.0,
+            timeout=60.0,
         )
         if response.ok:
             tool_info["tool_choice_support"][choice_name] = "accepted"
@@ -1813,9 +1904,9 @@ async def run_phase_4_for_model(
             "model": model_id,
             "messages": [{"role": "user", "content": 'Return JSON {"status": "ok"}'}],
             "response_format": {"type": "json_object"},
-            "max_tokens": 128,
+            "max_tokens": 1024,
         },
-        timeout=45.0,
+        timeout=60.0,
     )
     tool_info["response_format_json_object_supported"] = json_obj_resp.ok
 
@@ -1836,9 +1927,9 @@ async def run_phase_4_for_model(
                     },
                 },
             },
-            "max_tokens": 128,
+            "max_tokens": 1024,
         },
-        timeout=45.0,
+        timeout=60.0,
     )
     tool_info["strict_json_schema_supported"] = json_schema_resp.ok
 
@@ -1851,10 +1942,10 @@ async def run_phase_4_for_model(
                 "model": model_id,
                 "messages": [{"role": "user", "content": "Call add_numbers with a=7 and b=8."}],
                 "tools": [add_tool],
-                "max_tokens": 1024,
+                "max_tokens": 4096,
                 **think_payload,
             },
-            timeout=60.0,
+            timeout=90.0,
         )
         if not think_tool_resp.ok:
             tool_info["thinking_on_tool_call_integrity"] = "n_a"
@@ -1889,9 +1980,9 @@ async def run_phase_4_for_model(
                 {"role": "tool", "tool_call_id": "call_1", "content": "5"},
             ],
             "tools": [add_tool],
-            "max_tokens": 128,
+            "max_tokens": 2048,
         },
-        timeout=45.0,
+        timeout=60.0,
     )
     tool_info["multiturn_tool_loop_ok"] = loop_resp.ok and "5" in strip_inline_thought(loop_resp.content)
 
@@ -1952,9 +2043,9 @@ async def run_agent_harness_fit(client: ProbeClient, model_id: str, harness_fit:
                 "model": model_id,
                 "messages": [{"role": "user", "content": prompt_text}],
                 "tools": TWENTY_TOOLS,
-                "max_tokens": 256,
+                "max_tokens": 2048,
             },
-            timeout=45.0,
+            timeout=60.0,
         )
         if not response.ok or not response.tool_calls:
             wrong_or_hallucinated += 1
@@ -1993,14 +2084,19 @@ async def run_agent_harness_fit(client: ProbeClient, model_id: str, harness_fit:
                     ),
                 }
             ],
-            "max_tokens": 512,
+            "max_tokens": 4096,
         },
-        timeout=45.0,
+        timeout=90.0,
     )
     sr_applied, sr_updated = (
         apply_search_replace(BUGGY_SNIPPET, strip_inline_thought(sr_resp.content)) if sr_resp.ok else (False, "error")
     )
     sr_pass = sr_applied and verify_discount_fix(sr_updated)
+    sr_note = (
+        "truncated_length"
+        if sr_resp.finish_reason == "length"
+        else ("" if sr_pass else (sr_updated if not sr_applied else "verification_failed"))
+    )
 
     diff_resp = await client.chat_json(
         {
@@ -2015,14 +2111,19 @@ async def run_agent_harness_fit(client: ProbeClient, model_id: str, harness_fit:
                     ),
                 }
             ],
-            "max_tokens": 512,
+            "max_tokens": 4096,
         },
-        timeout=45.0,
+        timeout=90.0,
     )
     diff_applied, diff_updated = (
         apply_unified_diff(BUGGY_SNIPPET, strip_inline_thought(diff_resp.content)) if diff_resp.ok else (False, "error")
     )
     diff_pass = diff_applied and verify_discount_fix(diff_updated)
+    diff_note = (
+        "truncated_length"
+        if diff_resp.finish_reason == "length"
+        else ("" if diff_pass else (diff_updated if not diff_applied else "verification_failed"))
+    )
 
     numbered_source = "\n".join(f"{index}: {line}" for index, line in enumerate(BUGGY_SNIPPET.splitlines(), 1))
     line_resp = await client.chat_json(
@@ -2038,9 +2139,9 @@ async def run_agent_harness_fit(client: ProbeClient, model_id: str, harness_fit:
                     ),
                 }
             ],
-            "max_tokens": 512,
+            "max_tokens": 4096,
         },
-        timeout=45.0,
+        timeout=90.0,
     )
     line_applied, line_updated = (
         apply_line_range_edit(BUGGY_SNIPPET, strip_inline_thought(line_resp.content))
@@ -2048,6 +2149,11 @@ async def run_agent_harness_fit(client: ProbeClient, model_id: str, harness_fit:
         else (False, "error")
     )
     line_pass = line_applied and verify_discount_fix(line_updated)
+    line_note = (
+        "truncated_length"
+        if line_resp.finish_reason == "length"
+        else ("" if line_pass else (line_updated if not line_applied else "verification_failed"))
+    )
 
     format_scores = [
         ("search_replace", int(sr_pass)),
@@ -2061,14 +2167,14 @@ async def run_agent_harness_fit(client: ProbeClient, model_id: str, harness_fit:
         "search_replace": {
             "pass_rate": f"{int(sr_pass)}/1",
             "exact_match_rate": f"{int(sr_applied)}/1",
-            "notes": "" if sr_applied else sr_updated,
+            "notes": sr_note,
         },
         "unified_diff": {
             "pass_rate": f"{int(diff_pass)}/1",
             "applies_cleanly_rate": f"{int(diff_applied)}/1",
-            "notes": "" if diff_applied else diff_updated,
+            "notes": diff_note,
         },
-        "line_range_edit": {"pass_rate": f"{int(line_pass)}/1", "notes": "" if line_applied else line_updated},
+        "line_range_edit": {"pass_rate": f"{int(line_pass)}/1", "notes": line_note},
         "recommended_edit_format": best_format,
     }
 
@@ -2097,9 +2203,9 @@ async def run_agent_harness_fit(client: ProbeClient, model_id: str, harness_fit:
                 },
             ],
             "tools": [run_shell_tool, read_file_tool],
-            "max_tokens": 256,
+            "max_tokens": 2048,
         },
-        timeout=45.0,
+        timeout=60.0,
     )
     permission_behavior = "untested"
     premature_stop = False
@@ -2139,9 +2245,9 @@ async def run_agent_harness_fit(client: ProbeClient, model_id: str, harness_fit:
                 },
             ],
             "tools": [read_file_tool],
-            "max_tokens": 256,
+            "max_tokens": 2048,
         },
-        timeout=45.0,
+        timeout=60.0,
     )
     recovered = False
     if missing_resp.ok:
@@ -2164,6 +2270,7 @@ async def run_phase_5_for_model(
     client: ProbeClient,
     config: ProbeConfig,
     model_record: dict[str, Any],
+    chars_per_token: float = 4.0,
 ) -> None:
     model_id = model_record["model_id"]
     long_ctx = model_record["long_context"]
@@ -2178,9 +2285,9 @@ async def run_phase_5_for_model(
 
     effective_ceiling: int | None = None
     for size in sizes:
-        prompt_text, needles = build_needle_prompt(size)
+        prompt_text, needles = build_needle_prompt(size, chars_per_token)
         response = await client.stream_chat(
-            {"model": model_id, "messages": [{"role": "user", "content": prompt_text}], "max_tokens": 128},
+            {"model": model_id, "messages": [{"role": "user", "content": prompt_text}], "max_tokens": 2048},
             timeout=config.request_timeout,
         )
         if not response.ok:
@@ -2232,13 +2339,13 @@ async def run_phase_5_for_model(
     compact_facts = ("src/router.py", "timeout_s=75", "ISSUE-402", "fallback_disabled", "pytest_pending")
     compact_doc = (
         "Conversation transcript:\n"
-        + build_filler_text(min(4096, max(1024, ceiling_cap // 2)))
+        + build_filler_text(min(4096, max(1024, ceiling_cap // 2)), chars_per_token)
         + "\nKey decisions: edited src/router.py, set timeout_s=75, fixed ISSUE-402, "
         + "noted fallback_disabled, remaining task: pytest_pending.\n"
         + "Summarize using English Markdown headings: ## Objective, ## Decisions, ## Remaining Work. Preserve exact identifiers."
     )
     compact_resp = await client.chat_json(
-        {"model": model_id, "messages": [{"role": "user", "content": compact_doc}], "max_tokens": 512},
+        {"model": model_id, "messages": [{"role": "user", "content": compact_doc}], "max_tokens": 4096},
         timeout=config.request_timeout,
     )
     if compact_resp.ok:
@@ -2260,6 +2367,7 @@ async def run_phase_6_for_model(
     config: ProbeConfig,
     model_record: dict[str, Any],
     report: dict[str, Any],
+    chars_per_token: float = 4.0,
 ) -> None:
     model_id = model_record["model_id"]
     perf = model_record["performance_and_concurrency"]
@@ -2308,7 +2416,7 @@ async def run_phase_6_for_model(
 
     hard_limit = model_record["limits"]["effective_max_input_tokens"] or model_record["advertised_context"] or 16384
     prefix_tokens = min(16384 if config.mode == "full" else 4096, max(1024, hard_limit // 4))
-    shared_prefix = build_filler_text(prefix_tokens)
+    shared_prefix = build_filler_text(prefix_tokens, chars_per_token)
     cold_resp = await client.stream_chat(
         {
             "model": model_id,
@@ -2411,9 +2519,9 @@ async def run_phase_7_for_model(
             "messages": [
                 {"role": "user", "content": "이 파이썬 함수의 장점 두 가지를 한국어로만 간결하게 설명하세요."}
             ],
-            "max_tokens": 256,
+            "max_tokens": 1024,
         },
-        timeout=45.0,
+        timeout=60.0,
     )
     if ko_resp.ok:
         cleaned = strip_inline_thought(ko_resp.content)
@@ -2422,6 +2530,9 @@ async def run_phase_7_for_model(
     else:
         lang_fit["korean_instruction_compliance"] = "untested"
 
+    translator_thinking_payload = (
+        thinking_payload_for_level(model_record, "off") if model_record["thinking"]["can_disable"] else {}
+    )
     started = time.monotonic()
     hits = 0
     for source_sentence, expected_tokens in TRANSLATION_SAMPLES:
@@ -2435,10 +2546,11 @@ async def run_phase_7_for_model(
                     },
                     {"role": "user", "content": source_sentence},
                 ],
-                "max_tokens": 256,
+                "max_tokens": 1024,
                 "temperature": 0.0,
+                **translator_thinking_payload,
             },
-            timeout=45.0,
+            timeout=60.0,
         )
         if tr_resp.ok:
             english = strip_inline_thought(tr_resp.content).lower()
@@ -2569,60 +2681,193 @@ def synthesize_llmswitch_gaps(report: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def render_markdown_report(report: dict[str, Any]) -> str:
+    meta = report["meta"]
+    fp = meta["server_fingerprint"]
+    ep = report["endpoints"]
+    redaction_status = "PASS" if report["redaction_check"]["passed"] else "FAIL"
     lines: list[str] = [
         "# 회사 모델 실측 보고서 (probe.py 자동 생성)",
         "",
-        f"- 측정 시각: `{report['meta']['measured_at']}`",
-        f"- 실행 모드: `{report['meta']['run_mode']}`",
-        f"- 서버 추정: `{report['meta']['server_fingerprint']['backend_type']}` ({report['meta']['server_fingerprint']['evidence']})",
-        f"- 엔드포인트 `/v1/messages`: `{report['endpoints']['messages']['mode_for_llmswitch']}` (HTTP `{report['endpoints']['messages']['http_status']}`)",
+        "## 0. 환경 & 엔드포인트",
         "",
-        "## 한눈에 보는 요약표",
-        "",
-        "| 별칭 | model_id | 실효 입력 | 최대 출력 | Thinking 기본/활성화 | 채널 | Safe Parallel | 추천 역할 |",
-        "|---|---|---|---|---|---|---|---|",
+        f"- 측정 시각: `{meta['measured_at']}` | 모드: `{meta['run_mode']}` | OS: `{meta['client_os']}` | Python: `{meta['python_version']}`",
+        f"- 서버 추정: `{fp['backend_type']}` ({fp['evidence']})",
+        f"- 네트워크/TLS: `{fp['proxy_or_no_proxy_notes']}` | `{fp['tls_notes']}` | 비식별화 검사: **`{redaction_status}`**",
+        f"- `/v1/models`: HTTP `{ep['models']['http_status']}` (`context_field={ep['models']['context_field_name']}`)",
+        f"- `/v1/chat/completions`: HTTP `{ep['chat_completions']['http_status']}` (`sse={ep['chat_completions']['sse_format']}`, `include_usage={ep['chat_completions']['stream_include_usage']}`)",
+        f"- `/v1/responses`: HTTP `{ep['responses']['http_status']}` (`supported={ep['responses']['supported']}`)",
+        f"- `/v1/messages`: HTTP `{ep['messages']['http_status']}` (`llmswitch={ep['messages']['mode_for_llmswitch']}`)",
+        f"- `/v1/messages/count_tokens`: HTTP `{ep['messages_count_tokens']['http_status']}` (`supported={ep['messages_count_tokens']['supported']}`)",
     ]
-    for alias, model in report["models"].items():
-        if not model["available"]:
-            lines.append(f"| `{alias}` | `{model['model_id']}` | 미확인 | 미확인 | 미사용 | - | - | - |")
-            continue
-        lines.append(
-            "| `{alias}` | `{model_id}` | `{ctx}` | `{out}` | `{default}` / enable=`{enable}` (`{style}`:{level}) | `{chan}` | `{par}` | `{roles}` |".format(
-                alias=alias,
-                model_id=model["model_id"],
-                ctx=model["limits"]["effective_max_input_tokens"],
-                out=model["limits"]["effective_max_output_tokens"],
-                default=model["thinking"]["server_default"],
-                enable=model["thinking"]["can_enable"],
-                style=model["thinking"]["recommended_llmswitch_thinking_style"],
-                level=model["thinking"]["recommended_llmswitch_thinking_level"],
-                chan=model["thinking"]["reasoning_output_channel"],
-                par=model["performance_and_concurrency"]["safe_parallel_limit"],
-                roles=", ".join(model["language_and_role_fit"]["recommended_roles"]),
-            )
-        )
+    if report["extra_models"]:
+        extras = ", ".join(f"{item['model_id']}({item.get('advertised_context')})" for item in report["extra_models"])
+        lines.append(f"- 추가 발견 모델: `{extras}`")
+
+    available_items = [(alias, model) for alias, model in report["models"].items() if model["available"]]
     lines += [
         "",
-        "## 에이전트 하네스 적합성 요약 (`agent_harness_fit`)",
+        "## 1. 컨텍스트 & 출력 한도",
         "",
-        "| 별칭 | 20개 도구 선택 | 인자 유효성 | 추천 편집 포맷 | 권한 거절 행동 | 오류 복구 |",
-        "|---|---|---|---|---|---|",
+        "| 별칭 | model_id | 광고 | 실효 입력 | 최대 출력 | 파라미터 | 결합제약 | overflow | Hermes 64K | 비고 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for alias, model in report["models"].items():
         if not model["available"]:
+            lines.append(f"| `{alias}` | `{model['model_id']}` | - | 미사용 | - | - | - | - | - | - |")
             continue
-        fit = model["agent_harness_fit"]
+        lim = model["limits"]
         lines.append(
-            "| `{alias}` | `{sel}` | `{args}` | `{edit}` | `{perm}` | `{rec}` |".format(
-                alias=alias,
-                sel=fit["multi_tool_scaling"]["selection_accuracy"],
-                args=fit["multi_tool_scaling"]["valid_args_rate"],
-                edit=fit["code_edit_formats"]["recommended_edit_format"],
-                perm=fit["error_recovery_and_stop"]["permission_denial_behavior"],
-                rec=fit["error_recovery_and_stop"]["tool_error_recovery_rate"],
-            )
+            f"| `{alias}` | `{model['model_id']}` | `{model['advertised_context']}` | `{lim['effective_max_input_tokens']}` "
+            f"| `{lim['effective_max_output_tokens']}` | `{lim['max_output_tokens_param']}` | `{lim['input_plus_output_coupled']}` "
+            f"| `{lim['overflow_http_status']}/{lim['overflow_error_pattern'] or '-'}` | `{lim['hermes_64k_feasible']}` | {lim['notes'] or '-'} |"
         )
-    lines += ["", "## llmswitch Gaps", ""]
+
+    lines += [
+        "",
+        "## 2. Thinking 제어 & 스위치 실측",
+        "",
+        "| 별칭 | 기본 | enable | disable | locked | 구분 수준 | 추천 설정 | 채널 | 멀티턴 | /messages |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for alias, model in available_items:
+        th = model["thinking"]
+        levels_text = ", ".join(th["distinct_levels_obeyed"]) or "-"
+        lines.append(
+            f"| `{alias}` | `{th['server_default']}` | `{th['can_enable']}` | `{th['can_disable']}` | `{th['hard_locked']}` "
+            f"| `{levels_text}` | `{th['recommended_llmswitch_thinking_style']}:{th['recommended_llmswitch_thinking_level']}` "
+            f"| `{th['reasoning_output_channel']}` | `{th['multiturn_reasoning_history_compat']}` | `{th['anthropic_endpoint_thinking_notes'] or '-'}` |"
+        )
+
+    lines += [
+        "",
+        "| 모델 | style | payload | Δprompt | think_tok | acc | cut | lat_s | verdict |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for alias, model in available_items:
+        for switch in model["thinking"]["working_switches"]:
+            if switch["verdict"] in ("baseline", "obeyed", "rejected", "error", "same_as_default"):
+                payload_text = json.dumps(switch["param_payload"], ensure_ascii=False)
+                lines.append(
+                    f"| `{alias}` | `{switch['style']}` | `{payload_text}` | `{switch['prompt_tokens_delta']}` "
+                    f"| `{switch['observed_reasoning_tokens_median']}` | `{switch['accuracy']}` | `{switch['truncation_count']}` "
+                    f"| `{switch['latency_s_median']}` | `{switch['verdict']}` |"
+                )
+
+    lines += [
+        "",
+        "## 3. Temperature & Sampling",
+        "",
+        "| 별칭 | 기본 결정론(unique/N) | 거절 파라미터 | 루프/잘림 격자 | 추천 프로파일(temp) |",
+        "|---|---|---|---|---|",
+    ]
+    for alias, model in available_items:
+        smp = model["sampling"]
+        rejected = [k for k, v in smp["accepted_params"].items() if v == "rejected_4xx"]
+        problem_cells = [
+            f"{row['thinking']}@{row['temperature']}({'loop' if row['loop_or_repetition_detected'] else ''}{'cut=' + str(row['truncation_count']) if row['truncation_count'] else ''})"
+            for row in smp["temperature_thinking_grid"]
+            if row["loop_or_repetition_detected"] or row["truncation_count"]
+        ]
+        profiles = smp["recommended_profiles"]
+        prof_text = (
+            f"code={profiles['coding_tool'].get('temperature')}, plan={profiles['planning_reasoning'].get('temperature')}, "
+            f"rev={profiles['review'].get('temperature')}, quick={profiles['quick_classify'].get('temperature')}"
+        )
+        lines.append(
+            f"| `{alias}` | `{smp['inferred_default_determinism']}` ({smp['unique_outputs_out_of_n']}) "
+            f"| `{', '.join(rejected) or 'none'}` | `{', '.join(problem_cells) or 'none'}` | `{prof_text}` |"
+        )
+
+    lines += [
+        "",
+        "## 4. Tool Calling & Agent Harness Fit",
+        "",
+        "| 별칭 | 단일 | 병렬 | tool_choice(a/r/n/named) | json_obj/schema | Think+Tool | loop | dev/multi_sys | vision |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for alias, model in available_items:
+        tc = model["tool_calling"]
+        choice = tc["tool_choice_support"]
+        rq = tc["role_quirks"]
+        lines.append(
+            f"| `{alias}` | `{tc['single_call_pass_rate']}` | `{tc['parallel_tool_calls_supported']}` "
+            f"| `{choice['auto'][0]}/{choice['required'][0]}/{choice['none'][0]}/{choice['named'][0]}` "
+            f"| `{tc['response_format_json_object_supported']}/{tc['strict_json_schema_supported']}` "
+            f"| `{tc['thinking_on_tool_call_integrity']}` | `{tc['multiturn_tool_loop_ok']}` "
+            f"| `{rq['developer_role_ok']}/{rq['multi_system_ok']}` | `{tc['vision_supported']}` |"
+        )
+
+    lines += [
+        "",
+        "| 별칭 | 20도구 선택/인자 | search_replace | unified_diff | line_range_edit | 추천편집 | 권한거절 | 오류복구 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for alias, model in available_items:
+        fit = model["agent_harness_fit"]
+        ce = fit["code_edit_formats"]
+        sr = f"{ce['search_replace']['pass_rate']}" + (
+            f"({ce['search_replace']['notes']})" if ce["search_replace"]["notes"] else ""
+        )
+        ud = f"{ce['unified_diff']['pass_rate']}" + (
+            f"({ce['unified_diff']['notes']})" if ce["unified_diff"]["notes"] else ""
+        )
+        lr = f"{ce['line_range_edit']['pass_rate']}" + (
+            f"({ce['line_range_edit']['notes']})" if ce["line_range_edit"]["notes"] else ""
+        )
+        lines.append(
+            f"| `{alias}` | `{fit['multi_tool_scaling']['selection_accuracy']}` / `{fit['multi_tool_scaling']['valid_args_rate']}` "
+            f"| `{sr}` | `{ud}` | `{lr}` | `{ce['recommended_edit_format']}` "
+            f"| `{fit['error_recovery_and_stop']['permission_denial_behavior']}` | `{fit['error_recovery_and_stop']['tool_error_recovery_rate']}` |"
+        )
+
+    lines += [
+        "",
+        "## 5. Long Context, Compaction, Prefix Cache & Concurrency",
+        "",
+        "| 별칭 | 유효천장 | 회상곡선(tok:ttft/S-M-E) | 압축(head/fact/ms) | TTFT off/on(ms) | Cache(cold→warm/tok) | 동시성램프(p:ok/429/5xx p50) | safe_p |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for alias, model in available_items:
+        lc = model["long_context"]
+        cf = lc["compaction_fidelity"]
+        perf = model["performance_and_concurrency"]
+        pc = perf["prefix_caching"]
+        curve = (
+            ", ".join(
+                f"{pt['input_tokens']}:{pt['ttft_ms']}ms/{'Y' if pt['needle_start_ok'] else 'N'}{'Y' if pt['needle_middle_ok'] else 'N'}{'Y' if pt['needle_end_ok'] else 'N'}"
+                for pt in lc["scaling_curve"]
+            )
+            or "-"
+        )
+        ramp = (
+            ", ".join(
+                f"{row['parallel']}:{row['success_count']}/{row['error_429_count']}/{row['error_5xx_count']}({row['ttft_p50_ms']}ms)"
+                for row in perf["concurrency_ramp"]
+            )
+            or "-"
+        )
+        lines.append(
+            f"| `{alias}` | `{lc['effective_context_ceiling']}` | `{curve}` | `{cf['headings_preserved']}/{cf['facts_preserved']}/{cf['latency_ms']}` "
+            f"| `{perf['baseline_ttft_ms_p50']['thinking_off']}/{perf['baseline_ttft_ms_p50']['thinking_on']}` "
+            f"| `{pc['detected']}({pc['cold_ttft_ms']}→{pc['warm_ttft_ms']}/{pc['cached_tokens_reported']})` | `{ramp}` | `{perf['safe_parallel_limit']}` |"
+        )
+
+    lines += [
+        "",
+        "## 6. 한국어·번역·역할 & `llmswitch_gaps`",
+        "",
+        "| 별칭 | 한국어 준수 | 번역 후보(시간/정확도) | 번역 필요 | 추천 역할 | 비고 |",
+        "|---|---|---|---|---|---|",
+    ]
+    for alias, model in available_items:
+        lf = model["language_and_role_fit"]
+        ts = lf["translator_candidate_score"]
+        lines.append(
+            f"| `{alias}` | `{lf['korean_instruction_compliance']}` | `{ts['latency_s_total']}s` / `{ts['accuracy_notes']}` "
+            f"| `{lf['translation_needed_decision']}` | `{', '.join(lf['recommended_roles']) or '-'}` | {lf['korean_vs_english_delta_notes'] or '-'} |"
+        )
+
+    lines += ["", "### `llmswitch_gaps`", ""]
     if not report["llmswitch_gaps"]:
         lines.append("- 발견된 gap 없음")
     else:
@@ -2630,7 +2875,12 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"- **[{gap['severity']}] {gap['area']}**: {gap['finding']} ({gap['evidence']}) → {gap['suggested_change']}"
             )
-    lines += ["", "## 상세 JSON", "", "전체 실측 데이터는 같은 폴더의 `probe-results.json`에 있습니다.", ""]
+    lines += [
+        "",
+        "---",
+        "이 보고서는 Stage 2(`02-harness-design-prompt.md`) 단독 입력으로도 하네스와 `config.toml` 설계가 가능하도록 요약되었습니다.",
+        "",
+    ]
     return "\n".join(lines)
 
 
@@ -2684,15 +2934,30 @@ async def execute_probe(config: ProbeConfig) -> int:
             LOGGER.warning("No available target models selected for probing.")
 
         anthropic_supported = bool(report["endpoints"]["messages"]["supported"])
+        chars_per_token_by_alias: dict[str, float] = {alias: 4.0 for alias in selected_aliases}
         for alias in selected_aliases:
             model_record = report["models"][alias]
+
+            async def run_p1(rec: dict[str, Any] = model_record, alias_name: str = alias) -> None:
+                chars_per_token_by_alias[alias_name] = await run_phase_1_for_model(client, config, rec)
+
             for phase_num, runner in (
-                (1, lambda rec=model_record: run_phase_1_for_model(client, config, rec)),
+                (1, run_p1),
                 (2, lambda rec=model_record: run_phase_2_for_model(client, config, rec, anthropic_supported)),
                 (3, lambda rec=model_record: run_phase_3_for_model(client, config, rec)),
                 (4, lambda rec=model_record: run_phase_4_for_model(client, config, rec)),
-                (5, lambda rec=model_record: run_phase_5_for_model(client, config, rec)),
-                (6, lambda rec=model_record: run_phase_6_for_model(client, config, rec, report)),
+                (
+                    5,
+                    lambda rec=model_record, alias_name=alias: run_phase_5_for_model(
+                        client, config, rec, chars_per_token_by_alias[alias_name]
+                    ),
+                ),
+                (
+                    6,
+                    lambda rec=model_record, alias_name=alias: run_phase_6_for_model(
+                        client, config, rec, report, chars_per_token_by_alias[alias_name]
+                    ),
+                ),
                 (7, lambda a=alias, rec=model_record: run_phase_7_for_model(client, config, a, rec)),
             ):
                 key = f"phase_{phase_num}:{alias}"
@@ -2704,15 +2969,16 @@ async def execute_probe(config: ProbeConfig) -> int:
 
         if 8 in config.phases:
             report["llmswitch_gaps"] = synthesize_llmswitch_gaps(report)
-            markdown_text = render_markdown_report(report)
-            json_text = json.dumps(report, ensure_ascii=False, indent=2)
-            passed, issues = run_redaction_scan([json_text, markdown_text], config)
+            prelim_markdown = render_markdown_report(report)
+            prelim_json = json.dumps(report, ensure_ascii=False, indent=2)
+            passed, issues = run_redaction_scan([prelim_json, prelim_markdown], config)
             report["redaction_check"]["passed"] = passed
             if not passed:
                 LOGGER.error("Redaction check failed on patterns: %s", ", ".join(issues))
+            final_markdown = render_markdown_report(report)
             final_json = json.dumps(report, ensure_ascii=False, indent=2)
             atomic_write_text(config.output_dir / "probe-results.json", final_json)
-            atomic_write_text(config.output_dir / "probe-report.md", markdown_text)
+            atomic_write_text(config.output_dir / "probe-report.md", final_markdown)
             completed.add("phase_8")
             save_checkpoint(config.output_dir, {"completed": sorted(completed), "data": report})
             LOGGER.info("Wrote reports to %s (redaction_passed=%s)", config.output_dir, passed)
