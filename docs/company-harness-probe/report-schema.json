@@ -1,0 +1,459 @@
+{
+  "schema_version": "1.0",
+  "meta": {
+    "measured_at": "YYYY-MM-DDTHH:MM:SS+09:00",
+    "client_os": "Windows 11 | Linux",
+    "python_version": "3.14.x",
+    "llmswitch_version": "0.1.0",
+    "run_mode": "quick | full",
+    "server_fingerprint": {
+      "backend_type": "vLLM | SGLang | LiteLLM | OpenAI-compatible-gateway | unknown",
+      "evidence": "응답 헤더/에러 형식/모델 메타데이터 근거 (실제 URL/IP/키 금지)",
+      "proxy_or_no_proxy_notes": "사내 프록시 우회(NO_PROXY) 필요 여부 및 비고",
+      "tls_notes": "사내 인증서/HTTP 여부 비고",
+      "base_url_placeholder": "<COMPANY_BASE_URL>",
+      "api_key_env_name": "<ENV:LLMSWITCH_COMPANY_KEY>"
+    }
+  },
+  "endpoints": {
+    "models": {
+      "path": "/v1/models",
+      "http_status": 200,
+      "supported": true,
+      "context_field_name": "max_model_len | context_length | context_window | max_context_length | none",
+      "notes": ""
+    },
+    "chat_completions": {
+      "path": "/v1/chat/completions",
+      "http_status": 200,
+      "supported": true,
+      "sse_format": "standard | non-standard | untested",
+      "stream_include_usage": true,
+      "idle_or_gateway_timeout_s": null,
+      "notes": ""
+    },
+    "responses": {
+      "path": "/v1/responses",
+      "http_status": null,
+      "supported": false,
+      "notes": ""
+    },
+    "messages": {
+      "path": "/v1/messages",
+      "http_status": null,
+      "supported": false,
+      "mode_for_llmswitch": "native | convert | untested",
+      "notes": ""
+    },
+    "messages_count_tokens": {
+      "path": "/v1/messages/count_tokens",
+      "http_status": null,
+      "supported": false,
+      "notes": ""
+    }
+  },
+  "models": {
+    "nemotron": {
+      "display_name": "NVIDIA Nemotron 3.5 Super VL",
+      "model_id": "<ACTUAL_MODEL_ID_OR_MISSING>",
+      "available": true,
+      "advertised_context": null,
+      "limits": {
+        "status": "measured | advertised_only | untested",
+        "effective_max_input_tokens": null,
+        "max_output_tokens_param": "max_tokens | max_completion_tokens | both | untested",
+        "effective_max_output_tokens": null,
+        "input_plus_output_coupled": null,
+        "http_payload_limit_bytes": null,
+        "overflow_http_status": null,
+        "overflow_error_pattern": "",
+        "hermes_64k_feasible": null,
+        "notes": ""
+      },
+      "thinking": {
+        "server_default": "off | on | partial | unknown",
+        "can_enable": null,
+        "can_disable": null,
+        "hard_locked": null,
+        "working_switches": [
+          {
+            "style": "default | effort | template | custom",
+            "param_payload": {},
+            "accepted_http": 200,
+            "prompt_tokens_delta": null,
+            "observed_reasoning_tokens_median": null,
+            "accuracy": "0/0",
+            "truncation_count": 0,
+            "latency_s_median": null,
+            "verdict": "obeyed | accepted_but_ignored | rejected | error"
+          }
+        ],
+        "distinct_levels_obeyed": [],
+        "recommended_llmswitch_thinking_style": "effort | template | custom_needed",
+        "recommended_llmswitch_thinking_level": "off | low | medium | high | default",
+        "reasoning_output_channel": "reasoning_content | reasoning | inline_think_tag | inline_channel_tag | hidden | none",
+        "multiturn_reasoning_history_compat": "preserve | strip_required | untested",
+        "anthropic_endpoint_thinking_notes": ""
+      },
+      "sampling": {
+        "inferred_default_determinism": "deterministic | stochastic | untested",
+        "unique_outputs_out_of_n": "0/0",
+        "accepted_params": {
+          "temperature": "accepted | rejected_4xx | ignored | untested",
+          "top_p": "accepted | rejected_4xx | ignored | untested",
+          "top_k": "accepted | rejected_4xx | ignored | untested",
+          "min_p": "accepted | rejected_4xx | ignored | untested",
+          "presence_penalty": "accepted | rejected_4xx | ignored | untested",
+          "frequency_penalty": "accepted | rejected_4xx | ignored | untested",
+          "repetition_penalty": "accepted | rejected_4xx | ignored | untested",
+          "seed": "accepted | rejected_4xx | ignored | untested",
+          "stop": "accepted | rejected_4xx | ignored | untested"
+        },
+        "temperature_thinking_grid": [
+          {
+            "thinking": "off | low | medium | high",
+            "temperature": 0.0,
+            "json_or_code_determinism": "0/0",
+            "accuracy": "0/0",
+            "loop_or_repetition_detected": false,
+            "truncation_count": 0,
+            "latency_s_median": null,
+            "notes": ""
+          }
+        ],
+        "recommended_profiles": {
+          "coding_tool": {},
+          "planning_reasoning": {},
+          "review": {},
+          "quick_classify": {},
+          "compact_translate": {}
+        }
+      },
+      "tool_calling": {
+        "single_call_pass_rate": "0/0",
+        "parallel_tool_calls_supported": null,
+        "tool_choice_support": {
+          "auto": "accepted | rejected | ignored | untested",
+          "required": "accepted | rejected | ignored | untested",
+          "none": "accepted | rejected | ignored | untested",
+          "named": "accepted | rejected | ignored | untested"
+        },
+        "strict_json_schema_supported": null,
+        "response_format_json_object_supported": null,
+        "thinking_on_tool_call_integrity": "clean | raw_tag_leak | broken_args | n_a",
+        "multiturn_tool_loop_ok": null,
+        "role_quirks": {
+          "developer_role_ok": null,
+          "multi_system_ok": null,
+          "notes": ""
+        },
+        "vision_supported": "true | false | untested"
+      },
+      "long_context": {
+        "scaling_curve": [
+          {
+            "input_tokens": 0,
+            "ttft_ms": null,
+            "prefill_tps": null,
+            "decode_tps": null,
+            "needle_start_ok": null,
+            "needle_middle_ok": null,
+            "needle_end_ok": null,
+            "status": "ok | slow | degraded | error"
+          }
+        ],
+        "effective_context_ceiling": null,
+        "compaction_fidelity": {
+          "headings_preserved": null,
+          "facts_preserved": "0/0",
+          "latency_ms": null,
+          "notes": ""
+        }
+      },
+      "performance_and_concurrency": {
+        "baseline_ttft_ms_p50": {
+          "thinking_off": null,
+          "thinking_on": null
+        },
+        "baseline_decode_tps_p50": {
+          "thinking_off": null,
+          "thinking_on": null
+        },
+        "prefix_caching": {
+          "detected": null,
+          "cold_ttft_ms": null,
+          "warm_ttft_ms": null,
+          "cached_tokens_reported": null
+        },
+        "concurrency_ramp": [
+          {
+            "parallel": 1,
+            "success_count": 0,
+            "error_429_count": 0,
+            "error_5xx_count": 0,
+            "ttft_p50_ms": null,
+            "ttft_p95_ms": null,
+            "total_tps": null
+          }
+        ],
+        "safe_parallel_limit": null,
+        "rate_limit_headers": {}
+      },
+      "language_and_role_fit": {
+        "korean_instruction_compliance": "pass | partial | fail | untested",
+        "korean_vs_english_delta_notes": "",
+        "translation_needed_decision": "true | false | conditional",
+        "translator_candidate_score": {
+          "latency_s_total": null,
+          "accuracy_notes": ""
+        },
+        "recommended_roles": []
+      }
+    },
+    "inkling": {
+      "display_name": "Inkling 2 Small",
+      "model_id": "<ACTUAL_MODEL_ID_OR_MISSING>",
+      "available": true,
+      "advertised_context": null,
+      "limits": {
+        "status": "measured | advertised_only | untested",
+        "effective_max_input_tokens": null,
+        "max_output_tokens_param": "max_tokens | max_completion_tokens | both | untested",
+        "effective_max_output_tokens": null,
+        "input_plus_output_coupled": null,
+        "http_payload_limit_bytes": null,
+        "overflow_http_status": null,
+        "overflow_error_pattern": "",
+        "hermes_64k_feasible": null,
+        "notes": ""
+      },
+      "thinking": {
+        "server_default": "off | on | partial | unknown",
+        "can_enable": null,
+        "can_disable": null,
+        "hard_locked": null,
+        "working_switches": [],
+        "distinct_levels_obeyed": [],
+        "recommended_llmswitch_thinking_style": "effort | template | custom_needed",
+        "recommended_llmswitch_thinking_level": "off | low | medium | high | default",
+        "reasoning_output_channel": "reasoning_content | reasoning | inline_think_tag | inline_channel_tag | hidden | none",
+        "multiturn_reasoning_history_compat": "preserve | strip_required | untested",
+        "anthropic_endpoint_thinking_notes": ""
+      },
+      "sampling": {
+        "inferred_default_determinism": "deterministic | stochastic | untested",
+        "unique_outputs_out_of_n": "0/0",
+        "accepted_params": {
+          "temperature": "untested",
+          "top_p": "untested",
+          "top_k": "untested",
+          "min_p": "untested",
+          "presence_penalty": "untested",
+          "frequency_penalty": "untested",
+          "repetition_penalty": "untested",
+          "seed": "untested",
+          "stop": "untested"
+        },
+        "temperature_thinking_grid": [],
+        "recommended_profiles": {
+          "coding_tool": {},
+          "planning_reasoning": {},
+          "review": {},
+          "quick_classify": {},
+          "compact_translate": {}
+        }
+      },
+      "tool_calling": {
+        "single_call_pass_rate": "0/0",
+        "parallel_tool_calls_supported": null,
+        "tool_choice_support": {
+          "auto": "untested",
+          "required": "untested",
+          "none": "untested",
+          "named": "untested"
+        },
+        "strict_json_schema_supported": null,
+        "response_format_json_object_supported": null,
+        "thinking_on_tool_call_integrity": "clean | raw_tag_leak | broken_args | n_a",
+        "multiturn_tool_loop_ok": null,
+        "role_quirks": {
+          "developer_role_ok": null,
+          "multi_system_ok": null,
+          "notes": ""
+        },
+        "vision_supported": "true | false | untested"
+      },
+      "long_context": {
+        "scaling_curve": [],
+        "effective_context_ceiling": null,
+        "compaction_fidelity": {
+          "headings_preserved": null,
+          "facts_preserved": "0/0",
+          "latency_ms": null,
+          "notes": ""
+        }
+      },
+      "performance_and_concurrency": {
+        "baseline_ttft_ms_p50": {
+          "thinking_off": null,
+          "thinking_on": null
+        },
+        "baseline_decode_tps_p50": {
+          "thinking_off": null,
+          "thinking_on": null
+        },
+        "prefix_caching": {
+          "detected": null,
+          "cold_ttft_ms": null,
+          "warm_ttft_ms": null,
+          "cached_tokens_reported": null
+        },
+        "concurrency_ramp": [],
+        "safe_parallel_limit": null,
+        "rate_limit_headers": {}
+      },
+      "language_and_role_fit": {
+        "korean_instruction_compliance": "pass | partial | fail | untested",
+        "korean_vs_english_delta_notes": "",
+        "translation_needed_decision": "true | false | conditional",
+        "translator_candidate_score": {
+          "latency_s_total": null,
+          "accuracy_notes": ""
+        },
+        "recommended_roles": []
+      }
+    },
+    "gemma": {
+      "display_name": "gemma-4-26B",
+      "model_id": "<ACTUAL_MODEL_ID_OR_MISSING>",
+      "available": true,
+      "advertised_context": null,
+      "limits": {
+        "status": "measured | advertised_only | untested",
+        "effective_max_input_tokens": null,
+        "max_output_tokens_param": "max_tokens | max_completion_tokens | both | untested",
+        "effective_max_output_tokens": null,
+        "input_plus_output_coupled": null,
+        "http_payload_limit_bytes": null,
+        "overflow_http_status": null,
+        "overflow_error_pattern": "",
+        "hermes_64k_feasible": null,
+        "notes": ""
+      },
+      "thinking": {
+        "server_default": "off | on | partial | unknown",
+        "can_enable": null,
+        "can_disable": null,
+        "hard_locked": null,
+        "working_switches": [],
+        "distinct_levels_obeyed": [],
+        "recommended_llmswitch_thinking_style": "effort | template | custom_needed",
+        "recommended_llmswitch_thinking_level": "off | low | medium | high | default",
+        "reasoning_output_channel": "reasoning_content | reasoning | inline_think_tag | inline_channel_tag | hidden | none",
+        "multiturn_reasoning_history_compat": "preserve | strip_required | untested",
+        "anthropic_endpoint_thinking_notes": ""
+      },
+      "sampling": {
+        "inferred_default_determinism": "deterministic | stochastic | untested",
+        "unique_outputs_out_of_n": "0/0",
+        "accepted_params": {
+          "temperature": "untested",
+          "top_p": "untested",
+          "top_k": "untested",
+          "min_p": "untested",
+          "presence_penalty": "untested",
+          "frequency_penalty": "untested",
+          "repetition_penalty": "untested",
+          "seed": "untested",
+          "stop": "untested"
+        },
+        "temperature_thinking_grid": [],
+        "recommended_profiles": {
+          "coding_tool": {},
+          "planning_reasoning": {},
+          "review": {},
+          "quick_classify": {},
+          "compact_translate": {}
+        }
+      },
+      "tool_calling": {
+        "single_call_pass_rate": "0/0",
+        "parallel_tool_calls_supported": null,
+        "tool_choice_support": {
+          "auto": "untested",
+          "required": "untested",
+          "none": "untested",
+          "named": "untested"
+        },
+        "strict_json_schema_supported": null,
+        "response_format_json_object_supported": null,
+        "thinking_on_tool_call_integrity": "clean | raw_tag_leak | broken_args | n_a",
+        "multiturn_tool_loop_ok": null,
+        "role_quirks": {
+          "developer_role_ok": null,
+          "multi_system_ok": null,
+          "notes": ""
+        },
+        "vision_supported": "true | false | untested"
+      },
+      "long_context": {
+        "scaling_curve": [],
+        "effective_context_ceiling": null,
+        "compaction_fidelity": {
+          "headings_preserved": null,
+          "facts_preserved": "0/0",
+          "latency_ms": null,
+          "notes": ""
+        }
+      },
+      "performance_and_concurrency": {
+        "baseline_ttft_ms_p50": {
+          "thinking_off": null,
+          "thinking_on": null
+        },
+        "baseline_decode_tps_p50": {
+          "thinking_off": null,
+          "thinking_on": null
+        },
+        "prefix_caching": {
+          "detected": null,
+          "cold_ttft_ms": null,
+          "warm_ttft_ms": null,
+          "cached_tokens_reported": null
+        },
+        "concurrency_ramp": [],
+        "safe_parallel_limit": null,
+        "rate_limit_headers": {}
+      },
+      "language_and_role_fit": {
+        "korean_instruction_compliance": "pass | partial | fail | untested",
+        "korean_vs_english_delta_notes": "",
+        "translation_needed_decision": "true | false | conditional",
+        "translator_candidate_score": {
+          "latency_s_total": null,
+          "accuracy_notes": ""
+        },
+        "recommended_roles": []
+      }
+    }
+  },
+  "extra_models": [],
+  "llmswitch_gaps": [
+    {
+      "area": "thinking | sampling | overflow | anthropic | tool_calling | concurrency | timeout",
+      "severity": "blocker | high | medium | low",
+      "finding": "실측에서 발견된 현재 llmswitch 미지원/불일치 동작",
+      "evidence": "HTTP 상태 코드, 파라미터명, 관찰 수치 등",
+      "suggested_change": "config.toml 또는 코드 수정 방향"
+    }
+  ],
+  "redaction_check": {
+    "passed": false,
+    "checked_patterns": [
+      "api_key_or_bearer_token",
+      "internal_ip_and_hostname",
+      "authorization_and_x_api_key_headers",
+      "raw_company_base_url"
+    ]
+  }
+}
