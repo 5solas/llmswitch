@@ -149,6 +149,38 @@
         },
         "vision_supported": "true | false | untested"
       },
+      "agent_harness_fit": {
+        "multi_tool_scaling": {
+          "tool_count_tested": 20,
+          "selection_accuracy": "0/0",
+          "valid_args_rate": "0/0",
+          "wrong_tool_or_hallucinated_name_count": 0,
+          "notes": ""
+        },
+        "code_edit_formats": {
+          "search_replace": {
+            "pass_rate": "0/0",
+            "exact_match_rate": "0/0",
+            "notes": ""
+          },
+          "unified_diff": {
+            "pass_rate": "0/0",
+            "applies_cleanly_rate": "0/0",
+            "notes": ""
+          },
+          "line_range_edit": {
+            "pass_rate": "0/0",
+            "notes": ""
+          },
+          "recommended_edit_format": "search_replace | unified_diff | line_range_edit | full_file"
+        },
+        "error_recovery_and_stop": {
+          "permission_denial_behavior": "adapts_or_reports | retries_same_call | ignores_denial | untested",
+          "tool_error_recovery_rate": "0/0",
+          "premature_stop_or_hallucinated_success": null,
+          "notes": ""
+        }
+      },
       "long_context": {
         "scaling_curve": [
           {
@@ -283,6 +315,38 @@
         },
         "vision_supported": "true | false | untested"
       },
+      "agent_harness_fit": {
+        "multi_tool_scaling": {
+          "tool_count_tested": 20,
+          "selection_accuracy": "0/0",
+          "valid_args_rate": "0/0",
+          "wrong_tool_or_hallucinated_name_count": 0,
+          "notes": ""
+        },
+        "code_edit_formats": {
+          "search_replace": {
+            "pass_rate": "0/0",
+            "exact_match_rate": "0/0",
+            "notes": ""
+          },
+          "unified_diff": {
+            "pass_rate": "0/0",
+            "applies_cleanly_rate": "0/0",
+            "notes": ""
+          },
+          "line_range_edit": {
+            "pass_rate": "0/0",
+            "notes": ""
+          },
+          "recommended_edit_format": "search_replace | unified_diff | line_range_edit | full_file"
+        },
+        "error_recovery_and_stop": {
+          "permission_denial_behavior": "adapts_or_reports | retries_same_call | ignores_denial | untested",
+          "tool_error_recovery_rate": "0/0",
+          "premature_stop_or_hallucinated_success": null,
+          "notes": ""
+        }
+      },
       "long_context": {
         "scaling_curve": [],
         "effective_context_ceiling": null,
@@ -396,6 +460,38 @@
         },
         "vision_supported": "true | false | untested"
       },
+      "agent_harness_fit": {
+        "multi_tool_scaling": {
+          "tool_count_tested": 20,
+          "selection_accuracy": "0/0",
+          "valid_args_rate": "0/0",
+          "wrong_tool_or_hallucinated_name_count": 0,
+          "notes": ""
+        },
+        "code_edit_formats": {
+          "search_replace": {
+            "pass_rate": "0/0",
+            "exact_match_rate": "0/0",
+            "notes": ""
+          },
+          "unified_diff": {
+            "pass_rate": "0/0",
+            "applies_cleanly_rate": "0/0",
+            "notes": ""
+          },
+          "line_range_edit": {
+            "pass_rate": "0/0",
+            "notes": ""
+          },
+          "recommended_edit_format": "search_replace | unified_diff | line_range_edit | full_file"
+        },
+        "error_recovery_and_stop": {
+          "permission_denial_behavior": "adapts_or_reports | retries_same_call | ignores_denial | untested",
+          "tool_error_recovery_rate": "0/0",
+          "premature_stop_or_hallucinated_success": null,
+          "notes": ""
+        }
+      },
       "long_context": {
         "scaling_curve": [],
         "effective_context_ceiling": null,
@@ -440,7 +536,7 @@
   "extra_models": [],
   "llmswitch_gaps": [
     {
-      "area": "thinking | sampling | overflow | anthropic | tool_calling | concurrency | timeout",
+      "area": "thinking | sampling | overflow | anthropic | tool_calling | agent_harness_fit | concurrency | timeout",
       "severity": "blocker | high | medium | low",
       "finding": "실측에서 발견된 현재 llmswitch 미지원/불일치 동작",
       "evidence": "HTTP 상태 코드, 파라미터명, 관찰 수치 등",

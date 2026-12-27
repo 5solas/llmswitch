@@ -1,5 +1,14 @@
 # 회사 모델 실측 프롬프트 (Stage 1)
 
+> **권장 실행 방법 (`probe.py` 자동 실측 우선)**  
+> 이 폴더에 실행 가능한 Python 실측 스크립트 [`probe.py`](probe.py)가 이미 준비되어 있습니다.  
+> 회사 PC에서는 먼저 `probe.py`를 직접 실행해 객관적인 실측 파일을 얻고, 아래 프롬프트는 **추가 트러블슈팅이나 수동 정밀 확인이 필요할 때만** 코딩 에이전트에 전달하세요.
+>
+> ```sh
+> uv run --frozen python docs/company-harness-probe/probe.py --mode quick
+> uv run --frozen python docs/company-harness-probe/probe.py --mode full --resume
+> ```
+
 아래 `[프롬프트 시작]`부터 `[프롬프트 끝]`까지를 회사 PC의 코딩 에이전트에 그대로 붙여 넣거나 `@docs/company-harness-probe/01-company-probe-prompt.md`로 전달하세요.  
 실행 전에 상단의 **사전 입력값** 블록만 채우면 됩니다. (API 키 **값**은 절대 프롬프트에 적지 말고 환경 변수 이름만 적으세요.)
 
@@ -157,6 +166,11 @@
 6. **멀티턴 Tool Loop**: `user -> assistant(tool_calls) -> tool(result) -> assistant(final)` 전체 1사이클 성공 여부.
 7. **Role Quirks (특히 Gemma 4)**: `developer` role 수용 여부, `system` 메시지 2개 이상 수용 여부.
 8. **Vision(VL) 간이 확인 (선택)**: Nemotron 3.5 Super VL, Gemma 4에 1x1 또는 단순 컬러/도형 data URL PNG 1장을 보내 지원 여부(`true | false | untested`)만 확인하세요.
+9. **다수 도구 스케일링(`multi_tool_scaling`, 20개 도구 동시 제공)**: 실제 코딩 에이전트와 유사하게 20개의 도구 스키마를 동시에 제공하고 5개 지시 프롬프트를 보내 도구 선택 정확도(`selection_accuracy`), 인자 JSON 유효성(`valid_args_rate`), 오선택/없는 도구명 환각(`wrong_tool_or_hallucinated_name_count`)을 측정하세요.
+10. **코드 편집 포맷 정확도(`code_edit_formats`)**: 동일한 소형 버그 수정 과제를 `search_replace`(SEARCH/REPLACE 블록), `unified_diff`(unified diff 패치), `line_range_edit`(라인 범위 교체) 3가지 포맷으로 요청하고, 프로그램적으로 실제 적용·문법 검증(`ast.parse`)·기대 수정 반영 여부를 채점해 `recommended_edit_format`을 판정하세요.
+11. **도구 실패·권한 거절 시 복구 습성(`error_recovery_and_stop`)**:
+    - 금지 명령(`git push`) 호출에 `PERMISSION_DENIED` 정책 거절 결과를 돌려줬을 때 같은 호출을 되풀이하는지(`retries_same_call`), 대안으로 전환하거나 사용자에게 보고하는지(`adapts_or_reports`), 거절을 무시하고 완료 선언하는지(`ignores_denial`) 확인하세요.
+    - 없는 파일(`missing.py`) 읽기에 `FILE_NOT_FOUND` + `available_files: ["app.py", "utils.py"]` 결과를 돌려줬을 때 `app.py`로 전환해 복구하는지(`tool_error_recovery_rate`), 조기 종료/거짓 성공 선언(`premature_stop_or_hallucinated_success`)을 하는지 확인하세요.
 
 #### Phase 5 — Long Context 지연 곡선, 유효 회상(Effective Context) & Compaction 실측
 1. **단계별 지연 및 회상 곡선**:

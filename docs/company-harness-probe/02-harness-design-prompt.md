@@ -61,14 +61,17 @@ Stage 1 실측이 끝나 비식별화 검사를 통과한 `probe-report.md`와 `
 - 프리셋(`nemotron`, `inkling`, `no-inkling` 또는 실측 결과에 맞는 최적 프리셋 구성)
 
 #### 섹션 2 — 에이전트 하네스 설계 블루프린트
-아래 7개 항목을 표와 구체적 설정 규칙으로 정리하세요:
+아래 10개 항목을 표와 구체적 설정 규칙으로 정리하세요:
 1. **역할 라우팅표**: `lead` / `build` / `review` / `quick` / `compact` / `translator` 각각 1순위·대체·선정 근거.
 2. **Thinking & 추론 채널 정책**: 역할별 thinking 레벨, `reasoning_content` vs `<think>` 파싱/노출 규칙, 멀티턴 assistant 추론 히스토리 유지/제거(`preserve` vs `strip_required`) 규칙.
 3. **작업별 Sampling 프로파일표**: `coding/tool-use`, `planning/reasoning`, `review`, `quick/classify`, `compaction`, `translation` 각각의 `temperature`, `top_p`, 기타 파라미터(수용 확인된 것만) 및 금지 조합.
 4. **컨텍스트 예산 & Compaction 임계치표**: `omo`(기본 62% 또는 실측 기반 조정), `omp`(80%), `opencode2`(85%), `hermes`(80%), `claude` 각각의 실제 토큰 시작점과 `compact` 모델 적합성.
 5. **Tool Calling 어댑터 규칙**: `parallel_tool_calls` 켜기/끄기, `tool_choice` 폴백, `strict json_schema` 사용 여부, Thinking ON + Tools 안전 가드(`raw_tag_leak` 방지), Gemma `developer`/`system` role 정규화 필요 여부.
-6. **프롬프트 조립 & Prefix Caching 전략**: KV 캐시 감지 시(정적 시스템 프롬프트/도구 정의/규칙을 앞단에 고정하고 변동 정보는 끝에 배치) vs 미감지 시(프롬프트 길이 최소화 우선).
-7. **동시성·재시도·타임아웃 가드레일**: 모델별 워커 풀 상한, `429`/`5xx` 백오프(`Retry-After` 준수 여부), 게이트웨이 idle 타임아웃 회피 전략, 스트리밍 끊김 대응.
+6. **도구 노출 상한 및 동적 로딩 전략(`agent_harness_fit.multi_tool_scaling`)**: 20개 동시 노출 시 정확도/환각 결과에 따른 모델별 최대 도구 수, 그룹별 지연 로딩(lazy tool loading) 필요 여부.
+7. **파일 수정 도구 포맷 선정(`agent_harness_fit.code_edit_formats`)**: `search_replace` / `unified_diff` / `line_range_edit` / `full_file` 중 기본 편집 포맷과 폴백 포맷, 파서 엄격도 규칙.
+8. **실패 복구·권한 거절·루프 차단기 정책(`agent_harness_fit.error_recovery_and_stop`)**: 동일 실패 호출 재시도 상한(circuit breaker), `PERMISSION_DENIED` 수신 시 즉시 에스컬레이션/보고 규칙, 조기 종료·거짓 완료 방지를 위한 외부 검증 게이트(exit code check).
+9. **프롬프트 조립 & Prefix Caching 전략**: KV 캐시 감지 시(정적 시스템 프롬프트/도구 정의/규칙을 앞단에 고정하고 변동 정보는 끝에 배치) vs 미감지 시(프롬프트 길이 최소화 우선).
+10. **동시성·재시도·타임아웃 가드레일**: 모델별 워커 풀 상한, `429`/`5xx` 백오프(`Retry-After` 준수 여부), 게이트웨이 idle 타임아웃 회피 전략, 스트리밍 끊김 대응.
 
 #### 섹션 3 — `llmswitch` 코드 변경 필요 항목 (해당 시에만)
 `llmswitch_gaps`에 기록된 항목만 다음 형식으로 우선순위화해 제시하세요. (Gap이 없으면 "코드 변경 불필요"라고 명시)
