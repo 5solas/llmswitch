@@ -38,7 +38,6 @@ if str(REPO_ROOT) not in sys.path:
 from llmswitch import __version__ as LLMSWITCH_VERSION  # noqa: E402
 from llmswitch import winenv  # noqa: E402
 from llmswitch.config import (  # noqa: E402
-    DEFAULT_OUTPUT,
     HERMES_MINIMUM_CONTEXT,
     Provider,
     default_config_path,
@@ -60,6 +59,7 @@ DISPLAY_NAMES: dict[str, str] = {
     "inkling": "Inkling 2 Small",
     "gemma": "gemma-4-26B",
 }
+DEFAULT_OUTPUT_TOKENS = 16384
 CONTEXT_KEYS = ("max_model_len", "context_length", "context_window", "max_context_length")
 RATE_LIMIT_HEADER_PREFIXES = ("x-ratelimit-", "ratelimit-", "retry-after")
 SAFE_FINGERPRINT_HEADERS = ("server", "x-powered-by", "x-vllm-version", "via")
@@ -1346,7 +1346,7 @@ async def run_phase_1_for_model(
         )
         limits["input_plus_output_coupled"] = not coupled_resp.ok and coupled_resp.status in (400, 422)
 
-    recommended_output = min(accepted_output or DEFAULT_OUTPUT, 65536)
+    recommended_output = min(accepted_output or DEFAULT_OUTPUT_TOKENS, 65536)
     effective_context = low_ok or (advertised or 0)
     if effective_context > 0:
         told = (effective_context - recommended_output) * 95 // 100
