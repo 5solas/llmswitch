@@ -36,7 +36,7 @@ class BuildTests(OmoCase):
         settings = self.installed(SETTINGS)
         for name in ("nemotron", "inkling"):  # called by their own names; the samples show the roles
             self.assertEqual(
-                settings["compaction"]["modelOverrides"].pop("llmswitch/" + name), {"reserveTokens": 372622}
+                settings["compaction"]["modelOverrides"].pop("llmswitch/" + name), {"reserveTokens": 372733}
             )
         self.assertEqual(settings, jsonc.loads((SAMPLES / "agent/settings.json").read_text("utf-8")))
         provider = self.installed(MODELS)["providers"]["llmswitch"]
@@ -56,14 +56,13 @@ class BuildTests(OmoCase):
     def test_shortening_starts_before_omo_would_drop_what_the_model_cannot_take(self) -> None:
         self.install(build)
         names = [name for name, length in LENGTHS.items() if length == LONG]  # the short ones start early enough
-        self.assertEqual(self.reserves(), dict.fromkeys(names, LONG - LONG * 62 // 100))
-        self.assertLess(LONG * 62 // 100 - 20_000, LONG * 60 // 100)  # all but the newest part goes to the summary
+        # omo hands 60 % to the model that sums up and keeps the newest 20,000 tokens out of it: nothing is lost.
+        self.assertEqual(self.reserves(), dict.fromkeys(names, LONG - LONG * 60 // 100 - 19_500))
         presets = {name: {**preset, "compact": "gemma"} for name, preset in self.cfg.presets.items()}
         self.cfg = replace(self.cfg, presets=presets)
         self.install(build)
-        start = SHORT * 62 // 100
-        wanted = {name: LENGTHS[name] - start for name in LENGTHS} | {"compact": SHORT - start}
-        self.assertEqual(self.reserves(), wanted)
+        start = SHORT * 60 // 100 + 19_500
+        self.assertEqual(self.reserves(), {name: LENGTHS[name] - start for name in names if name != "compact"})
         self.assert_idempotent(build)
 
     def test_short_models_keep_the_room_omo_needs_to_start(self) -> None:
@@ -76,7 +75,18 @@ class BuildTests(OmoCase):
         presets = {name: {**preset, "compact": "gemma"} for name, preset in self.cfg.presets.items()}
         self.cfg = replace(self.cfg, models=models, presets=presets)
         self.install(build)
-        self.assertEqual(self.reserves()["lead"], LONG - 64000)
+        self.assertEqual(self.reserves()["lead"], LONG - 16384 - 64_000)
+
+    def test_long_answers_leave_room_before_the_shortening(self) -> None:
+        """Seen with omo 5.1.164: 204800 with answers of 65536 was 16,227 tokens short, and it refused to start."""
+        long = {name: replace(self.cfg.models[name], context=204800, output=65536) for name in ("nemotron", "inkling")}
+        self.cfg = replace(self.cfg, models=self.cfg.models | long)
+        self.install(build)
+        self.assertEqual(self.reserves(), {})  # its usual start, 70 %, is early enough here
+        long["inkling"] = replace(long["inkling"], context=1048576)  # called by its own name; "compact" is shorter
+        self.cfg = replace(self.cfg, models=self.cfg.models | long)
+        self.install(build)
+        self.assertEqual(self.reserves(), {"inkling": 933888 - 65536 - 64_000})
 
     def test_own_settings_about_shortening_are_kept(self) -> None:
         own = {"keepRecentTokens": 9000, "model": "openai/x", "modelOverrides": {"a/b": {"reserveTokens": 7}}}

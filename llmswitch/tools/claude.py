@@ -12,11 +12,12 @@ import shlex
 import sys
 from pathlib import Path
 
-from llmswitch.config import Config, role_context
+from llmswitch.config import Config
 from llmswitch.errors import InstallError
 from llmswitch.install import files
 from llmswitch.install.apply import KIND_FILE, Change
 from llmswitch.tools import relay_url
+from llmswitch.tools.modelrefs import relay_models
 
 MARK = "Made by llmswitch"  # only files with this text are replaced
 CLAUDE = "claude-local"
@@ -63,7 +64,8 @@ def routes(cfg: Config, home: Path) -> list[tuple[str, bool]]:
 def _variables(cfg: Config) -> dict[str, str]:
     # One length for the whole program, so that of the models with long work. The relay hands a question that is too
     # long for "quick" to a longer model.
-    context = str(min(role_context(cfg, role) for role in ("lead", "build")))
+    models = [model for model in relay_models(cfg) if model.name in ("lead", "build")]
+    context = str(min(model.context for model in models))
     return {
         "ANTHROPIC_BASE_URL": relay_url("claude"),
         "ANTHROPIC_AUTH_TOKEN": "local",  # a placeholder; the relay needs no key
@@ -75,6 +77,7 @@ def _variables(cfg: Config) -> dict[str, str]:
         "CLAUDE_CODE_SUBAGENT_MODEL": "build",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": context,
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS": context,
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(min(model.output for model in models)),  # it asks for 32,000 without it
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     }

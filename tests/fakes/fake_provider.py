@@ -35,6 +35,7 @@ class FakeModel:
     tools_status: int = 200  # for chats that bring tools
     messages_status: int = 200
     first_delay_s: float = 0.0
+    longest_answer: int | None = None  # 400 for a request with more max_tokens
 
 
 @dataclass
@@ -207,6 +208,9 @@ def _handler(owner: FakeProvider) -> type[BaseHTTPRequestHandler]:
             status = model.tools_status if body.get("tools") else model.chat_status
             if status != 200:
                 self.reply(status, {"error": "refused"})
+                return
+            if model.longest_answer is not None and body.get("max_tokens", 0) > model.longest_answer:
+                self.reply(400, {"error": "max_tokens is too large"})
                 return
             template = body.get("chat_template_kwargs") or {}
             off = body.get("reasoning_effort") == "none" or template.get("enable_thinking") is False

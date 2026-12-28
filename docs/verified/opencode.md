@@ -3,6 +3,7 @@
 Checked 2026-12-17 on Windows 11 by running `opencode` against a loopback fake server that recorded path, model and
 body, in a throwaway home with a whitelisted environment (no provider keys) and a deny-all proxy for everything else.
 Items marked **(source)** were read in the bundled program, not exercised. Working sample: `samples/opencode.jsonc`.
+Its lengths belong to `output = 16384`; with the 65536 of `config.example.toml` they are 933,888 and 65,536.
 
 ## Where settings live
 
@@ -139,7 +140,7 @@ opencode run --agent build --format json --auto "$(cat task.txt)" < /dev/null
   `< /dev/null`.
 - Output: one JSON object per line. `type` is `step_start`, `text` (answer in `part.text`), `tool_use` (`part.tool`,
   `part.state.status`, `part.state.error`), `step_finish` (`part.tokens`), `retry` or `error` (`error.type`,
-  `error.message`). There is no single final result line; the answer is the last `text`.
+  `error.message`). There is no single final result line; the answer is the last `text`, or all of them in order when an answer was cut (`step_finish` with reason `length`).
 - `run` waits for background subagents before it ends.
 
 | Case | Exit |

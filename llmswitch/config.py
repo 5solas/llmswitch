@@ -26,6 +26,8 @@ PORT = 8791
 HOME_ENV = "LLMSWITCH_HOME"  # stands in for "~" (tests)
 CONFIG_ENV = "LLMSWITCH_CONFIG"  # path of config.toml
 MAX_PARALLEL = 512
+DEFAULT_OUTPUT = 16384  # tokens of one answer, the thinking included
+LONG_OUTPUT = 65536  # room for a long file and the thinking before it, where the context allows it
 MAX_TOKENS = 100_000_000  # far above every model; a longer number is a slip that could not even be shown
 
 # The keys each table may hold. Any other key is reported, so a typo is never silently ignored.
@@ -64,7 +66,7 @@ class ModelSpec:
     provider: Provider
     model_id: str
     context: int = 262144
-    output: int = 16384
+    output: int = DEFAULT_OUTPUT
     thinking: str = "default"
     thinking_style: str = "effort"
     translate: bool = False
@@ -205,6 +207,25 @@ def role_models(cfg: Config, role: str) -> list[ModelSpec]:
     return [cfg.models[name] for name in dict.fromkeys(preset[role] for preset in cfg.presets.values())]
 
 
+def role_mates(cfg: Config, name: str) -> list[ModelSpec]:
+    """The model itself and those that share a role with it: the tools are told one length for all of them."""
+    names = dict.fromkeys([name])
+    for role in ROLES:
+        shared = [spec.name for spec in role_models(cfg, role)]
+        if name in shared:
+            names |= dict.fromkeys(shared)
+    return [cfg.models[mate] for mate in names]
+
+
+def fitting_output(context: int) -> int:
+    """The longest answer that leaves the tools enough of ``context``.
+
+    omo is the strictest: it wants room for an answer, its own instructions and those of the project (30 KB were
+    tried) before the point where it shortens a conversation.
+    """
+    return max(DEFAULT_OUTPUT, context // 6)
+
+
 def role_context(cfg: Config, role: str) -> int:
     """Context length told to the tools for ``role``: safe whichever preset is used."""
     return _shared_context(role_models(cfg, role))
@@ -279,7 +300,7 @@ def _model(
         thinking=table.choice("thinking", THINKING_LEVELS, "default"),
         context=table.integer("context", 262144, 1, MAX_TOKENS),
         translate=table.flag("translate", False),
-        output=table.integer("output", 16384, 1, MAX_TOKENS),
+        output=table.integer("output", DEFAULT_OUTPUT, 1, MAX_TOKENS),
         thinking_style=table.choice("thinking_style", THINKING_STYLES, "effort"),
         parallel=table.integer("parallel", parallel, 1, MAX_PARALLEL),
         sampling=sampling,

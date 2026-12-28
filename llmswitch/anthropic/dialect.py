@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import replace
 from typing import Any
 
 from llmswitch import thinking
@@ -26,6 +27,7 @@ _VERSION = "2023-06-01"
 _SUFFIX_RE = re.compile(r"\[[^\[\]]*\]$")  # "lead[1m]": Claude Code notes the size of the context window like this
 _OUTPUT_TOKENS_RE = re.compile(rb'"output_tokens"\s*:\s*(\d+)')
 _STOP_REASON_RE = re.compile(rb'"stop_reason"\s*:\s*"')  # a quoted one inside a text would have backslashes
+_CUT_RE = re.compile(rb'"stop_reason"\s*:\s*"max_tokens"')
 _LAST_RE = re.compile(
     rb'^(?:event:\s*(?:message_stop|error)\s*$|data:\s*\{\s*"type"\s*:\s*"(?:message_stop|error)")', re.MULTILINE
 )
@@ -62,12 +64,13 @@ class AnthropicDialect:
     def request(self, body: dict[str, Any], spec: ModelSpec, key: str, sent: Mapping[str, str]) -> UpstreamRequest:
         out = thinking.apply_anthropic({**spec.sampling, **body}, spec)
         out["model"] = spec.model_id
+        limit = 0
         if isinstance(out.get("max_tokens"), int):
             limit = out["max_tokens"] = min(out["max_tokens"], spec.output)
             setting = out.get("thinking")
             if isinstance(setting, dict) and isinstance(setting.get("budget_tokens"), int):
                 out["thinking"] = {**setting, "budget_tokens": min(setting["budget_tokens"], limit - 1)}
-        return _post("/messages", out, spec, key, sent)
+        return replace(_post("/messages", out, spec, key, sent), limit=limit)
 
     def count_request(
         self, body: dict[str, Any], spec: ModelSpec, key: str, sent: Mapping[str, str]
@@ -121,6 +124,9 @@ class AnthropicDialect:
 
     def is_finished(self, data: bytes) -> bool:
         return _STOP_REASON_RE.search(data) is not None
+
+    def is_cut(self, data: bytes) -> bool:
+        return _CUT_RE.search(data) is not None
 
     def ends_in_error(self, data: bytes) -> bool:
         return _ERROR_RE.search(data) is not None

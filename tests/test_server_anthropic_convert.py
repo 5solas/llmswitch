@@ -89,6 +89,19 @@ class TestConvert(ClaudeCase):
         record = await self.record()
         self.assertEqual((record["status"], record["error"], record["out_tokens"]), (200, "", 2))
 
+    async def test_an_answer_cut_at_its_longest_is_recorded(self):
+        async def answer(call: Call) -> None:
+            await call.start()
+            await call.event(delta(content="half"))
+            await call.event(finish("length"))
+            await call.end()
+
+        self.upstream.answer = answer
+        await self.start_relay()
+        await self.ask(ask("build", max_tokens=32000))
+        record = await self.record()
+        self.assertEqual((record["cut"], record["limit"]), (True, 1000))
+
     async def test_two_tools_at_once(self):
         async def answer(call: Call) -> None:
             await call.start()

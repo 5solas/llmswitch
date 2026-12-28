@@ -3,6 +3,7 @@
 Checked 2026-12-17 on Windows 11 with the same method as `opencode.md`: fake loopback server, throwaway home, no
 provider keys, deny-all proxy. **(source)** marks what was only read in the installed package.
 Working samples: `samples/omp-models.yml` and `samples/omp-config.yml`.
+Its lengths belong to `output = 16384`; with the 65536 of `config.example.toml` they are 933,888 and 65,536.
 
 ## Where settings live
 

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
@@ -16,12 +17,13 @@ from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
 from llmswitch import __version__, probe
-from llmswitch.advice import FAIL, key_state, sendable, short_roles
+from llmswitch.advice import FAIL, bare, key_state, sendable, short_roles
 from llmswitch.check import SLOW_MS
-from llmswitch.config import COMPACT, ROLES, TOOLS, Config, ModelSpec
+from llmswitch.config import COMPACT, LONG_OUTPUT, ROLES, TOOLS, Config, ModelSpec, role_mates
 from llmswitch.errors import ConfigError
 from llmswitch.install import drift
 from llmswitch.install.drift import Drift
+from llmswitch.records import Cut
 from llmswitch.relay import Relay
 from llmswitch.serveradvice import chat_trouble
 
@@ -136,6 +138,7 @@ class _Control:
                 "warnings": [
                     *relay.config_problems,
                     *_translation_warnings(relay.records.translation_trouble(HOUR_S)),
+                    *_cut_warnings(cfg, relay.records.cut_answers(HOUR_S)),
                     *short.values(),
                     *found.warnings,
                 ],
@@ -263,6 +266,46 @@ def _translation_warnings(trouble: dict[str, int]) -> list[str]:
         ),
     )
     return [text % count for count, text in texts if count]
+
+
+def _cut_warnings(cfg: Config, cuts: dict[Cut, int]) -> list[str]:
+    """What to do about the answers that were too long in the last hour, see ``Records.cut_answers``."""
+    counts: Counter[tuple[str, str]] = Counter()
+    for cut, count in cuts.items():
+        spec = cfg.models.get(cut.model)
+        if spec is not None and cut.output == spec.output:  # else config.toml was changed since
+            counts[cut.model, _cut_advice(cfg, spec, cut.limit)] += count
+    text = (
+        "최근 1시간에 %s 모델의 답이 최대 길이에서 잘린 요청이 %d건 있습니다. 도구가 일을 끝내지 못할 수 있습니다. %s"
+    )
+    return [text % (name, count, advice) for (name, advice), count in counts.items()]
+
+
+def _cut_advice(cfg: Config, spec: ModelSpec, limit: int) -> str:
+    """How to get longer answers from ``spec``, whose answer was cut after ``limit`` tokens; 0: the request had none."""
+    if not limit:
+        return (
+            "이 요청에는 길이 제한이 없었으므로 모델 서버가 정한 길이에서 잘린 것입니다."
+            " 일을 더 작게 나누어 맡기고, 답의 최대 길이를 늘릴 수 있는지 서버 담당자에게 물어보세요."
+        )
+    mates = role_mates(cfg, spec.name)
+    again = "llm check로 확인하고, llm install을 실행한 뒤 도구를 모두 닫았다가 여세요."
+    if limit < spec.output:
+        text = "config.toml의 output은 %d인데 도구가 %d까지만 요청했습니다. " % (spec.output, limit)
+        short = [mate for mate in mates if mate.output < spec.output]
+        return text + (_set_output(short, spec.output) + again if short else again)
+    room = min(mate.context for mate in mates) // 6  # as in fitting_output
+    longer = min(room, max(LONG_OUTPUT, 2 * spec.output))
+    if longer <= spec.output:
+        text = "지금 output(%d)은 이 모델의 입력 길이에 견주어 이미 깁니다. 늘리지 말고 일을 더 작게 나누어 맡기세요."
+        return text % spec.output
+    return _set_output([mate for mate in mates if mate.output < longer], longer) + again
+
+
+def _set_output(specs: list[ModelSpec], output: int) -> str:
+    tables = ", ".join("[models.%s]" % bare(spec.name) for spec in specs)
+    each = " 각각" if len(specs) > 1 else ""
+    return "config.toml의 %s 묶음에%s output = %d 줄을 넣거나 고치고 저장하세요. 그다음 " % (tables, each, output)
 
 
 def _json(data: dict[str, Any], status: int = 200) -> Response:

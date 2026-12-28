@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from llmswitch.config import ROLES
 
@@ -44,6 +44,9 @@ class Record:
     first_ms: int = 0  # arrival until the first output
     total_ms: int = 0
     out_tokens: int = 0
+    limit: int = 0  # the longest answer the request allowed, as it was sent to the model; 0 when it named none
+    output: int = 0  # the longest answer config.toml allowed this model at that time
+    cut: bool = False  # the answer reached its longest length and stopped there
     input: str = "not-applicable"
     answer: str = ""
     hangul_left: bool = False
@@ -51,6 +54,14 @@ class Record:
     history_uncached: int = 0
     canary: str = ""  # the marker `llm test` put into its question
     tools: bool = False  # the request offered tools to the model; nothing of the tools themselves is kept
+
+
+class Cut(NamedTuple):
+    """Where an answer was cut: ``limit`` and ``output`` as in ``Record``."""
+
+    model: str
+    limit: int
+    output: int
 
 
 class Records:
@@ -61,6 +72,7 @@ class Records:
         self._recent: deque[Record] = deque(maxlen=KEEP_RECENT)
         self._uses: deque[tuple[float, str]] = deque(maxlen=KEEP_USES)
         self._trouble: deque[tuple[float, str]] = deque(maxlen=KEEP_USES)  # see translation_trouble
+        self._cuts: deque[tuple[float, Cut]] = deque(maxlen=KEEP_USES)  # see cut_answers
         self._last_used: dict[tuple[str, str], float] = {}
         self._writer = ThreadPoolExecutor(1, "records")  # one thread keeps the order
         self._cleaned = ""
@@ -70,6 +82,8 @@ class Records:
         """Keep a finished request. Returns at once; a thread writes the file."""
         self._recent.appendleft(rec)
         self._trouble.extend((rec.ts, kind) for kind in _trouble(rec))
+        if rec.cut and rec.tools:
+            self._cuts.append((rec.ts, Cut(rec.model, rec.limit, rec.output)))
         if rec.role is not None:
             self._uses.append((rec.ts, rec.role))
             path = (rec.tool, rec.role)
@@ -99,6 +113,14 @@ class Records:
         start = time.time() - since_s
         counts = Counter(kind for ts, kind in self._trouble if ts >= start)
         return {kind: counts[kind] for kind in ("failed", "left", "answer")}
+
+    def cut_answers(self, since_s: float) -> dict[Cut, int]:
+        """Answers of the last ``since_s`` seconds that stopped at their longest length, counted.
+
+        Only for requests with tools, which are the work itself: titles and summaries are kept short on purpose.
+        """
+        start = time.time() - since_s
+        return dict(Counter(cut for ts, cut in self._cuts if ts >= start))
 
     def close(self) -> None:
         """Wait until everything is written."""

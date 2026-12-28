@@ -81,6 +81,22 @@ class TestSkillText(unittest.TestCase):
         self.assertRegex(check, r"`permission_denials`[^.]*not a failure")
         self.assertRegex(check, r"`is_error` is `false`")
 
+    def test_long_files_are_written_in_parts(self) -> None:
+        """An answer has a longest length, and a tool throws away a write that was cut there."""
+        self.assertIn("300 lines", self.step(3))
+        after = self.step(5)
+        self.assertIn("`llm status`", after)
+        self.assertRegex(after, r"cut\b.*\bsmaller parts")
+        self.assertIn("`output`", after)
+
+    def test_a_cut_answer_is_noticed_although_the_worker_ends_with_0(self) -> None:
+        """Seen: omo ends with 0 and an empty worker.out, omp with 0 and "length" as its last stopReason."""
+        after = self.step(5)
+        self.assertRegex(after, r"exit code 0[^.]*omo[^.]*`worker\.out` empty")
+        self.assertRegex(after, r"last `stopReason`[^.]*`length`")
+        self.assertRegex(after, r"more than an hour[^.]*`llm status`")  # omo and omp repeat a cut write without end
+        self.assertRegex(self.step(6), r"all events of type `text`")  # the last one may be the rest of a cut review
+
     def test_a_check_command_with_special_characters_goes_into_a_script(self) -> None:
         task = self.step(3)
         for wanted in ("quotes", "`$`", "parentheses", "`../run-<id>/check.sh`", "`sh ../run-<id>/check.sh`"):

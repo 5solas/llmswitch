@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from llmswitch.records import Pairs, Record, Records
+from llmswitch.records import Cut, Pairs, Record, Records
 
 
 class TestRecords(unittest.TestCase):
@@ -35,7 +35,7 @@ class TestRecords(unittest.TestCase):
         self.assertEqual(
             list(self.records.recent(1)[0]),
             "ts id tool requested role model upstream_model fallback_from status error wait_ms first_ms total_ms "
-            "out_tokens input answer hangul_left skipped history_uncached canary tools".split(),
+            "out_tokens limit output cut input answer hangul_left skipped history_uncached canary tools".split(),
         )
 
     def test_daily_file(self):
@@ -92,6 +92,25 @@ class TestRecords(unittest.TestCase):
         for _ in range(600):  # more than recent() keeps
             self.records.add(Record(ts=now, input="translated"))
         self.assertEqual(self.records.translation_trouble(3600), {"failed": 1, "left": 2, "answer": 1})
+
+    def test_cut_answers_by_model(self):
+        now = time.time()
+        for rec in (
+            Record(ts=now - 4000, model="nemotron", cut=True, tools=True, limit=9, output=9),  # too long ago
+            Record(ts=now, model="nemotron", cut=True, tools=True, limit=9, output=9),
+            Record(ts=now, model="nemotron", cut=True, tools=True, limit=9, output=9),
+            Record(ts=now, model="nemotron", cut=True, tools=True, limit=5, output=9),
+            Record(ts=now, model="inkling", cut=True, tools=True, output=9),
+            Record(ts=now, model="gemma", cut=True),  # a title or a summary, which the tool itself keeps short
+            Record(ts=now, model="gemma", tools=True),
+        ):
+            self.records.add(rec)
+        for _ in range(600):  # more than recent() keeps
+            self.records.add(Record(ts=now, model="gemma"))
+        self.assertEqual(
+            self.records.cut_answers(3600),
+            {Cut("nemotron", 9, 9): 2, Cut("nemotron", 5, 9): 1, Cut("inkling", 0, 9): 1},
+        )
 
     def test_by_role(self):
         now = time.time()

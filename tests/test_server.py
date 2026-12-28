@@ -609,6 +609,57 @@ class TestRelaying(RelayCase):
         record = await self.record()
         self.assertEqual((record["out_tokens"], record["fallback_from"]), (7, "nemotron"))
 
+    async def test_an_answer_cut_at_its_longest_is_recorded(self):
+        for reason, cut in (("length", True), ("stop", False)):
+            for stream in (True, False):
+                with self.subTest(reason=reason, stream=stream):
+
+                    async def answer(call: Call, reason: str = reason, stream: bool = stream) -> None:
+                        if not stream:
+                            message = {"role": "assistant", "content": 'half of "finish_reason": "length"'}
+                            choice = {"index": 0, "message": message, "finish_reason": reason}
+                            return await call.reply(200, {"choices": [choice], "usage": {"completion_tokens": 7}})
+                        await call.start()
+                        await call.event(delta(content='half of "finish_reason": "length"'))
+                        await call.event(finish(reason))
+                        await call.end()
+
+                    self.upstream.answer = answer
+                    if not hasattr(self, "relay"):
+                        await self.start_relay()
+                    await self.post(chat("lead", stream=stream))
+                    record = await self.record()
+                    self.assertEqual((record["cut"], record["error"]), (cut, ""))
+
+    async def test_an_answer_that_used_all_it_was_allowed_is_cut_whatever_the_server_calls_it(self):
+        """vLLM up to 0.30 says "tool_calls" for a call that it cut in the middle."""
+
+        async def answer(call: Call) -> None:
+            if not call.body.get("stream"):
+                choice = {"index": 0, "message": {"role": "assistant", "content": "x"}, "finish_reason": "tool_calls"}
+                return await call.reply(200, {"choices": [choice], "usage": {"completion_tokens": 700}})
+            await call.start()
+            await call.event(delta(content="x"))
+            await call.event(finish("tool_calls"))
+            await call.event({"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 700}})
+            await call.end()
+
+        self.upstream.answer = answer
+        await self.start_relay()
+        cases: tuple[tuple[dict[str, Any], int, bool], ...] = (
+            ({"max_tokens": 700}, 700, True),
+            ({"max_completion_tokens": 700}, 700, True),
+            ({"max_tokens": 701}, 701, False),
+            ({"max_tokens": 5000}, 1000, False),  # lowered to what config.toml allows
+            ({}, 0, False),
+        )
+        for asked, limit, cut in cases:
+            for stream in (True, False):
+                with self.subTest(asked=asked, stream=stream):
+                    await self.post(chat("lead", stream=stream, **asked))
+                    record = await self.record()
+                    self.assertEqual((record["limit"], record["output"], record["cut"]), (limit, 1000, cut))
+
     async def test_non_streaming_has_its_own_time_limit(self):
         self.assertEqual(exchange.WHOLE_ANSWER_S, 600)
 

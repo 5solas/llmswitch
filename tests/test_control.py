@@ -168,6 +168,67 @@ class TestSwitching(ControlCase):
 
 
 class TestStatus(ControlCase):
+    def cut(self, limit: int, output: int, model: str = "nemotron") -> None:
+        rec = Record(ts=time.time(), model=model, cut=True, tools=True, limit=limit, output=output)
+        self.relay.records.add(rec)
+
+    def lengths(self, context: int, **outputs: int) -> None:
+        """Rewrites the lengths of the models in config.toml."""
+        text = self.cfg_path.read_text(encoding="utf-8")
+        for name, output in outputs.items():
+            head, mark, rest = text.partition("[models.%s]\n" % name)
+            body, table, tail = rest.partition("\n[")
+            body = re.sub(r"^(context|output) = .*\n?", "", body, flags=re.MULTILINE)
+            text = head + mark + "context = %d\noutput = %d\n" % (context, output) + body + table + tail
+        self.cfg_path.write_text(text, encoding="utf-8")
+
+    async def test_cut_answers_name_the_lines_to_change(self) -> None:
+        await self.start_relay()
+        self.assertEqual((await self.status())["warnings"], [])
+        self.lengths(1048576, nemotron=16384, inkling=16384)
+        for model in ("nemotron", "nemotron", "gone"):  # "gone" was taken out of config.toml since
+            self.cut(16384, 16384, model)
+        (warning,) = (await self.status())["warnings"]
+        # The tools are told the shortest answer of all models of a role, so one line alone would change nothing.
+        for wanted in ("2건", "[models.nemotron]", "[models.inkling]", "output = 65536", "llm check", "llm install"):
+            self.assertIn(wanted, warning)
+
+    async def test_cut_answers_from_before_the_change_are_not_held_against_it(self) -> None:
+        await self.start_relay()
+        self.cut(16384, 16384)
+        self.lengths(1048576, nemotron=65536, inkling=65536)
+        self.assertEqual((await self.status())["warnings"], [])
+
+    async def test_cut_answer_is_not_made_longer_than_the_context_allows(self) -> None:
+        await self.start_relay()
+        self.lengths(262144, nemotron=65536, inkling=65536)
+        self.cut(65536, 65536)
+        (warning,) = (await self.status())["warnings"]
+        self.assertIn("작게 나누", warning)
+        self.assertNotIn("output =", warning)
+
+    async def test_cut_answer_that_the_tool_itself_kept_short(self) -> None:
+        await self.start_relay()
+        self.lengths(1048576, nemotron=65536, inkling=65536)
+        self.cut(32000, 65536)
+        (warning,) = (await self.status())["warnings"]
+        for wanted in ("32000", "65536", "llm install"):
+            self.assertIn(wanted, warning)
+        self.assertNotIn("output =", warning)
+        self.lengths(1048576, nemotron=65536, inkling=16384)  # why the tool was told so little
+        (warning,) = (await self.status())["warnings"]
+        self.assertIn("[models.inkling]", warning)
+        self.assertNotIn("[models.nemotron]", warning)
+        self.assertIn("output = 65536", warning)
+
+    async def test_cut_answer_without_a_limit_was_cut_by_the_server(self) -> None:
+        await self.start_relay()
+        self.lengths(1048576, nemotron=65536, inkling=65536)
+        self.cut(0, 65536)
+        (warning,) = (await self.status())["warnings"]
+        self.assertIn("서버 담당자", warning)
+        self.assertNotIn("llm install", warning)
+
     async def test_role_with_a_model_that_takes_less_than_the_tools_expect(self) -> None:
         await self.start_relay()
         self.assertEqual((await self.status())["short_roles"], {})

@@ -7,3 +7,5 @@ build/
 dist/
 .ruff_cache/
 .superpowers/
+# Measurements of a real server: its models and limits are not for a public repository.
+docs/company-harness-probe/results/

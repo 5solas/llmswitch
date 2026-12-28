@@ -15,6 +15,7 @@ model_id = "nvidia/NVIDIA-Nemotron-3.5-Super-VL"
 thinking = "high"                           # ③
 thinking_style = "template"                 #    이 줄이 있어야 medium이 통합니다
 context = 1048576                           # ④ 서버가 받는 최대 입력 길이. DeepInfra는 262144까지만 받습니다
+output = 65536                              #    한 번에 내는 답의 최대 길이. 생각하는 분량도 들어갑니다. 짧으면 긴 파일을 쓰다가 잘립니다
 translate = true                            #    한국어 질문을 영어로 바꿔 보낼 모델에만 적는다
 
 [models.gemma]
@@ -28,6 +29,7 @@ model_id = "thinkingmachines/Inkling-2-Small"
 # 통하는 값: off, low(생각을 줄여 더 빠름), high. medium은 high와 거의 같습니다. off여도 가끔 생각합니다
 thinking = "high"                           # ③
 context = 1048576                           # ④
+output = 65536
 
 # ───────── 보통은 그대로 두는 곳 ─────────
 [providers.deepinfra]

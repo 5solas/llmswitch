@@ -88,6 +88,7 @@ class Facts:
 
     lists: dict[str, ModelList] = field(default_factory=dict)
     chats: dict[str, Chat] = field(default_factory=dict)
+    longest: dict[str, Chat] = field(default_factory=dict)  # with the longest answer of config.toml
     tools: dict[str, Result] = field(default_factory=dict)
     thinking: dict[str, ThinkingOff] = field(default_factory=dict)
     messages: dict[str, Result] = field(default_factory=dict)
@@ -116,8 +117,9 @@ async def probe(
             if translator is not None and translator.name in ready:
                 facts.translation = await home[translator.name].translate(translator, limits.features)
 
-        facts.tools, facts.thinking, facts.messages, _ = await asyncio.gather(
+        facts.tools, facts.longest, facts.thinking, facts.messages, _ = await asyncio.gather(
             _by_name(ready, lambda name: home[name].tool_call(ready[name], limits.features)),
+            _by_name(ready, lambda name: home[name].longest_answer(ready[name], limits.features)),
             _by_name(ready, lambda name: home[name].thinking_off(ready[name], limits.features)),
             _by_name(
                 [name for name, spec in ready.items() if spec.provider.anthropic != "convert"],
@@ -227,8 +229,17 @@ class _Server:
             found = self._unanswered(exc)
             return Chat(found.problem, found.status, found.setting)
 
-    async def _stream(self, spec: ModelSpec, level: str | None) -> Chat:
-        body = self._body(spec, "Reply with the single word OK.", 64, level, stream=True)
+    async def longest_answer(self, spec: ModelSpec, seconds: float) -> Chat:
+        """The same chat with room for the longest answer of config.toml. It hangs up at the first output."""
+        try:
+            async with asyncio.timeout(seconds):
+                return await self._stream(spec, None, spec.output)
+        except (TimeoutError, httpx.HTTPError) as exc:
+            found = self._unanswered(exc)
+            return Chat(found.problem, found.status, found.setting)
+
+    async def _stream(self, spec: ModelSpec, level: str | None, max_tokens: int = 64) -> Chat:
+        body = self._body(spec, "Reply with the single word OK.", max_tokens, level, stream=True)
         started = time.monotonic()
         async with self.client.stream("POST", self._chat_url(), json=body, headers=self._headers) as response:
             if response.status_code != 200:

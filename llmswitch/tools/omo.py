@@ -69,9 +69,12 @@ CATEGORIES = {
 # Replaced as a whole. The same names inside "[native]", "profiles.x" and so on would win over them.
 SECTIONS = ("model_profile", "model_profiles", "models", "agents", "categories", "task")
 # omo hands at most 60 % of the compaction model's length to it and silently drops what is older. The newest 20,000
-# tokens are kept out of that, so with up to 1,000,000 tokens nothing is lost by starting at 62 %.
-COMPACTION_SHARE = 62
-EARLIEST_START = 64_000  # omo does not start with a model that leaves less than about 50,000 before the shortening
+# tokens are kept out of that, so nothing is lost by starting a little less than that above the 60 %.
+COMPACTION_SHARE = 60
+KEPT_BACK = 19_500
+# omo does not start with a model that leaves no room for one answer and this much before the shortening: its own
+# instructions and tools, those of the project, and a margin.
+ROOM_TO_START = 64_000
 SUMMARY_WAIT_MS = 1_800_000  # the longest omo ever waits; usually 2 ms for each token, too short for a busy server
 # In settings.json; the model is a bare name there.
 DEFAULTS = ("defaultProvider", "defaultModel")
@@ -158,8 +161,9 @@ def _settings_json(cfg: Config, source: Source) -> Change:
 def _compaction(cfg: Config, old: dict[str, Any]) -> dict[str, Any]:
     """Shortening of long conversations: by ``compact``, and early enough for what it is sent."""
     overrides = {name: value for name, value in _dict(old.get("modelOverrides")).items() if not _is_ours(name)}
-    start = max(role_context(cfg, COMPACT) * COMPACTION_SHARE // 100, EARLIEST_START)
+    lossless = role_context(cfg, COMPACT) * COMPACTION_SHARE // 100 + KEPT_BACK
     for model in relay_models(cfg):
+        start = max(lossless, model.output + ROOM_TO_START)
         usual = model.context * (80 if model.context > 512_000 else 70) // 100
         if start < usual:
             overrides[role_model(model.name)] = {"reserveTokens": model.context - start}

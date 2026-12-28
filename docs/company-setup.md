@@ -32,7 +32,9 @@ winget install --id=astral-sh.uv -e
 | ③ 답하기 전에 생각하는 정도 | `thinking = "high"` | nemotron은 `thinking = "medium"`, inkling은 `thinking = "low"` (그대로 둬도 됩니다. gemma는 `"off"` 그대로 둡니다) |
 | ④ 한 번에 읽는 최대 길이 | nemotron과 inkling은 `context = 1048576`, gemma는 `context = 131072` | 서버가 허용하는 값. 처음 값이 맞으면 그대로 둡니다 |
 
-④는 모델마다 따로 적습니다. gemma의 길이는 `quick` 역할에만 쓰이므로 짧아도 됩니다. nemotron과 inkling은 긴 작업과 대화 압축을 맡으므로 서버가 허용하는 만큼 길게 적으세요. Hermes는 이 두 모델의 ④가 약 84000 이상이어야 켜집니다. 서버가 그만큼 허용하지 않으면 서버 담당자에게 늘려 달라고 하세요.
+④는 모델마다 따로 적습니다. gemma의 길이는 `quick` 역할에만 쓰이므로 짧아도 됩니다. nemotron과 inkling은 긴 작업과 대화 압축을 맡으므로 서버가 허용하는 만큼 길게 적으세요. Hermes는 이 두 모델의 ④가 약 84000 이상이어야 켜지고, omo는 약 100000 이상이어야 안심할 수 있습니다. 서버가 그만큼 허용하지 않으면 서버 담당자에게 늘려 달라고 하세요.
+
+④ 근처의 `output`은 한 번에 내는 답의 최대 길이입니다. 두 모델의 ④가 모두 400000 이상이면 `output = 65536` 그대로 두세요. 더 짧으면 둘 중 짧은 ④의 6분의 1을 두 모델에 똑같이 적습니다(예: ④가 131072이면 21845). 16384보다 짧게는 적지 마세요. 답에 쓸 길이만큼 입력에 쓸 길이가 줄어들고, 답이 너무 길면 omo가 켜지지 않기 때문입니다. 서버가 이 길이를 받지 않으면 4번의 `check`가 알려줍니다.
 
 모델 이름은 이렇게 맞춥니다.
 
@@ -87,26 +89,40 @@ PC를 켤 때마다 중계기가 저절로 켜지게 하려면 `llm autostart on
 1. `llm models`를 실행합니다. 새 모델, 사라진 모델, 고칠 줄을 보여줍니다.
 2. 새 모델은 화면에 나온 `[models.이름]` 묶음을 복사해 `config.toml` 맨 아래에 붙이고 저장합니다. 사라진 모델은 안내된 줄을 고칩니다.
 3. `llm check`로 확인합니다.
-4. 모델이 늘거나 줄었거나 `context`를 바꿨으면 `llm install`을 다시 실행하고, 도구를 닫았다가 엽니다.
+4. 모델이 늘거나 줄었거나 `context`나 `output`을 바꿨으면 `llm install`을 다시 실행하고, 도구를 닫았다가 엽니다.
 5. 그 모델에 맡길 역할을 고릅니다. 예: `llm set lead 이름`
 
 ## 예전에 설치한 PC에서 새 버전으로 바꿀 때
 
-예전 `config.toml`은 고치지 않아도 그대로 동작합니다. 다만 긴 입력을 다 쓰려면 직접 바꿔야 합니다.
+예전 `config.toml`은 고치지 않아도 그대로 동작합니다. 다만 긴 입력과 긴 답을 다 쓰고, 처음 값에서 고친 것까지 받으려면 직접 바꿔야 합니다.
 
-1. `llmswitch` 폴더의 파일을 새 버전으로 바꾸고 `uv sync --frozen`을 실행합니다. `config.toml`은 그대로 둡니다.
-2. `config.toml`에서 nemotron과 inkling은 `context = 1048576`, gemma는 `context = 131072`로 바꿉니다.
+1. `llm stop`으로 중계기를 끕니다. `llmswitch` 폴더의 파일을 새 버전으로 바꾸고 `uv sync --frozen`을 실행합니다. `config.toml`은 그대로 둡니다.
+2. `config.toml`에서 nemotron과 inkling은 `context = 1048576`, gemma는 `context = 131072`로 바꿉니다. nemotron과 inkling의 `context` 줄 아래에 `output = 65536` 줄도 넣습니다. 이 줄이 없으면 답이 16384에서 잘립니다. 서버가 400000보다 짧게 받으면 위 설치 2번의 6분의 1 규칙을 따릅니다.
 3. 대화를 압축할 모델을 정하려면 `[presets.…]` 묶음마다 `compact = "nemotron"` 줄을 넣습니다. 이 줄이 없으면 그 프리셋의 `lead` 모델이 압축합니다.
-4. 이 명령을 차례로 실행하고, 도구를 모두 닫았다가 엽니다.
+4. `[routing]` 묶음의 `fallback` 줄에 `"gemma"`가 있으면 지워서 `fallback = ["nemotron", "inkling"]`로 만듭니다. gemma는 파일을 고치는 일을 대신 맡으면 거절된 명령을 끝없이 되풀이할 수 있습니다.
+5. 이 명령을 차례로 실행하고, 도구를 모두 닫았다가 엽니다.
 
 ```
-llm stop
 llm start
 llm check
 llm install
 ```
 
-`llm check` 5번(최대 입력 길이)에 "서버는 …까지만 받습니다"라고 나오면 안내된 값으로 고친 뒤 `llm install`을 실행하세요.
+`llm check` 5번(최대 입력 길이)에 "서버는 …까지만 받습니다"라고 나오면 안내된 값으로 고친 뒤 `llm install`을 실행하세요. 7번에 gemma의 생각이 꺼지지 않는다고 나오면 안내된 `thinking_style` 줄을 꼭 넣으세요. gemma가 생각을 계속하면 짧은 일과 번역이 느려지거나 답이 잘립니다.
+
+## 도구가 일을 끝내지 못하고 멈출 때
+
+긴 파일을 쓰는 일에서 자주 멈추면 답이 최대 길이(`output`)에서 잘렸을 수 있습니다.
+
+1. `llm status`를 실행합니다. 최근 1시간에 잘린 답이 있으면 무엇을 고칠지 나옵니다. 더 오래된 기록은 이 명령으로 찾습니다. 새 버전으로 바꾼 뒤의 기록만 나옵니다.
+
+```
+powershell -NoProfile -Command "Select-String 'cut.: true.*tools.: true' $HOME\.llmswitch\logs\*.jsonl"
+```
+
+2. `output`을 늘리라고 나오면 `config.toml`에서 안내된 모델에 모두 적고 저장합니다. 한 모델만 늘리면 도구는 짧은 쪽 길이를 계속 씁니다. 일을 나누라고 나오면 `output`은 그대로 두고 더 작은 일로 나누어 맡깁니다.
+3. `llm check`를 실행합니다. 5번에 "받지 않습니다"라고 나오면 안내된 값으로 고칩니다.
+4. `llm install`을 실행하고, 도구를 모두 닫았다가 엽니다. 이것을 빠뜨리면 도구는 예전 길이를 계속 씁니다.
 
 ## 오늘따라 느릴 때
 

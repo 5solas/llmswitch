@@ -97,14 +97,16 @@ running relay through this API and edits `state.json` directly (through `State`)
  "seen": [{"tool": "omo", "role": "build", "last_ts": null}],
  "recent": [{"ts": 0.0, "id": "", "tool": "", "requested": "", "role": null, "model": "", "upstream_model": "",
              "fallback_from": null, "status": 200, "error": "", "wait_ms": 0, "first_ms": 0, "total_ms": 0,
-             "out_tokens": 0, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0, "canary": "", "tools": false}]}
+             "out_tokens": 0, "limit": 0, "output": 0, "cut": false, "input": "translated", "answer": "", "hangul_left": false, "skipped": 0, "history_uncached": 0, "canary": "", "tools": false}]}
 ```
 `waiting` of the translator model includes the translations that wait for one of its 4 slots, and `wait_ms` the time a
 question spent there, except when the tool hung up during that wait. `recent` is newest first (at most 100). `error` is plain Korean without secrets or message text. `answer` values:
 `"" korean corrected failed not-checked`. `warnings` covers config problems, translation failures, Korean left over,
 a changed config that needs `llm install`, roles whose model takes less than the tools were told (also in `short_roles`,
-by role), routes that bypass the relay, and tool settings that could not be checked; not slowness (the page shows that
-itself). `seen` and `median_first_ms`: last use since the start, and the last hour only.
+by role), answers cut at their longest length in the last hour (requests with tools only, and only while `output` is
+what it was then), routes that bypass the relay, and tool settings that could not be checked; not slowness (the page
+shows that itself). `limit` is the longest answer the request allowed as it went to the model, 0 when it named none, and
+`output` what config.toml allowed that model then. `cut`: the server said so, or the answer used up `limit`. `seen` and `median_first_ms`: last use since the start, and the last hour only.
 `GET /api/translations` -> `{"pairs": [...]}`. POST bodies: `/api/roles {"role","model"}`, `/api/preset {"name"}`,
 `/api/limit {"model","parallel"}`, `/api/translation {"model","on"}`, `/api/measure {}`. Success returns the new status
 JSON; a mistake returns 400 `{"error": "Korean text"}`. Writes need header `X-LLMSwitch: 1`.

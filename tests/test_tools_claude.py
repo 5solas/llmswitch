@@ -11,6 +11,7 @@ import sys
 import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest import mock
@@ -93,6 +94,13 @@ class TestFiles(LauncherCase):
                     self.build()
                 self.assertIn(str(foreign), str(caught.exception))
                 foreign.unlink()
+
+    def test_answers_may_be_as_long_as_every_model_of_the_long_work_allows(self) -> None:
+        # Without the variable Claude Code asks for 32,000 tokens, and a longer write is cut there again and again.
+        models = {**self.cfg.models, "inkling": replace(self.cfg.models["inkling"], output=40000)}
+        self.cfg = replace(self.cfg, models=models)
+        for name in ("claude-local", "claude-local.cmd"):
+            self.assertIn(b"CLAUDE_CODE_MAX_OUTPUT_TOKENS=40000", self.build()[name].content or b"")
 
     def test_our_own_files_are_replaced(self) -> None:
         self.install()

@@ -344,6 +344,7 @@ class Exchange:
         while True:
             request = wire.request(body, spec, key, self._headers)
             question.inspect(request.content, self._rec, moved=wire.moves_texts)
+            self._rec.limit, self._rec.output = request.limit, spec.output
             english = None
             if body.get("stream") is True:
                 reply, english = await self._stream(cfg, spec, key, wire, request, deadline, patience, check)
@@ -409,8 +410,15 @@ class Exchange:
             return problem
         self._relay.health.record(spec.name, True, None, time.monotonic())
         self._rec.first_ms = self._ms()
-        self._rec.out_tokens = self._dialect.output_tokens(body)
+        self._note_length(body)
         return Reply(response.status_code, body, _passed_on(response))
+
+    def _note_length(self, end: bytes) -> None:
+        """How long the answer became, from its end, and whether it was cut there."""
+        rec = self._rec
+        rec.out_tokens = self._dialect.output_tokens(end)
+        # vLLM up to 0.30 calls a tool call finished that it cut in the middle: then only the count tells.
+        rec.cut = self._dialect.is_cut(end) or 0 < rec.limit <= rec.out_tokens
 
     def _read_whole(
         self, spec: ModelSpec, key: str, wire: Dialect, response: httpx.Response
@@ -519,7 +527,7 @@ class Exchange:
                     break
                 events = await feed.take(KEEPALIVE_S if check is None else min(TICK_S, KEEPALIVE_S))
         finally:
-            self._rec.out_tokens = self._dialect.output_tokens(end)
+            self._note_length(end)
 
         rest = b""
         if self._dialect.ends_in_error(end):

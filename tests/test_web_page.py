@@ -189,6 +189,7 @@ RECENT = {
     "first_ms": 10,
     "total_ms": 20,
     "out_tokens": 1,
+    "cut": False,
     "input": "translated",
     "answer": "",
     "hangul_left": False,
@@ -376,7 +377,7 @@ class RoleCardTest(unittest.TestCase):
         recent["models"][0]["can_translate"] = False
         recent["recent"] = [
             {**RECENT, "skipped": 2, "history_uncached": 3, "answer": "corrected"},
-            {**RECENT, "answer": "korean"},
+            {**RECENT, "answer": "korean", "cut": True},
             {**RECENT, "answer": "failed"},
             {**RECENT, "answer": "not-checked"},
         ]
@@ -437,6 +438,8 @@ class RoleCardTest(unittest.TestCase):
         self.assertNotIn("error", result)
         first, korean, failed, unchecked = result["rows"]
         self.assertIn("2곳", first)
+        self.assertIn("답이 최대 길이에서 잘림", korean)
+        self.assertNotIn("잘림", first)
         self.assertIn("3", first)
         self.assertIn("고쳐", first)
         self.assertIn("한국어로 답함", korean)

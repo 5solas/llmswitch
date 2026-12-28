@@ -66,17 +66,21 @@ All 18 of 5.1.63 were started and reached the role above. There `deep` is an old
 
 ## Long conversations (omo 5.1.164, checked 2026-12-23)
 
-Settings in `agent/settings.json`, described in the package's `docs/settings.md`.
+Settings in `agent/settings.json`, described in the package's `docs/settings.md`. The lengths in the samples belong to
+`context = 1048576` with `output = 16384`; `config.example.toml` has 65536 now, which gives 933,888 and 65,536.
 
 - `compaction.model: llmswitch/compact` writes the summaries; without it the model of the session does.
 - omo sends at most 60 % of that model's length and drops what is older without a message. It keeps the newest 20,000
-  tokens out of the summary, so with 980,582 a start at 62 % loses nothing (607,960 - 20,000 is less than 588,349); 64 %
-  would. The start is `contextWindow - reserveTokens`, set for each model in `compaction.modelOverrides`. By default it is
+  tokens out of the summary, so a start at 60 % + 19,500 loses nothing. The start is `contextWindow - reserveTokens`, set for each model in `compaction.modelOverrides`. By default it is
   80 % (70 % up to 512,000 tokens).
 - With 980,582 and `reserveTokens: 372622` (start 607,960) nothing happened at 550,000; at 600,000 and a question of 30,000
   the conversation was shortened. The summary is written in the background from about 32,000 tokens before the start.
 - **omo refuses to start when too little is left before the start**: told 69,935 with 25,177 reserved it wanted 71,075.
-  The installer therefore never sets a start below 64,000.
+  It wants room for the system prompt (2,600; 10,200 with an `AGENTS.md` of 30 KB), the tools (10,600), one answer (at
+  most half of the length), a speculation lead (8,192 to 32,768) and a margin of 8,192. The installer therefore never sets
+  a start below `maxTokens` + 64,000. Checked 2026-12-29 with that file and `context`/`output` of 100000/16666,
+  131072/21845, 200000/33333, 262144/65536 and 1048576/65536: it starts. 84000/16384 is refused with the file, and
+  150000/65536 without it.
 - `compaction.summarizationMaxDurationMs`: one attempt gets 2 ms for each token (at least 120 s, at most 30 min)
   **(source)**. The sample sets the 30 minutes.
 - From about half of the length omo sends old answers shortened. No setting for that was found.

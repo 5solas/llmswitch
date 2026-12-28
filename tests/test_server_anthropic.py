@@ -112,6 +112,26 @@ class TestRequest(ClaudeCase):
         self.assertEqual((response.status_code, response.json()), (200, whole("from nemotron")))
         self.assertEqual((await self.record())["out_tokens"], 5)
 
+    async def test_an_answer_cut_at_its_longest_is_recorded(self):
+        async def answer(call: Call) -> None:
+            if not call.body.get("stream"):
+                return await call.reply(200, whole("half") | {"stop_reason": "max_tokens"})
+            await call.start()
+            await call.chunk(opening() + block() + piece("half") + closing().replace(b"end_turn", b"max_tokens"))
+            await call.end()
+
+        await self.start_relay()
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                await self.ask(ask("build", stream=stream))
+                self.assertFalse((await self.record())["cut"])
+        self.upstream.answer = answer
+        for stream in (True, False):
+            with self.subTest(stream=stream, cut=True):
+                await self.ask(ask("build", stream=stream, max_tokens=32000))
+                record = await self.record()
+                self.assertEqual((record["cut"], record["limit"], record["output"]), (True, 1000, 1000))
+
     async def test_names_of_claude(self):
         await self.start_relay()
         cases = {

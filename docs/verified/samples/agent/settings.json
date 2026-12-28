@@ -6,10 +6,10 @@
     "model": "llmswitch/compact",
     "summarizationMaxDurationMs": 1800000,
     "modelOverrides": {
-      "llmswitch/lead": { "reserveTokens": 372622 },
-      "llmswitch/build": { "reserveTokens": 372622 },
-      "llmswitch/review": { "reserveTokens": 372622 },
-      "llmswitch/compact": { "reserveTokens": 372622 }
+      "llmswitch/lead": { "reserveTokens": 372733 },
+      "llmswitch/build": { "reserveTokens": 372733 },
+      "llmswitch/review": { "reserveTokens": 372733 },
+      "llmswitch/compact": { "reserveTokens": 372733 }
     }
   }
 }

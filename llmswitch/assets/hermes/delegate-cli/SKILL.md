@@ -27,6 +27,7 @@ Use the commands in this skill, not those in the `claude-code`, `codex` or `open
 
 ## 2. Split the work
 
+- Keep each task small: one goal and few files. A long task fails more often than two short ones.
 - Run two workers at the same time only if they change different files. Otherwise run one after the other.
 - Give every worker its own git worktree and its own run folder. `<id>` holds only letters, digits and `-`. Keep the
   quotes around paths, which may hold spaces. Do this once per worker:
@@ -50,6 +51,9 @@ call a `.cmd` file: it cuts the task at the first line break without an error.
 Goal: <one sentence>
 Files you may change: <list>
 Context: <what the worker must know; it cannot see this conversation>
+Long files: one answer has a longest length, and a write that is cut there is lost or saves only a part of the file.
+  Create a file with at most 300 lines and add the rest with further edits, at most 300 lines each. Never rewrite a
+  whole long file to change a part of it.
 Do not: change other files, leave this folder, run git push, delete files or branches, install packages.
 Done when this command succeeds: <check command>
 ```
@@ -101,7 +105,10 @@ claude-local -p --model build --output-format json --permission-mode acceptEdits
 
 ## 5. Check the result yourself
 
-Wait for the notification. Do not trust the worker's words. All three must be true:
+Wait for the notification. If a worker runs for more than an hour, look at the diff and at `llm status`: when answers
+are being cut and the diff does not grow, stop the worker and retry with smaller parts.
+
+Do not trust the worker's words. All three must be true:
 
 1. `exit.txt` holds exit code `0`. For any other exit code read the end of `worker.err` and `worker.out`.
    For `claude-local` also check in `worker.out` that `is_error` is `false`. Commands listed in `permission_denials`
@@ -118,6 +125,12 @@ git diff <BASE>
 
 3. You ran the check command in the worktree and it succeeded.
 
+If a worker stopped early or left work undone, run `llm status`. It warns when answers were cut at their longest length.
+Such a worker may still end with exit code 0: omo then leaves `worker.out` empty or ending in the middle of a sentence,
+and in the last line of omp the last `stopReason` is `length`. The same task fails again: for the retry, write in
+`task.md` what is already done and ask only for the rest, in smaller parts. Tell the user what the warning says about
+`output`.
+
 If one of them fails, retry once: add to `task.md` what went wrong, with the error text, and start the worker again in
 the same worktree. If it fails again, stop and tell the user. Never retry twice.
 
@@ -131,7 +144,7 @@ or write: no defects." Then start the reviewer as in step 4, with this worker li
 opencode run --agent reviewer --format json --auto < "$RUN/review.md" > "$RUN/review.out" 2> "$RUN/review.err"
 ```
 
-Check `exit.txt` again. The review is the last event of type `text` in `review.out`. Make sure the diff did not change.
+Check `exit.txt` again. The review is the text of all events of type `text` in `review.out`, in order. Make sure the diff did not change.
 Check each reported defect in the code. A real one counts as a failure in step 5, so it uses the one retry.
 
 ## 7. Finish

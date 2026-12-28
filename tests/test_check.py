@@ -96,14 +96,17 @@ def healthy(**models: FakeModel) -> FakeProvider:
 
 
 def follow(text: str, fix: str) -> str:
-    """config.toml after doing literally what ``fix`` says: the shown line replaces its key in the shown table."""
-    table = re.search(r"\[([^\]]+)\] 묶음", fix)
-    line = re.search(r"^  ((\w+) = .+)$", fix, re.MULTILINE)
-    assert table and line, fix
-    head, _, rest = text.partition("[%s]\n" % table[1])
-    body, gap, tail = rest.partition("\n\n")
-    kept = [old for old in body.splitlines() if old.partition(" = ")[0] != line[2]]
-    return head + "[%s]\n" % table[1] + "\n".join([*kept, line[1]]) + gap + tail
+    """config.toml after doing literally what ``fix`` says: the shown lines replace their keys in the shown tables."""
+    blocks = re.findall(r"\[([^\]]+)\] 묶음에서 이 줄[^\n]*\n((?:  \w+ = [^\n]+(?:\n|$))+)", fix)
+    assert blocks, fix
+    for table, block in blocks:
+        lines = [line.strip() for line in block.splitlines()]
+        keys = [line.partition(" = ")[0] for line in lines]
+        head, _, rest = text.partition("[%s]\n" % table)
+        body, gap, tail = rest.partition("\n\n")
+        kept = [old for old in body.splitlines() if old.partition(" = ")[0] not in keys]
+        text = head + "[%s]\n" % table + "\n".join([*kept, *lines]) + gap + tail
+    return text
 
 
 def number(finding: Finding) -> int:
@@ -211,7 +214,9 @@ class TestHealthySetup(CheckCase):
         provider = self.serve(healthy())
         self.run_checks()
         chats = [body for body in provider.bodies("/v1/chat/completions") if "temperature" not in body]
-        self.assertTrue(all(body["max_tokens"] <= 1024 for body in chats))
+        long = [body for body in chats if body["max_tokens"] > 1024]  # asks whether the server takes ``output``
+        self.assertEqual(sorted(body["model"] for body in long), sorted(IDS.values()))
+        self.assertTrue(all(body["max_tokens"] == 16384 and body["stream"] for body in long))  # to hang up early
         streamed = {body["model"]: body["reasoning_effort"] for body in chats if body.get("stream")}
         self.assertEqual(streamed, {NEMOTRON: "high", GEMMA: "none", INKLING: "high"})
 
@@ -544,6 +549,75 @@ class TestModels(CheckCase):
         )
         finding = self.only(self.run_checks(), 5, WARN)
         self.assertIn("compact", finding.title)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_answer_length_the_server_refuses(self) -> None:
+        self.serve(healthy(nemotron=FakeModel(longest_answer=16384)))
+        self.edit("context = 262144\ntranslate", "context = 262144\noutput = 65536\ntranslate")
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("nemotron", finding.title)
+        self.assertIn("65536", finding.detail)
+        self.assertIn("\n  output = 16384", finding.fix)
+        self.assertIn("서버 담당자", finding.fix)
+        self.assertTrue(finding.fix.rstrip().endswith("llm install"), finding.fix)
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_context_that_only_a_shorter_answer_fits_into(self) -> None:
+        self.serve(healthy(nemotron=FakeModel(context=65536)))
+        self.edit("context = 262144\ntranslate", "context = 262144\noutput = 65536\ntranslate")
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("\n  context = 65536\n  output = 16384", finding.fix)
+        self.assertNotIn("너무 짧은", finding.detail)
+        self.assertIn("Hermes", finding.detail)  # not into the trap unwarned
+        self.assertIn("lead 46694", finding.detail)
+
+    def test_shorter_context_brings_the_answer_down_with_it(self) -> None:
+        """With 131072 and answers of 65536 omo does not start, and Hermes does not either."""
+        for limit, output, told in ((131072, 21845, 103765), (200000, 33333, 158333)):
+            with self.subTest(limit=limit):
+                self.serve(healthy(nemotron=FakeModel(context=limit), inkling=FakeModel(context=1048576)))
+                self.edit('thinking = "high"\ncontext = 262144', 'thinking = "high"\ncontext = 262144\noutput = 65536')
+                finding = self.only(self.run_checks(), 5, FAIL)
+                self.assertIn("\n  context = %d\n  output = %d" % (limit, output), finding.fix)
+                self.assertIn("[models.inkling]", finding.fix)  # its answers shorten what "review" may ask
+                self.assertNotIn("[models.gemma]", finding.fix)
+                self.assertIn("lead %d" % told, finding.detail)
+                self.follow(finding)
+                self.assert_fine(self.run_checks())
+
+    def test_shorter_context_never_makes_an_answer_longer(self) -> None:
+        self.serve(healthy(nemotron=FakeModel(context=131072)))
+        self.edit("context = 262144\ntranslate", "context = 262144\noutput = 8192\ntranslate")
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertNotIn("output =", finding.fix)
+
+    def test_answer_too_long_for_omo(self) -> None:
+        self.serve(healthy(nemotron=FakeModel(context=150000), inkling=FakeModel(context=150000)))
+        self.edit('thinking = "high"\ncontext = 262144', 'thinking = "high"\ncontext = 150000\noutput = 65536')
+        finding = self.only(self.run_checks(), 5, WARN)
+        self.assertIn("omo", finding.title)
+        self.assertIn("output = 25000", finding.fix)
+        self.assertTrue(finding.fix.rstrip().endswith("llm install"), finding.fix)
+        findings = self.run_checks(which=lambda name: None if name == "omo" else name)
+        self.assertEqual([f for f in findings if number(f) == 5 and f.status != OK], [])
+        self.follow(finding)
+        self.assert_fine(self.run_checks())
+
+    def test_hermes_help_keeps_an_answer_that_omo_can_work_with(self) -> None:
+        self.serve(healthy(nemotron=FakeModel(context=131072), inkling=FakeModel(context=131072)))
+        self.edit('thinking = "high"\ncontext = 262144', 'thinking = "high"\ncontext = 131072\noutput = 65536')
+        finding = self.only(self.run_checks(), 5, FAIL)  # one finding for both programs
+        self.assertIn("hermes", finding.title)
+        self.assertIn("output = 21845", finding.fix)
+
+    def test_one_answer_length_at_a_time(self) -> None:
+        """The length the server refuses is repaired first; what Hermes needs is counted with the new one."""
+        self.serve(healthy(nemotron=FakeModel(context=131072, longest_answer=32768)))
+        self.edit("context = 262144\ntranslate", "context = 131072\noutput = 65536\ntranslate")
+        finding = self.only(self.run_checks(), 5, FAIL)
+        self.assertIn("nemotron", finding.title)
         self.follow(finding)
         self.assert_fine(self.run_checks())
 
@@ -1052,6 +1126,18 @@ class TestCompareModels(CheckCase):
         added = {spec.model_id: spec for spec in cfg.models.values()}
         self.assertEqual(added["google/gemma-5-27b-it"].context, 131072)
         self.assertNotIn(added["acme/lead"].name, ROLES)
+
+    def test_new_model_may_answer_as_long_as_the_tools_ask(self) -> None:
+        """Otherwise it would cut the answers of a role whose tools were told a longer one."""
+        provider = healthy()
+        provider.models["a/long-model"] = FakeModel(context=1048576)
+        self.serve(provider)
+        (new,) = (f for f in self.compare() if "새 모델" in f.title)
+        self.assertNotIn("output =", new.fix)  # what the tools ask for is the usual length
+        self.edit('thinking = "high"\ncontext = 262144', 'thinking = "high"\ncontext = 262144\noutput = 65536')
+        (new,) = (f for f in self.compare() if "새 모델" in f.title)
+        self.assertIn("\n  context = 1048576\n  output = 65536\n", new.fix)
+        self.assertRegex(new.fix, r"\n  llm set lead \S+$")
 
     def test_nothing_changed(self) -> None:
         self.serve(healthy())

@@ -16,6 +16,7 @@ from llmswitch.translate.messages import inject_instruction, is_structured_reque
 _OUTPUT_FIELDS = ("content", "reasoning", "reasoning_content", "tool_calls", "function_call", "refusal")
 _COMPLETION_TOKENS_RE = re.compile(rb'"completion_tokens"\s*:\s*(\d+)')
 _FINISHED_RE = re.compile(rb'"finish_reason"\s*:\s*"')  # a quoted one inside a text would have backslashes
+_CUT_RE = re.compile(rb'"finish_reason"\s*:\s*"length"')
 _DONE_RE = re.compile(rb"^data:\s*\[DONE\]", re.MULTILINE)
 _ERROR_EVENT_RE = re.compile(rb'^data:\s*\{\s*"error"\s*:(?!\s*null)', re.MULTILINE)
 _NO_HEADERS: Mapping[str, str] = {}
@@ -26,6 +27,7 @@ class UpstreamRequest:
     url: str
     headers: dict[str, str] = field(repr=False)  # hold the key
     content: bytes = field(repr=False)
+    limit: int = 0  # the longest answer it allows, in tokens; 0 when it names none
 
 
 class BadRequest(ValueError):
@@ -101,6 +103,10 @@ class Dialect(Protocol):
         """Whether the model said in the end of a stream that it had no more to say."""
         ...
 
+    def is_cut(self, data: bytes) -> bool:
+        """Whether the end of a stream or a whole answer says that the longest answer was reached."""
+        ...
+
     def ends_in_error(self, data: bytes) -> bool:
         """Whether the end of a stream holds an error event."""
         ...
@@ -142,14 +148,17 @@ class OpenAIDialect:
         out["model"] = spec.model_id
         if isinstance(out.get("messages"), list):
             out["messages"] = [_with_known_role(message) for message in out["messages"]]
+        limits = []
         for name in ("max_tokens", "max_completion_tokens"):
             if isinstance(out.get(name), int):
                 out[name] = min(out[name], spec.output)
+                limits.append(out[name])
         headers = {"content-type": "application/json", "accept": "*/*", "accept-encoding": "identity"}
         if key:
             headers["authorization"] = "Bearer " + key
         # Escaped to ASCII, because a tool may send half of a surrogate pair, which UTF-8 cannot hold.
-        return UpstreamRequest(spec.provider.base_url + "/chat/completions", headers, json.dumps(out).encode("ascii"))
+        content = json.dumps(out).encode("ascii")
+        return UpstreamRequest(spec.provider.base_url + "/chat/completions", headers, content, min(limits, default=0))
 
     def events(self, chunks: AsyncIterator[bytes], requested: str) -> AsyncIterator[bytes]:
         return chunks
@@ -180,6 +189,9 @@ class OpenAIDialect:
 
     def is_finished(self, data: bytes) -> bool:
         return _FINISHED_RE.search(data) is not None
+
+    def is_cut(self, data: bytes) -> bool:
+        return _CUT_RE.search(data) is not None
 
     def ends_in_error(self, data: bytes) -> bool:
         return _ERROR_EVENT_RE.search(data) is not None

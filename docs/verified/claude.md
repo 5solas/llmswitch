@@ -34,7 +34,7 @@ It is not in the sample; it is a choice for the owner. No background request to 
 | Part | Content |
 |---|---|
 | Headers | `Authorization: Bearer local`, no `x-api-key`; `anthropic-beta: claude-code-20250219,interleaved-thinking-2025-05-14,effort-2025-11-24` |
-| `max_tokens` | 32000 (`CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384` gives 16384) |
+| `max_tokens` | 32000 (`CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384` gives 16384; the launcher sets it to `output`). Without it (2.1.358) a cut text is asked for again with 128000, but a cut `Write` again and again with 32000 |
 | `thinking` | `{"type": "adaptive"}`, no budget |
 | `output_config` | `{"effort": "high"}`; `--effort low` gives `low` |
 | `system` | 3 text blocks; the first is `x-anthropic-billing-header: ...` |
