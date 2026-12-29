@@ -91,6 +91,10 @@ async def answer_ok(call: Call) -> None:
     await call.reply(200, {"choices": [{"index": 0, "message": message}], "usage": {"completion_tokens": 7}})
 
 
+async def stay_silent(call: Call) -> None:
+    await call.closed.wait()
+
+
 class FakeModelServer:
     def __init__(self, answer: Callable[[Call], Awaitable[None]] = answer_ok) -> None:
         self.answer = answer

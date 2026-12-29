@@ -10,11 +10,12 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from llmswitch.config import ROLES, Config
+from llmswitch.config import QUICK_ONLY, ROLES, Config
 from llmswitch.errors import ConfigError
 
 PARALLEL_MIN = 1
@@ -49,7 +50,8 @@ def _with[T](values: dict[str, T], key: str, value: T, config_value: T) -> dict[
 class Switches:
     """What the user switched, in the shape of the state file. Only a setter of State changes it.
 
-    A switch may name a model or preset that config.toml lacks right now: it is not in use, but it is kept.
+    A switch may name a model or preset that config.toml lacks right now, or a model that may not have the role:
+    it is not in use, but it is kept.
     """
 
     preset: str = ""
@@ -85,6 +87,7 @@ class State:
     roles: dict[str, str] = field(default_factory=dict)  # always all of ROLES
     parallel: dict[str, int] = field(default_factory=dict)  # every configured model
     translate: dict[str, bool] = field(default_factory=dict)  # every configured model
+    changed: Callable[[], None] = field(default=lambda: None, repr=False)  # called after every change
     _switches: Switches = field(default_factory=Switches)
 
     @classmethod
@@ -103,12 +106,15 @@ class State:
         self.translate = {name: switches.translate.get(name, spec.translate) for name, spec in cfg.models.items()}
         if cfg.translation.translator in self.translate:
             self.translate[cfg.translation.translator] = False
+        self.changed()
 
     def _role_model(self, role: str) -> str:
         model = self._switches.roles.get(role)
-        if model is None:
+        if model is not None and model not in self.cfg.models:
+            return self.cfg.presets[self.cfg.default_preset][role]
+        if model is None or not self.cfg.models[model].may_have(role):
             return self.cfg.presets[self.preset][role]
-        return model if model in self.cfg.models else self.cfg.presets[self.cfg.default_preset][role]
+        return model
 
     def save(self) -> None:
         """Write the file in one step, so a crash never leaves half of it."""
@@ -133,6 +139,8 @@ class State:
         if role not in ROLES:
             raise ConfigError("'%s'은(는) 없는 역할입니다. 쓸 수 있는 역할: %s" % (role, ", ".join(ROLES)))
         self._check_model(model)
+        if not self.cfg.models[model].may_have(role):
+            raise ConfigError(QUICK_ONLY % model)
         preset = self.cfg.presets[self.preset]
         self._change(roles=_with(self._switches.roles, role, model, preset[role]))
 

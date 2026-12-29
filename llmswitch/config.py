@@ -27,6 +27,7 @@ HOME_ENV = "LLMSWITCH_HOME"  # stands in for "~" (tests)
 CONFIG_ENV = "LLMSWITCH_CONFIG"  # path of config.toml
 MAX_PARALLEL = 512
 DEFAULT_OUTPUT = 16384  # tokens of one answer, the thinking included
+QUICK_ONLY = "%s 모델은 번역과 빠른 일(quick)에만 쓸 수 있습니다. 이 역할에는 다른 모델을 고르세요."
 LONG_OUTPUT = 65536  # room for a long file and the thinking before it, where the context allows it
 MAX_TOKENS = 100_000_000  # far above every model; a longer number is a slip that could not even be shown
 
@@ -76,6 +77,10 @@ class ModelSpec:
     @property
     def base_url(self) -> str:
         return self.provider.base_url
+
+    def may_have(self, role: str) -> bool:
+        """Gemma only translates and has "quick": it repeated a refused command without end when it had to edit files."""
+        return role == "quick" or "gemma" not in self.model_id.lower()
 
     def api_key(self, env: Mapping[str, str] | None = None, stored: Callable[[str], str] | None = None) -> str:
         """The provider key, or "" when none is configured or found. Never log the result.
@@ -163,7 +168,7 @@ def _load(path: Path) -> Config:
                 "models.%s" % name,
                 "역할 이름(%s)은 모델 이름으로 쓸 수 없습니다. 다른 이름으로 바꾸세요." % ", ".join(ROLES),
             )
-    presets = {name: _preset(table, sorted(models)) for name, table in root.named_tables("presets", ROLES).items()}
+    presets = {name: _preset(table, models) for name, table in root.named_tables("presets", ROLES).items()}
     routing = root.table("routing", _ROUTING_KEYS)
     default_preset = routing.choice("default_preset", presets)
     fallback = routing.choices("fallback", sorted(models))
@@ -247,11 +252,13 @@ def context_for(advertised: int, output: int) -> int:
     return output + -(-advertised * 100 // 95)
 
 
-def _preset(table: Table, models: list[str]) -> dict[str, str]:
+def _preset(table: Table, models: Mapping[str, ModelSpec]) -> dict[str, str]:
     """The model of every role. Files from before the role "compact" do not name it; "lead" has the longest work."""
-    preset = {role: table.choice(role, models) for role in ROLES if role != COMPACT}
-    preset[COMPACT] = table.choice(COMPACT, models) if COMPACT in table.data else preset["lead"]
-    return preset
+    preset = {role: table.choice(role, sorted(models)) for role in ROLES if role != COMPACT or role in table.data}
+    for role, name in preset.items():
+        if name in models and not models[name].may_have(role):
+            table.problem(role, QUICK_ONLY % name)
+    return {**preset, COMPACT: preset.get(COMPACT, preset["lead"])}
 
 
 def _provider(name: str, table: Table) -> Provider:

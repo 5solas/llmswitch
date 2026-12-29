@@ -202,14 +202,17 @@ class TestSwitchesWhileOff(CliCase):
     def test_changes_are_saved_for_the_next_start(self) -> None:
         for args, key, value in (
             (("use", "inkling"), "preset", "inkling"),
-            (("set", "lead", "gemma"), "roles", {"lead": "gemma"}),
+            (("set", "build", "inkling"), "roles", {"build": "inkling"}),
             (("limit", "gemma", "3"), "parallel", {"gemma": 3}),
             (("translation", "nemotron", "off"), "translate", {"nemotron": False}),
         ):
             with self.subTest(args=args):
                 self.assertIn("llm start", self.works(*args))
                 self.assertEqual(self.saved()[key], value)
-        self.assertRegex(self.works(), r"lead +주력 +gemma")
+        self.assertRegex(self.works(), r"build +작업 +inkling")
+
+    def test_gemma_gets_no_other_role_than_quick(self) -> None:
+        self.assertIn("quick", self.fails("set", "lead", "gemma"))
 
     def test_role_for_shortening_conversations(self) -> None:
         self.assertRegex(self.works(), r"compact +대화 압축 +nemotron")
@@ -306,15 +309,15 @@ class TestWithRelay(RelayCase):
         self.drift = Drift([], ["omo 설정이 이상합니다."])
         for _ in range(10):
             self.relay.health.record("inkling", True, 9100, time.monotonic())
-        with self.cfg_path.open("a", encoding="utf-8") as file:
-            file.write('[presets.calm]\nlead="nemotron"\nbuild="nemotron"\nquick="gemma"\nreview="gemma"\n')
+            self.relay.health.record_speed("inkling", 290, 10.0, time.monotonic())
+        self.relay.state.use_preset("inkling")
         self.relay.records.add(Record(ts=time.time(), tool="omo", role="lead"))
         code, out = await self.llm("status")
         self.assertEqual(code, 0, out)
-        self.assertRegex(out, r"lead +주력 +nemotron +1건")
+        self.assertRegex(out, r"lead +주력 +inkling +1건")
         self.assertRegex(out, r"build +작업 +nemotron +없음")
-        self.assertRegex(out, r"inkling +0 +0 +24 +9\.1초 .*느림")
-        self.assertIn("llm use calm", out)
+        self.assertRegex(out, r"inkling +0 +0 +24 +9\.1초 +초당 29토큰 +\S+ +느림")
+        self.assertIn("llm use nemotron", out)
         self.assertIn("omo 설정이 이상합니다.", out)
 
     async def test_status_shows_config_problems_once(self) -> None:

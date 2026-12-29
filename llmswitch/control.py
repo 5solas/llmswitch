@@ -17,7 +17,7 @@ from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
 from llmswitch import __version__, probe
-from llmswitch.advice import FAIL, bare, key_state, sendable, short_roles
+from llmswitch.advice import FAIL, bare, fitting_presets, key_state, sendable, short_roles, slow_roles
 from llmswitch.check import SLOW_MS
 from llmswitch.config import COMPACT, LONG_OUTPUT, ROLES, TOOLS, Config, ModelSpec, role_mates
 from llmswitch.errors import ConfigError
@@ -62,11 +62,10 @@ def routes(relay: Relay) -> list[BaseRoute]:
 def suggested_preset(
     presets: Mapping[str, Mapping[str, str]], roles: Mapping[str, str], slow: Collection[str], failing: Collection[str]
 ) -> str | None:
-    """When a slow model has a role: the preset without such a model that changes the fewest roles."""
-    if not set(slow).intersection(roles.values()):
+    """When a slow model holds up a role: the preset without such a model that changes the fewest roles."""
+    if not slow_roles(roles, slow):
         return None
-    avoided = {*slow, *failing}
-    fitting = [name for name, preset in presets.items() if not avoided.intersection(preset.values())]
+    fitting = fitting_presets(presets, slow, failing)
     return max(fitting, key=lambda name: sum(roles[role] == presets[name][role] for role in ROLES), default=None)
 
 
@@ -98,11 +97,13 @@ class _Control:
         models = []
         for name, spec in cfg.models.items():
             first_ms = relay.health.median_first_ms(name, now)
+            speed = relay.health.median_speed(name, now)
             models.append(
                 {
                     "name": name,
                     "model_id": spec.model_id,
                     "provider": spec.provider.name,
+                    "roles": [role for role in ROLES if spec.may_have(role)],
                     "thinking": spec.thinking,
                     "context": spec.context,
                     "translate": state.translate[name],
@@ -114,6 +115,7 @@ class _Control:
                     "cooling": relay.health.cooling(name, now),
                     "median_first_ms": first_ms,
                     "slow": first_ms is not None and first_ms > SLOW_MS,
+                    "tokens_per_s": None if speed is None else round(speed, 1),
                 }
             )
         short = short_roles(cfg, state.roles)

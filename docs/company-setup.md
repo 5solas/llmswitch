@@ -94,12 +94,12 @@ PC를 켤 때마다 중계기가 저절로 켜지게 하려면 `llm autostart on
 
 ## 예전에 설치한 PC에서 새 버전으로 바꿀 때
 
-예전 `config.toml`은 고치지 않아도 그대로 동작합니다. 다만 긴 입력과 긴 답을 다 쓰고, 처음 값에서 고친 것까지 받으려면 직접 바꿔야 합니다.
+예전 `config.toml`은 거의 그대로 동작합니다(예외는 아래 4번). 다만 긴 입력과 긴 답을 다 쓰고, 처음 값에서 고친 것까지 받으려면 직접 바꿔야 합니다.
 
 1. `llm stop`으로 중계기를 끕니다. `llmswitch` 폴더의 파일을 새 버전으로 바꾸고 `uv sync --frozen`을 실행합니다. `config.toml`은 그대로 둡니다.
 2. `config.toml`에서 nemotron과 inkling은 `context = 1048576`, gemma는 `context = 131072`로 바꿉니다. nemotron과 inkling의 `context` 줄 아래에 `output = 65536` 줄도 넣습니다. 이 줄이 없으면 답이 16384에서 잘립니다. 서버가 400000보다 짧게 받으면 위 설치 2번의 6분의 1 규칙을 따릅니다.
 3. 대화를 압축할 모델을 정하려면 `[presets.…]` 묶음마다 `compact = "nemotron"` 줄을 넣습니다. 이 줄이 없으면 그 프리셋의 `lead` 모델이 압축합니다.
-4. `[routing]` 묶음의 `fallback` 줄에 `"gemma"`가 있으면 지워서 `fallback = ["nemotron", "inkling"]`로 만듭니다. gemma는 파일을 고치는 일을 대신 맡으면 거절된 명령을 끝없이 되풀이할 수 있습니다.
+4. `[presets.…]` 묶음에서 `quick`이 아닌 역할에 gemma를 적어 두었으면 다른 모델로 바꿉니다. 이제 gemma는 번역과 `quick`에만 쓸 수 있어, 그대로 두면 `llm start`가 고칠 곳을 알려 주고 멈춥니다. 처음 설정에서 바꾼 적이 없으면 고칠 것이 없습니다. `fallback` 줄은 그대로 두어도 됩니다.
 5. 이 명령을 차례로 실행하고, 도구를 모두 닫았다가 엽니다.
 
 ```
@@ -127,8 +127,8 @@ powershell -NoProfile -Command "Select-String 'cut.: true.*tools.: true' $HOME\.
 ## 오늘따라 느릴 때
 
 1. `llm status`를 실행합니다. 모델마다 "첫 응답" 시간과 "느림" 표시가 나옵니다.
-2. 느린 모델을 피해서 고릅니다. 설치를 다시 하지 않아도 다음 요청부터 바뀝니다.
-   - Inkling이 느리면: `llm use no-inkling`
+2. 느린 모델을 피해서 고릅니다. 설치를 다시 하지 않아도 바로 바뀝니다. 답이 아직 시작되지 않은 요청은 새 모델로 다시 보냅니다.
+   - Inkling이 느리면: `llm use nemotron`. 검토(`review`)만 Inkling이 맡고, 느려도 14분까지 기다립니다. 답이 아예 안 오는 날에만 `llm use no-inkling`을 씁니다. 그때 Nemotron이 혼자 한 검토는 그대로 믿지 마세요.
    - Nemotron이 느리면: `llm use inkling`, 그다음 `llm set build inkling`과 `llm set compact inkling`
 3. 모든 모델이 느리면 `config.toml`의 `[routing]` 묶음에서 `first_output_timeout_s`를 늘리고 저장합니다. 답이 시작되지 않을 때 다음 모델로 넘어가기 전에 기다리는 시간이며, 처음 값은 75초입니다.
 4. 평소 상태로 돌아가려면 `llm use nemotron`을 실행합니다. `llm open`으로 여는 화면에서도 똑같이 바꿀 수 있습니다.

@@ -29,6 +29,7 @@ from llmswitch.modelnames import closest, resembling, short_name
 from llmswitch.probe import Facts, TimeLimits
 from tests.fakes.fake_provider import FakeModel, FakeProvider
 from tests.helpers import example_config
+from tests.server_helpers import ANY_ROLE
 
 KEY = "sk-very-secret-value"
 KEY_ENV = "LLMSWITCH_COMPANY_KEY"
@@ -522,6 +523,7 @@ class TestModels(CheckCase):
         findings = self.run_checks(which=lambda name: None if name == "hermes" else name)
         self.assertEqual([f for f in findings if number(f) == 5 and f.status != OK], [])
 
+    @ANY_ROLE
     def test_compaction_by_a_model_that_takes_less_than_the_others_is_told(self) -> None:
         self.serve(healthy())
         self.edit('review = "inkling"\n', 'review = "inkling"\ncompact = "gemma"\n')
@@ -762,11 +764,16 @@ class TestFeatures(CheckCase):
         self.assert_fine(self.run_checks())
 
     def test_first_output_speed(self) -> None:
-        self.serve(healthy(inkling=FakeModel(first_delay_s=0.8)))
-        with patch.object(check, "SLOW_MS", 400):
-            finding = self.only(self.run_checks(), 13, WARN)
-        self.assertIn("inkling", finding.title)
-        self.assertIn("\n  llm use no-inkling", finding.fix)
+        for slow, advised in (("inkling", False), ("nemotron", True)):  # a review is worth the wait
+            with self.subTest(slow=slow), patch.object(check, "SLOW_MS", 400):
+                self.serve(healthy(**{slow: FakeModel(first_delay_s=0.8)}))
+                finding = self.only(self.run_checks(), 13, WARN)
+                self.assertIn(slow, finding.title)
+                self.assertEqual("\n  llm set lead inkling" in finding.fix, advised)
+                self.assertNotIn("llm use", finding.fix)
+        self.serve(healthy(inkling=FakeModel(first_delay_s=2)))
+        findings = self.run_checks(limits=TimeLimits(models=2, chat=1, features=2))
+        self.assertNotIn("no-inkling", self.only(findings, 13, FAIL, unknown=(6, 7, 8)).fix)
 
     def test_model_that_answers_with_an_error(self) -> None:
         self.serve(healthy(inkling=FakeModel(chat_status=503)))
@@ -1076,8 +1083,15 @@ class TestMeanwhile(unittest.TestCase):
     """Which models `llm check` names for the time in which one does not work."""
 
     def commands(self, model: str, *bad: str, **changes: Any) -> list[str]:
-        text = meanwhile(replace(example_config(), **changes), model, {model, *bad})
+        text = meanwhile(replace(example_config(), **changes), model, (), {model, *bad})
         return [line.strip() for line in text.splitlines()[1:]]
+
+    def test_slow_model_keeps_the_review(self) -> None:
+        cfg = example_config()
+        cfg = replace(cfg, presets={"only": dict(cfg.presets["inkling"])}, default_preset="only")
+        self.assertIn("llm set lead nemotron", meanwhile(cfg, "inkling", {"inkling"}, ()))
+        self.assertNotIn("review", meanwhile(cfg, "inkling", {"inkling"}, ()))
+        self.assertIn("llm set review nemotron", meanwhile(cfg, "inkling", (), {"inkling"}))
 
     def test_long_work_goes_only_to_models_that_are_long_enough(self) -> None:
         commands = self.commands("nemotron")
@@ -1089,11 +1103,13 @@ class TestMeanwhile(unittest.TestCase):
         self.assertEqual(self.commands("gemma"), ["llm set quick nemotron"])
 
     def test_only_models_that_may_stand_in_are_named(self) -> None:
-        """Without "gemma" in the fallback list it gets no long work, however long its context is."""
+        """Gemma gets no long work, however long its context is."""
         cfg = example_config()
         models = {name: replace(spec, context=262144) for name, spec in cfg.models.items()}
         self.assertEqual(self.commands("nemotron", "inkling", models=models), [])
-        self.assertIn("llm set lead gemma", self.commands("nemotron", "inkling", models=models, fallback=[]))
+        self.assertEqual(self.commands("nemotron", "inkling", models=models, fallback=[]), [])
+        models["other"] = replace(models["inkling"], name="other", model_id="a/other")
+        self.assertIn("llm set lead other", self.commands("nemotron", "inkling", models=models, fallback=[]))
 
 
 class TestCompareModels(CheckCase):
@@ -1179,6 +1195,14 @@ class TestCompareModels(CheckCase):
         self.assertIn("quick", half.detail)
         self.assertRegex(half.fix, r"\n  llm set quick \S+$")
         self.assertNotIn("lead", half.fix)
+
+    def test_new_gemma_is_not_offered_for_long_work(self) -> None:
+        provider = healthy()
+        provider.models["google/gemma-9-90B-it"] = FakeModel(context=1048576)
+        self.serve(provider)
+        (new,) = (f for f in self.compare() if "새 모델" in f.title)
+        self.assertRegex(new.fix, r"\n  llm set quick \S+$")
+        self.assertNotIn("lead", new.fix + new.detail)
 
     def test_new_model_gets_all_that_its_server_takes(self) -> None:
         provider = healthy()

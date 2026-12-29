@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import time
 import unittest
@@ -6,10 +7,12 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest import mock
 
-from llmswitch import exchange, health
+import httpx
+
+from llmswitch import exchange, health, relay
 from llmswitch.config import data_dir
-from tests.fakes.fake_model_server import Call, answer_ok, delta, finish
-from tests.server_helpers import NAMES, RelayCase, chat, content_of, wait_until
+from tests.fakes.fake_model_server import Call, answer_ok, delta, finish, stay_silent
+from tests.server_helpers import ANY_ROLE, NAMES, RelayCase, chat, content_of, wait_until
 
 FALLBACK = 'fallback = ["nemotron", "inkling", "gemma"]'
 BUSY = {"error": {"message": "overloaded", "type": "server_error", "code": 503}}
@@ -28,10 +31,6 @@ def failing(**statuses: int) -> Callable[[Call], Awaitable[None]]:
             await answer_ok(call)
 
     return answer
-
-
-async def stay_silent(call: Call) -> None:
-    await call.closed.wait()
 
 
 async def cut_off(call: Call) -> None:
@@ -59,6 +58,7 @@ class TestRouting(RelayCase):
                 await self.post(chat("build", **fields))
                 self.assertIs((await self.record())["tools"], wanted)
 
+    @ANY_ROLE
     async def test_role_change_applies_to_next_request(self):
         go_on = asyncio.Event()
 
@@ -139,6 +139,7 @@ class TestRouting(RelayCase):
                     self.assertEqual(response.status_code, 200 if calls == 2 else status)
                     self.relay.health.record("nemotron", True, None, 0)
 
+    @ANY_ROLE
     async def test_every_model_failing_returns_the_last_error(self):
         self.upstream.answer = failing(nemotron=500, inkling=503, gemma=429)
         await self.start_relay()
@@ -218,6 +219,283 @@ def limited(**limits: int) -> Callable[[Call], Awaitable[None]]:
             await answer_ok(call)
 
     return answer
+
+
+class TestMovedRole(RelayCase):
+    """The user gives a role to another model while a request for it waits."""
+
+    def turn_fallback_off(self) -> None:
+        text = self.cfg_path.read_text(encoding="utf-8")
+        self.cfg_path.write_text(text.replace(FALLBACK, "fallback = []"), encoding="utf-8")
+
+    async def waiting(self, count: int = 1) -> None:
+        await wait_until(lambda: len(self.upstream.calls) >= count)
+
+    def silent(self, *models: str) -> None:
+        async def answer(call: Call) -> None:
+            await (stay_silent if call.model in models else answer_ok)(call)
+
+        self.upstream.answer = answer
+
+    async def test_an_answer_that_has_not_begun_comes_from_the_new_model(self):
+        self.silent("inkling")
+        await self.start_relay()
+        self.relay.state.use_preset("inkling")
+        asking = asyncio.create_task(self.post(chat("lead")))
+        await self.waiting()
+        self.relay.state.use_preset("nemotron")
+        response = await asking
+        self.assertEqual((response.status_code, content_of(response.content)), (200, "from nemotron"))
+        self.assertEqual(response.headers["x-llmswitch-model"], "nemotron")
+        self.assertEqual(self.upstream.models_called(), ["inkling", "nemotron"])
+        await asyncio.wait_for(self.upstream.calls[0].closed.wait(), 5)
+        record = await self.record()
+        self.assertEqual((record["model"], record["fallback_from"], record["error"]), ("nemotron", None, ""))
+        self.assertEqual(self.relay.health._models["inkling"].failures, 0)
+
+    async def test_an_open_stream_still_follows_the_role(self):
+        self.enterContext(mock.patch.multiple(exchange, REVIEW_START_S=0.05, KEEPALIVE_S=0.05))
+        self.silent("inkling")
+        await self.start_relay()
+        asking = asyncio.create_task(self.post(chat("review")))
+        await self.waiting()
+        await asyncio.sleep(0.2)
+        self.relay.state.set_role("review", "nemotron")
+        response = await asking
+        self.assertEqual((response.status_code, content_of(response.content)), (200, "from nemotron"))
+        self.assertIn("keep-alive", response.text)
+
+    async def test_an_edit_of_the_config_moves_it_too(self):
+        self.silent("inkling")
+        await self.start_relay()
+        asking = asyncio.create_task(self.post(chat("review")))
+        await self.waiting()
+        text = self.cfg_path.read_text(encoding="utf-8")
+        self.cfg_path.write_text(text.replace('review = "inkling"', 'review = "nemotron"'), encoding="utf-8")
+        await self.post(chat("quick"))  # any other request makes the relay read the file
+        self.assertEqual(content_of((await asking).content), "from nemotron")
+        self.assertIsNone((await self.record())["fallback_from"])
+
+    async def test_a_model_named_directly_stays(self):
+        go_on = asyncio.Event()
+
+        async def answer(call: Call) -> None:
+            await go_on.wait()
+            await answer_ok(call)
+
+        self.upstream.answer = answer
+        await self.start_relay()
+        self.relay.state.use_preset("inkling")
+        asking = asyncio.create_task(self.post(chat("inkling")))
+        await self.waiting()
+        self.relay.state.use_preset("nemotron")
+        await asyncio.sleep(0.05)
+        go_on.set()
+        self.assertEqual(content_of((await asking).content), "from inkling")
+        self.assertEqual(self.upstream.models_called(), ["inkling"])
+
+    async def test_waiting_for_a_slot(self):
+        """Nobody can see whether an answer that is not streamed has begun, so only the one in the queue moves."""
+        go_on = asyncio.Event()
+
+        async def answer(call: Call) -> None:
+            if call.model == "inkling":
+                await go_on.wait()
+            await answer_ok(call)
+
+        self.upstream.answer = answer
+        await self.start_relay(parallel=1)
+        self.relay.state.set_role("build", "inkling")
+        sent = asyncio.create_task(self.post(chat("build", stream=False)))
+        await self.waiting()
+        queued = asyncio.create_task(self.post(chat("build", stream=False)))
+        await wait_until(lambda: self.relay.limiter.snapshot()["inkling"]["waiting"] == 1)
+        self.relay.state.set_role("build", "nemotron")
+        self.assertEqual((await queued).json()["choices"][0]["message"]["content"], "from nemotron")
+        self.assertFalse(sent.done())
+        go_on.set()
+        self.assertEqual((await sent).json()["choices"][0]["message"]["content"], "from inkling")
+        self.assertEqual(self.upstream.models_called(), ["inkling", "nemotron"])
+        await self.record()
+
+    async def test_the_stand_in_goes_on_when_it_gets_the_role(self):
+        go_on = asyncio.Event()
+
+        async def answer(call: Call) -> None:
+            if call.model == "inkling":
+                return await stay_silent(call)
+            await go_on.wait()
+            await answer_ok(call)
+
+        self.upstream.answer = answer
+        await self.start_relay(first_output_timeout_s=0.1)
+        self.relay.state.use_preset("inkling")
+        asking = asyncio.create_task(self.post(chat("lead")))
+        await self.waiting(2)
+        self.relay.state.use_preset("nemotron")
+        await asyncio.sleep(0.05)
+        go_on.set()
+        self.assertEqual(content_of((await asking).content), "from nemotron")
+        self.assertEqual(self.upstream.models_called(), ["inkling", "nemotron"])
+
+    async def test_a_stand_in_that_got_the_role_and_failed_is_named_as_its_model(self):
+        go_on = asyncio.Event()
+
+        async def answer(call: Call) -> None:
+            if call.model == "nemotron":
+                await go_on.wait()
+            call.drop()
+
+        self.upstream.answer = answer
+        await self.start_relay()
+        self.relay.state.set_role("build", "inkling")
+        asking = asyncio.create_task(self.post(chat("build")))
+        await self.waiting(2)
+        self.relay.state.set_role("build", "nemotron")
+        await asyncio.sleep(0.05)
+        go_on.set()
+        self.assertIn("build 역할에 지정된 모델은 nemotron입니다", (await asking).json()["error"]["message"])
+
+    async def test_an_edit_may_give_the_new_model_more_time(self):
+        async def answer(call: Call) -> None:
+            if call.model == "inkling":
+                return await stay_silent(call)
+            await asyncio.sleep(0.6)
+            await answer_ok(call)
+
+        self.upstream.answer = answer
+        self.enterContext(mock.patch.object(exchange, "REVIEW_WAIT_S", 0.6))
+        await self.start_relay(first_output_timeout_s=0.3, total_wait_s=0.6)
+        self.turn_fallback_off()
+        asking = asyncio.create_task(self.post(chat("review")))
+        await self.waiting()
+        text = self.cfg_path.read_text(encoding="utf-8")
+        text = text.replace("first_output_timeout_s = 0.3", "first_output_timeout_s = 3")
+        text = text.replace("total_wait_s = 0.6", "total_wait_s = 3")
+        self.cfg_path.write_text(text.replace('review = "inkling"', 'review = "nemotron"'), encoding="utf-8")
+        self.relay.reload_if_changed()
+        self.assertEqual(self.relay.cfg.first_output_timeout_s, 3)
+        self.assertEqual(content_of((await asking).content), "from nemotron")
+
+    async def test_the_new_model_gets_its_time(self):
+        async def answer(call: Call) -> None:
+            if call.model == "inkling":
+                return await stay_silent(call)
+            await asyncio.sleep(0.4)
+            await answer_ok(call)
+
+        self.upstream.answer = answer
+        await self.start_relay(first_output_timeout_s=1, total_wait_s=1)
+        self.relay.state.use_preset("inkling")
+        asking = asyncio.create_task(self.post(chat("lead")))
+        await self.waiting()
+        await asyncio.sleep(0.8)
+        self.relay.state.use_preset("nemotron")
+        self.assertEqual(content_of((await asking).content), "from nemotron")
+
+    async def test_a_new_model_that_stays_silent_is_to_blame(self):
+        self.silent("inkling", "nemotron")
+        await self.start_relay(first_output_timeout_s=0.3, total_wait_s=0.6)
+        self.turn_fallback_off()
+        self.relay.state.use_preset("inkling")
+        asking = asyncio.create_task(self.post(chat("lead")))
+        await self.waiting()
+        await asyncio.sleep(0.4)
+        self.relay.state.use_preset("nemotron")
+        response = await asking
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(
+            "nemotron 모델이 0.3초 안에 답을 시작하지 않았습니다(config.toml의 first_output_timeout_s)",
+            response.json()["error"]["message"],
+        )
+        failures = {name: model.failures for name, model in self.relay.health._models.items()}
+        self.assertEqual((failures.get("inkling", 0), failures["nemotron"]), (0, 1))
+
+    async def test_the_new_model_comes_first_even_when_it_failed_lately(self):
+        self.silent("inkling")
+        await self.start_relay()
+        self.relay.state.use_preset("inkling")
+        asking = asyncio.create_task(self.post(chat("lead")))
+        await self.waiting()
+        with mock.patch.object(self.relay.health, "cooling", lambda model, now: model == "nemotron"):
+            self.relay.state.use_preset("nemotron")
+            self.assertEqual(content_of((await asking).content), "from nemotron")
+        self.assertEqual(self.upstream.models_called(), ["inkling", "nemotron"])
+
+    @ANY_ROLE
+    async def test_after_a_failure_the_new_model_is_asked_and_not_the_old_stand_in(self):
+        go_on = asyncio.Event()
+
+        async def answer(call: Call) -> None:
+            if call.model == "inkling":
+                await go_on.wait()
+                return await call.reply(503, BUSY)
+            await answer_ok(call)
+
+        self.upstream.answer = answer
+        await self.start_relay()
+        for fallback in (True, False):
+            with self.subTest(fallback=fallback):
+                if not fallback:
+                    self.turn_fallback_off()
+                self.upstream.calls.clear()
+                go_on.clear()
+                self.relay.state.set_role("lead", "inkling")
+                asking = asyncio.create_task(self.post(chat("lead", stream=False)))
+                await self.waiting()
+                self.relay.state.set_role("lead", "gemma")
+                await asyncio.sleep(0.05)
+                go_on.set()
+                self.assertEqual((await asking).json()["choices"][0]["message"]["content"], "from gemma")
+                self.assertEqual(self.upstream.models_called(), ["inkling", "gemma"])
+
+    async def test_a_stand_in_that_left_the_config(self):
+        """The request goes on with the config that it began with."""
+        go_on = asyncio.Event()
+
+        async def answer(call: Call) -> None:
+            if call.model == "nemotron":
+                await go_on.wait()
+                return await call.reply(503, BUSY)
+            await answer_ok(call)
+
+        self.upstream.answer = answer
+        await self.start_relay()
+        text = self.cfg_path.read_text(encoding="utf-8").replace(FALLBACK, 'fallback = ["inkling"]')
+        self.cfg_path.write_text(text, encoding="utf-8")
+        asking = asyncio.create_task(self.post(chat("lead")))
+        await self.waiting()
+        block = text[text.index("[models.inkling]") : text.index("[presets.inkling]")]
+        text = text.replace(block, "").replace('"inkling"', '"nemotron"')
+        self.cfg_path.write_text(text, encoding="utf-8")
+        await self.post(chat("quick"))
+        self.assertEqual(self.relay.config_problems, [])
+        go_on.set()
+        self.assertEqual(content_of((await asking).content), "from inkling")
+
+    @ANY_ROLE
+    async def test_every_further_change_counts(self):
+        self.silent("inkling", "nemotron")
+        await self.start_relay()
+        asking = asyncio.create_task(self.post(chat("lead")))
+        for count, model in enumerate(("inkling", "nemotron", "gemma"), 1):
+            await self.waiting(count)
+            self.relay.state.set_role("lead", model)
+        self.assertEqual(content_of((await asking).content), "from gemma")
+        self.assertEqual(self.upstream.models_called(), ["nemotron", "inkling", "nemotron", "gemma"])
+
+    async def test_a_tool_that_hangs_up_frees_both(self):
+        self.silent("inkling", "nemotron")
+        await self.start_relay()
+        self.relay.state.use_preset("inkling")
+        asking = asyncio.create_task(self.post(chat("lead")))
+        await self.waiting()
+        self.relay.state.use_preset("nemotron")
+        await self.waiting(2)
+        asking.cancel()
+        for call in self.upstream.calls:
+            await asyncio.wait_for(call.closed.wait(), 5)
+        self.assertEqual((await self.record())["status"], 499)
 
 
 class TestTooLong(RelayCase):
@@ -319,6 +597,7 @@ class TestTooLong(RelayCase):
 
 
 class TestFirstOutput(RelayCase):
+    @ANY_ROLE
     async def test_silent_model_is_given_up(self):
         async def answer(call: Call) -> None:
             if call.model == "gemma":
@@ -336,6 +615,7 @@ class TestFirstOutput(RelayCase):
         for call in self.upstream.calls[:2]:
             await asyncio.wait_for(call.closed.wait(), 5)
 
+    @ANY_ROLE
     async def test_stream_that_ends_without_an_answer_is_given_up(self):
         async def answer(call: Call) -> None:
             if call.model == "gemma":
@@ -426,6 +706,207 @@ class TestFirstOutput(RelayCase):
         )
         self.assertEqual(self.relay.health._models["inkling"].failures, 1)
 
+    async def test_a_request_may_bring_its_own_waiting_time(self):
+        async def slow(call: Call) -> None:
+            await asyncio.sleep(0.6)
+            await answer_ok(call)
+
+        self.upstream.answer = slow
+        with mock.patch.object(exchange, "WHOLE_ANSWER_S", 0.2), mock.patch.object(relay, "SILENCE_S", 0.3):
+            await self.start_relay(total_wait_s=0.2)
+            for stream in (True, False):
+                body = chat("inkling") | {"stream": stream}
+                with self.subTest("without it", stream=stream):
+                    self.assertEqual((await self.post(body)).status_code, 503)
+                with self.subTest("longer than the relay's limits", stream=stream):
+                    response = await self.post(body, headers={"x-llmswitch-wait-s": "5"})
+                    self.assertEqual(response.status_code, 200)
+                    text = (
+                        content_of(response.content) if stream else response.json()["choices"][0]["message"]["content"]
+                    )
+                    self.assertEqual(text, "from inkling")
+                    self.assertNotIn("x-llmswitch-wait-s", self.upstream.calls[-1].headers)
+
+    async def test_own_waiting_time_that_ends(self):
+        self.upstream.answer = stay_silent
+        await self.start_relay(first_output_timeout_s=5, total_wait_s=0.1)
+        for stream, words in ((True, "0.3초 안에 답을 시작하지"), (False, "0.3초 안에 답을 끝낸")):
+            with self.subTest(stream=stream), mock.patch.object(exchange, "WHOLE_ANSWER_S", 0.1):
+                response = await self.post(chat("inkling") | {"stream": stream}, headers={"x-llmswitch-wait-s": "0.3"})
+                self.assertEqual((response.status_code, response.headers["retry-after"]), (503, "10"))
+                message = response.json()["error"]["message"]
+                self.assertIn(words, message)
+                self.assertNotIn("config.toml", message)
+        self.assertEqual(self.relay.health._models["inkling"].failures, 0)  # it did not get its full time
+
+    async def test_own_waiting_time_never_makes_the_wait_shorter(self):
+        """A tool that wants less hangs up by itself."""
+
+        async def slow(call: Call) -> None:
+            await asyncio.sleep(0.4)
+            await answer_ok(call)
+
+        self.upstream.answer = slow
+        await self.start_relay()
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                response = await self.post(chat("inkling") | {"stream": stream}, headers={"x-llmswitch-wait-s": "0.1"})
+                self.assertEqual(response.status_code, 200)
+
+    @ANY_ROLE
+    async def test_own_waiting_time_holds_for_the_whole_role(self):
+        """The others still get their chance after ``first_output_timeout_s``."""
+
+        async def answer(call: Call) -> None:
+            if call.model == "gemma":
+                await asyncio.sleep(0.5)
+                await answer_ok(call)
+            else:
+                await stay_silent(call)
+
+        self.upstream.answer = answer
+        await self.start_relay(first_output_timeout_s=0.1, total_wait_s=0.3)
+        response = await self.post(chat("lead"), headers={"x-llmswitch-wait-s": "5"})
+        self.assertEqual((response.status_code, content_of(response.content)), (200, "from gemma"))
+
+    async def test_a_slow_reviewer_is_waited_for(self):
+        """A stand-in overlooks too much. The longest wait of the others does not hold for "review"."""
+
+        async def slow(call: Call) -> None:
+            await asyncio.sleep(0.4)
+            await answer_ok(call)
+
+        self.upstream.answer = slow
+        with mock.patch.object(exchange, "WHOLE_ANSWER_S", 0.2):
+            await self.start_relay(first_output_timeout_s=0.1, total_wait_s=0.2)
+            for stream in (True, False):
+                with self.subTest(stream=stream):
+                    response = await self.post(chat("review", stream=stream))
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.headers["x-llmswitch-model"], "inkling")
+        self.assertEqual(self.upstream.models_called(), ["inkling", "inkling"])
+
+    async def test_nobody_stands_in_for_the_reviewer(self):
+        async def hang_up(call: Call) -> None:
+            call.drop()
+
+        self.enterContext(mock.patch.multiple(exchange, REVIEW_WAIT_S=0.3, WHOLE_ANSWER_S=0.2))
+        await self.start_relay(first_output_timeout_s=0.1, total_wait_s=0.2)
+        for answer, status in ((stay_silent, 503), (hang_up, 502)):
+            for stream in (True, False):
+                with self.subTest(status=status, stream=stream):
+                    self.upstream.answer = answer
+                    self.upstream.calls.clear()
+                    response = await self.post(chat("review", stream=stream))
+                    message = response.json()["error"]["message"]
+                    self.assertEqual((response.status_code, self.upstream.models_called()), (status, ["inkling"]))
+                    self.assertIn("llm set review", message)
+                    self.assertNotIn("config.toml", message)
+
+    async def test_a_tool_that_waits_less_than_the_reviewer_gets_an_open_stream(self):
+        self.enterContext(mock.patch.multiple(exchange, REVIEW_START_S=0.1, KEEPALIVE_S=0.05, REVIEW_WAIT_S=0.5))
+        await self.start_relay(first_output_timeout_s=0.5, total_wait_s=0.5)
+
+        async def slow(call: Call) -> None:
+            await asyncio.sleep(0.3)
+            await answer_ok(call)
+
+        with self.subTest("an answer"):
+            self.upstream.answer = slow
+            response = await self.post(chat("review"))
+            self.assertRegex(response.text, r"\A(: keep-alive\n\n){2,}data: ")
+            self.assertEqual((response.status_code, content_of(response.content)), (200, "from inkling"))
+            self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))
+            self.assertNotIn("x-llmswitch-model", response.headers)
+            self.assertEqual((await self.record())["error"], "")
+        with self.subTest("no answer"):
+            self.upstream.answer = stay_silent
+            response = await self.post(chat("review"))
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("llm set review", json.loads(response.text.split("data: ")[1])["error"]["message"])
+            self.assertIn("inkling", (await self.record())["error"])
+        with self.subTest("an error of the server"):  # its words stay, because tools look for hints in them
+            for status, advice in ((400, False), (503, True)):
+
+                async def refuse(call: Call, status: int = status) -> None:
+                    await asyncio.sleep(0.3)
+                    await call.reply(status, {"error": {"message": "maximum context length is 5"}})
+
+                self.upstream.answer = refuse
+                text = (await self.post(chat("review"))).text
+                self.assertIn("maximum context length is 5", text)
+                self.assertEqual("llm set review" in text, advice)
+        with self.subTest("a tool that hangs up"):
+            for began in (False, True):
+                self.enterContext(mock.patch.object(exchange, "REVIEW_START_S", 0.05 if began else 0.2))
+                self.upstream.answer = stay_silent
+                self.upstream.calls.clear()
+                asking = asyncio.create_task(self.post(chat("review")))
+                await wait_until(lambda: len(self.upstream.calls) == 1)
+                await asyncio.sleep(0.1)
+                asking.cancel()
+                self.assertIn("도구가 연결을 끊었습니다", (await self.record())["error"])
+                await asyncio.sleep(0.2)  # nothing goes on writing
+                holding = [t for t in asyncio.all_tasks() if "_hold_open" in str(t.get_coro())]
+                self.assertEqual(holding, [])
+        with self.subTest("another role"):
+            self.upstream.answer = slow
+            response = await self.post(chat("lead"))
+            self.assertNotIn("keep-alive", response.text)
+            self.assertEqual(response.headers["x-llmswitch-model"], "nemotron")
+
+    async def test_waiting_time_that_cannot_be_used(self):
+        await self.start_relay()
+        for value in ("", "soon", "0", "-1", "nan", "inf", "3601", "1e999", "1_0", "٣"):
+            with self.subTest(value=value):
+                response = await self.post(chat("inkling"), headers={"x-llmswitch-wait-s": value.encode()})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("x-llmswitch-wait-s", response.json()["error"]["message"])
+                self.assertRegex(response.json()["error"]["message"], "[가-힣]")
+        self.assertEqual(self.upstream.calls, [])
+
+    async def test_an_answer_that_falls_silent_is_given_up_in_spite_of_a_long_waiting_time(self):
+        async def answer(call: Call) -> None:
+            await call.start()
+            await call.event(delta(content="begun"))
+            await stay_silent(call)
+
+        self.upstream.answer = answer
+        with mock.patch.object(exchange, "SILENCE_S", 0.3), mock.patch.object(exchange, "KEEPALIVE_S", 0.1):
+            await self.start_relay()
+            started = time.monotonic()
+            response = await self.post(chat("inkling"), headers={"x-llmswitch-wait-s": "60"})
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn(b"begun", response.content)
+        self.assertIn("연결이 끊겼습니다", response.content.decode("utf-8"))
+
+    async def test_a_tool_that_reads_slowly_is_not_a_silent_server(self):
+        put = exchange.Exchange._write
+
+        async def slow_write(self: exchange.Exchange, data: bytes) -> None:
+            await asyncio.sleep(0.6)
+            await put(self, data)
+
+        async def answer(call: Call) -> None:
+            await call.start()
+            for text in ("one ", "two"):
+                await call.event(delta(content=text))
+                await asyncio.sleep(0.9)
+            await call.event(finish())
+            await call.end()
+
+        self.upstream.answer = answer
+        with (
+            mock.patch.object(exchange, "SILENCE_S", 0.7),
+            mock.patch.object(exchange, "KEEPALIVE_S", 0.05),
+            mock.patch.object(exchange.Exchange, "_write", slow_write),
+        ):
+            await self.start_relay()
+            response = await self.post(chat("inkling"), headers={"x-llmswitch-wait-s": "60"})
+        self.assertEqual(content_of(response.content), "one two")
+        self.assertNotIn("끊겼습니다", response.content.decode("utf-8"))
+
+    @ANY_ROLE
     async def test_the_last_model_may_use_the_time_that_is_left(self):
         async def slow(call: Call) -> None:
             await asyncio.sleep(0.7)
@@ -481,6 +962,7 @@ class TestFirstOutput(RelayCase):
         self.assertEqual(response.content.count(b": still alive\n\n"), 8)
         self.assertGreaterEqual(response.content.partition(b"late")[2].count(b": keep-alive\n\n"), 2)
 
+    @ANY_ROLE
     async def test_refusal_names_the_assigned_model_and_all_that_were_asked(self):
         await self.start_relay()
         for answer, status, reason in ((cut_off, 502, "연결"), (stay_silent, 503, "total_wait_s")):
@@ -599,6 +1081,55 @@ class TestRelaying(RelayCase):
         self.assertGreaterEqual(response.content.count(b": keep-alive\n\n"), 2)
         rest = response.content.replace(b": keep-alive\n\n", b"")
         self.assertTrue(rest.endswith(b'\n\ndata: {"choices": []}\n\ndata: [DONE]\n\n'), rest)
+
+    async def test_speed_of_an_answer(self):
+        async def answer(call: Call) -> None:
+            await asyncio.sleep(0.3)  # the time to the first output does not count
+            await call.start()
+            await call.event(delta(content="first"))
+            await asyncio.sleep(0.5)
+            await call.event(finish())
+            await call.event({"choices": [], "usage": {"completion_tokens": 100}})
+            if call.body["messages"][0]["content"] == "broken":
+                return call.drop()
+            await call.end()
+
+        self.upstream.answer = answer
+        await self.start_relay()
+        with mock.patch.object(health, "SPEED_S", 0.4):
+            with contextlib.suppress(httpx.HTTPError):
+                await self.post(chat("nemotron", "broken"))
+            await self.record()
+            self.assertIsNone(self.relay.health.median_speed("nemotron", time.monotonic()))
+            await self.post(chat("nemotron"))
+            await self.record()
+        speed = self.relay.health.median_speed("nemotron", time.monotonic())
+        assert speed is not None
+        self.assertTrue(100 < speed <= 201, speed)
+
+    async def test_a_tool_that_reads_slowly_does_not_change_the_speed(self):
+        async def answer(call: Call) -> None:
+            await call.start()
+            await call.event(delta(content="first"))
+            await asyncio.sleep(0.2)
+            await call.event(finish())
+            await call.event({"choices": [], "usage": {"completion_tokens": 100}})
+            await call.end()
+
+        writing = exchange.Exchange._write
+
+        async def slowly(self: exchange.Exchange, data: bytes) -> None:
+            await writing(self, data)
+            await asyncio.sleep(0.3)
+
+        self.upstream.answer = answer
+        await self.start_relay()
+        with mock.patch.object(health, "SPEED_S", 0.1), mock.patch.object(exchange.Exchange, "_write", slowly):
+            await self.post(chat("nemotron"))
+            await self.record()
+        speed = self.relay.health.median_speed("nemotron", time.monotonic())
+        assert speed is not None
+        self.assertGreater(speed, 300)
 
     async def test_non_streaming(self):
         self.upstream.answer = failing(nemotron=500)

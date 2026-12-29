@@ -38,7 +38,10 @@ def _claude_role(name: str) -> str:
 
 
 def resolve(requested: str, cfg: Config, state: State, health: Health, now: float) -> Route:
-    """A role gets fallbacks; a model named directly is never swapped for another one."""
+    """A role gets fallbacks, except "review": a stand-in overlooks too much, so a slow reviewer is waited for.
+
+    A model named directly is never swapped for another one.
+    """
     if requested in cfg.models:
         return Route(requested, None, [requested])
     if requested in ROLES:
@@ -47,5 +50,6 @@ def resolve(requested: str, cfg: Config, state: State, health: Health, now: floa
         role = _claude_role(requested)
     else:
         raise UnknownModel("'%s'은(는) 없는 모델 이름입니다. 쓸 수 있는 이름: %s" % (requested, ", ".join(NAMES(cfg))))
-    in_order = dict.fromkeys([state.roles[role], *cfg.fallback])
+    others = [] if role == "review" else [name for name in cfg.fallback if cfg.models[name].may_have(role)]
+    in_order = dict.fromkeys([state.roles[role], *others])
     return Route(requested, role, sorted(in_order, key=lambda model: health.cooling(model, now)))

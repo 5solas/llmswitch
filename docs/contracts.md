@@ -26,7 +26,11 @@ Signatures as in the plan, plus:
   the length only when they are installed. `advice.short_roles(cfg, roles) -> dict[str, str]` tells where that matters.
 - `COMPACT = "compact"` is the role that shortens conversations for the tools. A preset without it uses its `lead`.
 - `resolve` order: the assigned model, then `cfg.fallback` without duplicates; cooling models go last, never removed.
-  Model names give exactly one candidate.
+  Model names give exactly one candidate, and so does `review`: nobody stands in, the relay waits `REVIEW_WAIT_S`.
+  For a stream it sends the status line after `REVIEW_START_S` and then keep-alive lines, because omo and opencode2 give up
+  a silent relay after 300 s; a failure after that is an error event, and `x-llmswitch-model` is missing.
+- `ModelSpec.may_have(role) -> bool`: a model with "gemma" in its `model_id` only has `quick`. A preset that says
+  otherwise is a config problem, `State.set_role` refuses it, a saved switch is not used, `resolve` leaves it out.
 - `limiter.LimitTimeout` is raised when `deadline` (a `time.monotonic()` value) passes while waiting.
   `snapshot() -> {model: {"running": int, "waiting": int, "limit": int}}`. `release()` is idempotent.
 
@@ -57,6 +61,20 @@ Signatures as in the plan, plus:
   others said; the refusal of a model that stood in counts less than a failure.
 - A model has `first_output_timeout_s` to begin a stream while another candidate with a usable key is left. The last one,
   and a model called by its own name, have all that is left of `total_wait_s`.
+- When a role gets another model (`llm use`, `llm set`, the page, or an edit of config.toml that the relay has read),
+  a request for the role that has no answer yet is asked anew there, first of all candidates even when that model failed
+  lately. It then has at least `first_output_timeout_s` from the move on, the queue included. `await
+  relay.role_moves(role, model)` returns at such a change. A started answer stays, and so does a request that was sent
+  without `stream`, because nobody can see whether its answer has begun; only when that fails is the new model asked. A
+  model called by its own name never moves, and a stand-in that gets the role goes on. The model that was left gets no
+  mark for a failure.
+- A request may bring the header `x-llmswitch-wait-s`: seconds, more than 0 and at most 3600; anything else gives a 400.
+  They count from its arrival, the queue included, and replace `total_wait_s` for a stream (until it begins) or the 600 s
+  for an answer that is not streamed. Only a longer wait counts: a tool that wants less hangs up by itself. All other
+  limits stay: a stream passes to the next candidate after `first_output_timeout_s` (an answer that is not streamed never
+  does), a translation of the question gets no more time than without the header, a correction of the answer comes on top,
+  and a started stream that stays silent for 600 s is given up. The request holds its slot all the time, also when the
+  connection died unnoticed. The model server does not get the header.
 
 ## Anthropic (Tasks 5-6)
 `view.py` and `convert.py`: pure functions on dicts, no I/O, inputs never mutated. Names and signatures as in the plan,
@@ -88,9 +106,9 @@ running relay through this API and edits `state.json` directly (through `State`)
 {"version": "0.1.0", "pid": 1, "started_ts": 0.0, "config_path": "", "config_problems": [],
  "roles": {"lead": "nemotron"}, "short_roles": {"lead": "Korean text"}, "preset": "nemotron", "preset_modified": false,
  "presets": {"nemotron": {"lead": "nemotron"}},
- "models": [{"name": "nemotron", "model_id": "", "provider": "deepinfra", "thinking": "high", "context": 262144,
+ "models": [{"name": "nemotron", "model_id": "", "provider": "deepinfra", "roles": ["lead"], "thinking": "high", "context": 262144,
              "translate": true, "can_translate": true, "parallel": 24, "running": 0, "waiting": 0, "cooling": false,
-             "median_first_ms": null, "slow": false}],
+             "median_first_ms": null, "slow": false, "tokens_per_s": null}],
  "roles_last_hour": {"lead": 0}, "suggested_preset": null,
  "warnings": ["Korean text"],
  "routes": [{"tool": "omo", "item": "agents.build.model", "ok": true}],
@@ -106,7 +124,9 @@ a changed config that needs `llm install`, roles whose model takes less than the
 by role), answers cut at their longest length in the last hour (requests with tools only, and only while `output` is
 what it was then), routes that bypass the relay, and tool settings that could not be checked; not slowness (the page
 shows that itself). `limit` is the longest answer the request allowed as it went to the model, 0 when it named none, and
-`output` what config.toml allowed that model then. `cut`: the server said so, or the answer used up `limit`. `seen` and `median_first_ms`: last use since the start, and the last hour only.
+`output` what config.toml allowed that model then. `cut`: the server said so, or the answer used up `limit`. `seen` and `median_first_ms`: last use since the start, and the last hour only. `tokens_per_s`: the median of the
+newest streams of the last hour, from the first output on; `null` when none was long enough (50 tokens, 1 s) or the tools
+did not ask for the token count.
 `GET /api/translations` -> `{"pairs": [...]}`. POST bodies: `/api/roles {"role","model"}`, `/api/preset {"name"}`,
 `/api/limit {"model","parallel"}`, `/api/translation {"model","on"}`, `/api/measure {}`. Success returns the new status
 JSON; a mistake returns 400 `{"error": "Korean text"}`. Writes need header `X-LLMSwitch: 1`.

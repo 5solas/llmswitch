@@ -10,6 +10,7 @@ import re
 import time
 import traceback
 import uuid
+from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import quote
@@ -27,7 +28,7 @@ from llmswitch.feed import Feed
 from llmswitch.keys import KeyProblem, usable_key
 from llmswitch.limiter import LimitTimeout
 from llmswitch.records import Record
-from llmswitch.relay import Relay
+from llmswitch.relay import CONNECT_S, SILENCE_S, Relay
 from llmswitch.router import Route, UnknownModel, resolve
 from llmswitch.translate.sse import split_events
 from llmswitch.translation import Question
@@ -35,6 +36,11 @@ from llmswitch.translation import Question
 MAX_BODY = 64 * 2**20
 TOO_LARGE = "요청이 너무 큽니다. 한 번에 %dMB까지 보낼 수 있습니다." % (MAX_BODY // 2**20)
 WHOLE_ANSWER_S = 600.0  # waiting and all attempts together, for an answer that is not streamed
+# Nobody stands in for a slow reviewer. A little less than the 900 s after which Hermes gives up a silent relay.
+REVIEW_WAIT_S = 840.0
+REVIEW_START_S = 240.0  # omo and opencode2 give up a silent relay after 300 s, but not an answer that has begun
+WAIT_HEADER = "x-llmswitch-wait-s"  # seconds, for a request that waits longer than total_wait_s or WHOLE_ANSWER_S
+MAX_WAIT_S = 3600
 KEEPALIVE_S = 15.0
 TICK_S = 0.25  # how often the check of an answer looks at the clock
 WRITE_S = 600.0  # a paused terminal window may stop a tool from reading for minutes
@@ -43,14 +49,17 @@ RETRY_AFTER_S = 10
 TAIL = 8192  # bytes at the end of a stream that are searched for the token count and for how it ended
 MAX_NAME = 100  # characters of an unknown model name that are recorded
 
+NO_STAND_IN = "검토(review)는 다른 모델에 넘기지 않습니다. 급하면 llm set review로 모델을 바꾸세요."
 _EVENT_ENDS = (b"\n\n", b"\r\n\r\n", b"\r\r")
 _BROKEN = (httpx.HTTPError, OSError)  # no connection, or one that was cut
+_SECONDS_RE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9})?")
 _CANARY_RE = re.compile(rb"LLMSWITCH-TEST-[0-9A-Fa-f]{1,64}")
 # How servers say that a question is longer than the model can take: vLLM, SGLang, DeepInfra, Anthropic.
 _TOO_LONG_RE = re.compile(
     rb"context[ _](?:length|window)|maximum model length|(?:prompt|input) (?:is )?too long", re.IGNORECASE
 )
 _JSON = [(b"content-type", b"application/json")]
+_EVENTS = [(b"content-type", b"text/event-stream; charset=utf-8"), (b"cache-control", b"no-cache")]
 # Headers of the model server that describe its own connection, or that its answer no longer fits.
 _DROPPED = frozenset(
     "connection keep-alive proxy-authenticate proxy-connection te trailer transfer-encoding upgrade "
@@ -86,6 +95,10 @@ class _Refused(Exception):
         self.message = message
 
 
+class _Moved(Exception):
+    """The role went to another model while one was asked that has failed now."""
+
+
 class Exchange:
     def __init__(self, relay: Relay, dialect: Dialect, tool: str, scope: Scope, receive: Receive, send: Send) -> None:
         self._relay = relay
@@ -95,11 +108,18 @@ class Exchange:
         self._headers = Headers(scope=scope)
         self._arrived = time.monotonic()
         self._started = False  # the tool has got a status line
+        self._holding: asyncio.Task[None] | None = None  # see _hold_open
+        self._let_go = asyncio.Event()  # it has to end
         self._complete = False  # it has got a whole stream; whoever hangs up now does no harm
         self._ended = False
         self._stopped_by = "중계기를 멈췄습니다."
         self._rec = Record(ts=time.time(), id=uuid.uuid4().hex[:12], tool=tool)
+        self._assigned = ""  # the model that had the role when the asking began, or that was named directly
         self._asked: list[str] = []  # the models, in order
+        self._begun = False  # the answer may have begun, so the model that was asked is kept
+        self._usual_s = self._wait_s = 0.0  # how long it may wait; the second one is longer with WAIT_HEADER
+        self._heard = 0.0  # when the server last sent anything, or the tool last took something
+        self._received = 0.0  # when the server last sent anything
 
     # ---- lifecycle
 
@@ -122,23 +142,24 @@ class Exchange:
     async def _work(self) -> None:
         watcher: asyncio.Task[None] | None = None
         try:
-            raw = await self._read_body()
-            watcher = asyncio.create_task(self._watch(asyncio.current_task()))
-            reply = await self._answer(raw)
-        except _Refused as exc:
-            reply = self._own_reply(exc.status, exc.message)
-        except BadRequest as exc:
-            reply = self._own_reply(400, str(exc))
-        except Exception as exc:
-            _log_mistake(exc)
-            reply = self._own_reply(500, "중계기 안에서 오류가 났습니다. 중계기 기록(relay.log)을 확인하세요.")
-        try:
+            try:
+                raw = await self._read_body()
+                watcher = asyncio.create_task(self._watch(asyncio.current_task()))
+                reply = await self._answer(raw)
+            except _Refused as exc:
+                reply = self._own_reply(exc.status, exc.message)
+            except BadRequest as exc:
+                reply = self._own_reply(400, str(exc))
+            except Exception as exc:
+                _log_mistake(exc)
+                reply = self._own_reply(500, "중계기 안에서 오류가 났습니다. 중계기 기록(relay.log)을 확인하세요.")
             if reply is not None:
                 await self._reply(reply)
             await self._end()
-        finally:
-            if watcher is not None:
-                watcher.cancel()
+        finally:  # also when the tool has hung up
+            for helper in (watcher, self._holding):
+                if helper is not None:
+                    helper.cancel()
 
     async def _read_body(self) -> bytes:
         parts = []
@@ -173,11 +194,43 @@ class Exchange:
     # ---- sending to the tool
 
     async def _start(self, status: int, headers: list[tuple[bytes, bytes]]) -> None:
-        self._rec.status = status
+        self._begun = True
+        await self._held_open()
+        if self._started:
+            return
         if self._rec.model:
             headers = [*headers, (b"x-llmswitch-model", quote(self._rec.model, safe="/:@+ ").encode("ascii"))]
+        await self._send_head(status, headers)
+
+    async def _send_head(self, status: int, headers: list[tuple[bytes, bytes]]) -> None:
+        self._rec.status = status
         self._started = True
         await self._put({"type": "http.response.start", "status": status, "headers": headers})
+
+    async def _hold_open(self) -> None:
+        """Begin the stream for a tool that would not wait as long as the reviewer may take. Until the model really
+        answers, the role may still move, so no header names the model."""
+        if await self._told_to_let_go(REVIEW_START_S):
+            return
+        await self._send_head(200, _EVENTS)
+        while True:
+            await self._write(self._dialect.keepalive)
+            if await self._told_to_let_go(KEEPALIVE_S):
+                return
+
+    async def _told_to_let_go(self, within_s: float) -> bool:
+        try:
+            await asyncio.wait_for(self._let_go.wait(), within_s)
+        except TimeoutError:
+            return False
+        return True
+
+    async def _held_open(self) -> None:
+        """End ``_hold_open`` between two writes. What went wrong in it ends this request, too."""
+        self._let_go.set()
+        holding, self._holding = self._holding, None
+        if holding is not None:
+            await holding
 
     async def _write(self, data: bytes) -> None:
         await self._put({"type": "http.response.body", "body": data, "more_body": True})
@@ -195,8 +248,14 @@ class Exchange:
 
     async def _reply(self, reply: Reply) -> None:
         self._rec.error = reply.error
+        await self._held_open()
         if self._started:
-            await self._write(self._dialect.error_event(reply.error))
+            text = reply.error
+            if not reply.own:  # tools look for hints in the server's words
+                text += " 서버의 답: " + reply.body[:2000].decode("utf-8", "replace")
+                if reply.failed and self._rec.role == "review":
+                    text += " " + NO_STAND_IN
+            await self._write(self._dialect.error_event(text))
             return
         await self._start(reply.status, [*reply.headers, (b"content-length", b"%d" % len(reply.body))])
         await self._write(reply.body)
@@ -223,24 +282,44 @@ class Exchange:
 
         relay = self._relay
         relay.reload_if_changed()
-        cfg = relay.cfg  # a config saved from here on is for the next request
+        cfg = relay.cfg
         if self._dialect.model_name(requested) not in cfg.models:
             requested = self._rec.requested  # a name this long cannot be right, and the answer repeats it
         requested = self._dialect.model_name(requested)
-        try:
-            route = resolve(requested, cfg, relay.state, relay.health, time.monotonic())
-        except UnknownModel as exc:
-            raise _Refused(404, str(exc)) from None
-        self._rec.role = route.role
-        assigned = relay.state.roles[route.role] if route.role else requested
         streaming = body.get("stream") is True
-        deadline = self._arrived + (cfg.total_wait_s if streaming else WHOLE_ANSWER_S)
-
-        reply = await self._ask_in_turn(cfg, route, assigned, body, deadline)
-        if reply is None or not reply.own or reply.status not in (502, 503) or len(self._asked) < 2:
+        self._usual_s = cfg.total_wait_s if streaming else WHOLE_ANSWER_S
+        review_s = REVIEW_WAIT_S if requested == "review" else 0
+        self._wait_s = max(self._usual_s, review_s, _own_wait(self._headers))
+        deadline = self._arrived + self._wait_s
+        if review_s and streaming:
+            self._holding = asyncio.create_task(self._hold_open())
+        question = Question(relay.translation, relay.pairs, self._dialect, body)
+        moved = False
+        while True:
+            cfg = relay.cfg  # a config saved from here on is for the next request, unless the role moves
+            try:
+                route = resolve(requested, cfg, relay.state, relay.health, time.monotonic())
+            except UnknownModel as exc:
+                raise _Refused(404, str(exc)) from None
+            self._rec.role = route.role
+            self._assigned = requested if route.role is None else relay.state.roles[route.role]
+            if moved:  # the user has just chosen this model, so its failures of before do not put it last
+                others = [name for name in route.candidates if name != self._assigned]
+                route = replace(route, candidates=[self._assigned, *others])
+            moved, reply = await self._unless_moved(self._ask_in_turn(cfg, route, question, deadline))
+            if not moved:
+                break
+            self._asked.clear()
+            # No whole new total_wait_s, because the tool has its own limit for all of it.
+            deadline = max(deadline, time.monotonic() + relay.cfg.first_output_timeout_s)
+        if reply is None or not reply.own or reply.status not in (502, 503):
             return reply  # other words of the relay, such as those about a refused key, are about one model
+        if route.role == "review":
+            return self._own_reply(reply.status, "%s %s" % (reply.error, NO_STAND_IN))
+        if len(self._asked) < 2:
+            return reply
         message = "%s 역할에 지정된 모델은 %s입니다. %s 모델에 차례로 물었지만 답한 모델이 없습니다. 마지막 이유: %s"
-        message %= (route.role, assigned, ", ".join(self._asked), reply.error)
+        message %= (route.role, self._owner(), ", ".join(self._asked), reply.error)
         if reply.status == 503 and streaming:
             message += (
                 " 모델이 느린 날에는 config.toml의 first_output_timeout_s(다음 모델로 넘어가기 전에 기다리는 시간, "
@@ -248,11 +327,47 @@ class Exchange:
             )
         return self._own_reply(reply.status, message)
 
-    async def _ask_in_turn(
-        self, cfg: Config, route: Route, assigned: str, body: dict[str, Any], deadline: float
-    ) -> Reply | None:
-        relay = self._relay
-        question = Question(relay.translation, relay.pairs, self._dialect, body)
+    def _owner(self) -> str:
+        """The model that has the role at this moment, or the one that was named directly."""
+        role = self._rec.role
+        return self._assigned if role is None else self._relay.state.roles[role]
+
+    def _check_moved(self) -> None:
+        """Before anything else is asked, or a failure is told: a model that got the role meanwhile comes first."""
+        if self._owner() not in (self._assigned, *self._asked):
+            raise _Moved
+
+    async def _unless_moved(self, asking: Coroutine[Any, Any, Reply | None]) -> tuple[bool, Reply | None]:
+        """The result of ``asking``, or True as soon as the user gives the role to a model that is not being asked.
+
+        A model is changed because it is slow, so waiting for its answer would be of no use. An answer that has begun
+        is never dropped.
+        """
+        role, owner = self._rec.role, self._assigned
+        if role is None:
+            return False, await asking
+        work = asyncio.create_task(asking)
+        moving = None
+        try:
+            while True:
+                moving = asyncio.create_task(self._relay.role_moves(role, owner))
+                await asyncio.wait({work, moving}, return_when=asyncio.FIRST_COMPLETED)
+                if work.done():
+                    try:
+                        return False, work.result()
+                    except _Moved:
+                        return True, None
+                owner = self._owner()
+                if not self._begun and owner != self._rec.model:
+                    return True, None
+        finally:  # also when the tool hangs up: the slot has to be free before this returns
+            work.cancel()
+            if moving is not None:
+                moving.cancel()
+            await asyncio.wait({work})
+
+    async def _ask_in_turn(self, cfg: Config, route: Route, question: Question, deadline: float) -> Reply | None:
+        relay, assigned = self._relay, self._assigned
         failure: tuple[Reply, ModelSpec] | None = None
         refusal: tuple[Reply, ModelSpec] | None = None  # because of the question's length
         own_refusal = False  # by the role's own model, which is well and can answer a shorter question
@@ -260,6 +375,7 @@ class Exchange:
         missing = ""
         ready = [name for name in route.candidates if _has_key(cfg.models[name])]
         for name in route.candidates:
+            self._check_moved()
             spec = cfg.models[name]
             if spec.context <= refused_at:
                 continue
@@ -273,8 +389,11 @@ class Exchange:
                 raise _Refused(401, str(exc)) from None
             self._asking(spec, assigned if name != assigned else None)
             self._asked.append(name)
+            self._begun = False
             # A model's slot is for its own work only, so the question is translated first.
-            prepared, check = await question.prepare(cfg, self._rec, relay.state.translate[name], deadline)
+            until = min(deadline, time.monotonic() + self._usual_s)  # a longer wait is for the model that answers
+            translate = relay.state.translate.get(name, spec.translate)  # it may have left config.toml meanwhile
+            prepared, check = await question.prepare(cfg, self._rec, translate, until)
             queued = time.monotonic()
             try:
                 ticket = await relay.limiter.acquire(name, route.role, deadline)
@@ -296,8 +415,9 @@ class Exchange:
             if reply is None:
                 return None
             if reply.too_long:
-                own_refusal = own_refusal or name == assigned
-                if refusal is None or name == assigned:
+                own = name == self._owner()
+                own_refusal = own_refusal or own
+                if refusal is None or own:
                     refusal = reply, spec
                 refused_at = max(refused_at, spec.context)
                 continue
@@ -306,6 +426,7 @@ class Exchange:
             failure = reply, spec
             if reply.failed:
                 relay.health.record(name, False, None, time.monotonic())
+        self._check_moved()
         # A tool tries again after a failure, but shortens the conversation when it hears that it is too long. So the
         # refusal of the role's own model has the last word, and that of a smaller model that stood in has not.
         last_word = refusal if own_refusal else failure or refusal
@@ -353,6 +474,8 @@ class Exchange:
             if reply is None or wire is not ANTHROPIC:
                 return reply, english
             if reply.status in (404, 405):
+                self._begun = False  # what follows is a question of the relay
+                self._check_moved()
                 reply = await self._without_messages(cfg, spec, key, reply, deadline, patience)
                 if reply is not None:
                     return reply, english
@@ -393,14 +516,23 @@ class Exchange:
         passing = problem is not None and (problem.status == 429 or problem.status >= 500)
         return problem if passing else refusal
 
+    def _outgoing(self, request: UpstreamRequest) -> httpx.Request:
+        """The client gives up a silent server after SILENCE_S, which may be less than the tool wants to wait. Then the
+        deadline ends the wait, and ``_pass_on`` a started answer that falls silent."""
+        limits = httpx.USE_CLIENT_DEFAULT
+        if self._wait_s > self._usual_s:
+            limits = httpx.Timeout(None, connect=CONNECT_S)
+        return self._relay.client.build_request(
+            "POST", request.url, content=request.content, headers=request.headers, timeout=limits
+        )
+
     async def _whole(
         self, spec: ModelSpec, key: str, wire: Dialect, request: UpstreamRequest, deadline: float
     ) -> Reply:
-        client = self._relay.client
-        outgoing = client.build_request("POST", request.url, content=request.content, headers=request.headers)
+        self._begun = True  # for all that anybody can see from here
         try:
             async with asyncio.timeout(deadline - time.monotonic()):
-                response = await network.send(client, outgoing)
+                response = await network.send(self._relay.client, self._outgoing(request))
         except TimeoutError:
             return self._too_late(deadline)
         except _BROKEN as exc:
@@ -444,8 +576,6 @@ class Exchange:
 
         Returns the reason why there is no answer, or an English answer that the tool has not got yet.
         """
-        client = self._relay.client
-        outgoing = client.build_request("POST", request.url, content=request.content, headers=request.headers)
         began = time.monotonic()
         until = min(began + patience, deadline)
         response: httpx.Response | None = None
@@ -454,10 +584,10 @@ class Exchange:
         try:
             try:
                 async with asyncio.timeout(until - began):
-                    response = await network.send(client, outgoing, stream=True)
+                    response = await network.send(self._relay.client, self._outgoing(request), stream=True)
                     if not response.is_success:
                         return self._error_reply(spec, key, response), None
-                    feed = Feed(wire.events(response.aiter_bytes(), self._rec.requested))
+                    feed = Feed(wire.events(self._noted(response.aiter_bytes()), self._rec.requested))
                     reading = asyncio.create_task(feed.fill())
                     head, problem = await self._first_output(spec, key, feed)
             except TimeoutError:
@@ -471,10 +601,18 @@ class Exchange:
             self._rec.first_ms = self._ms()
             await self._start(response.status_code, _passed_on(response))
             whole, english = await self._pass_on(feed, head, AnswerCheck(now) if check else None)
+            if whole and not self._rec.error:
+                self._relay.health.record_speed(spec.name, self._rec.out_tokens, self._received - now, self._received)
             return None, english
         finally:
             if response is not None and reading is not None:
                 network.release(response, reading, LINGER_S if whole else 0)
+
+    async def _noted(self, chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        """Notes signs of life too that never become an event for the tool."""
+        async for chunk in chunks:
+            self._heard = self._received = time.monotonic()
+            yield chunk
 
     async def _first_output(self, spec: ModelSpec, key: str, feed: Feed) -> tuple[bytes, Reply | None]:
         """Everything received up to the first output, or the reason why there is none."""
@@ -503,7 +641,8 @@ class Exchange:
         events: bytes | None = head
         end = b""
         closed = False
-        written = time.monotonic()
+        written = self._heard = time.monotonic()
+        silent = False
         try:
             while events is not None:
                 if events:
@@ -525,14 +664,20 @@ class Exchange:
                     await self._write(out)
                 if closed:
                     break
+                if events:
+                    self._heard = time.monotonic()  # after the write: a tool that reads slowly is no silent server
                 events = await feed.take(KEEPALIVE_S if check is None else min(TICK_S, KEEPALIVE_S))
+                # The client gives up a silent server too, but later when the tool allowed a longer wait.
+                silent = events == b"" and time.monotonic() - self._heard >= SILENCE_S
+                if silent:
+                    break
         finally:
             self._note_length(end)
 
         rest = b""
         if self._dialect.ends_in_error(end):
             self._rec.error = "답이 나오던 도중 모델 서버가 오류를 보냈습니다."
-        elif not closed and (feed.failure is not None or not self._dialect.is_finished(end)):
+        elif not closed and (silent or feed.failure is not None or not self._dialect.is_finished(end)):
             message = "답이 나오던 도중 모델 서버와 연결이 끊겼습니다. 다시 시도하세요."
             self._rec.error = message
             rest = self._dialect.error_event(message)
@@ -586,11 +731,15 @@ class Exchange:
     def _no_start(self, cfg: Config, spec: ModelSpec, began: float, until: float, deadline: float) -> Reply:
         """The model has not begun a stream. It is at fault only when it had the time that any model gets."""
         limit, setting = cfg.first_output_timeout_s, "first_output_timeout_s"
-        if until == deadline:
+        if until == deadline and deadline > self._arrived + self._wait_s:  # longer, because the role had moved
+            limit = round(deadline - began, 1)
+        elif until == deadline:
             limit, setting = round(deadline - self._arrived, 1), "total_wait_s"
-        where = "(config.toml의 %s)" % setting if limit == getattr(cfg, setting) else ""  # not for a whole answer
+        ours = until < deadline or self._wait_s == self._usual_s
+        where = "(config.toml의 %s)" % setting if ours and limit == getattr(cfg, setting) else ""
         message = "%s 모델이 %g초 안에 답을 시작하지 않았습니다%s. 잠시 뒤 다시 시도하세요." % (spec.name, limit, where)
-        failed = until < deadline or deadline - began >= cfg.first_output_timeout_s
+        # After a move the deadline was set a moment before the model was asked.
+        failed = until < deadline or deadline - began >= 0.95 * cfg.first_output_timeout_s
         return self._own_reply(503, message, failed=failed)
 
     def _no_answer(self, spec: ModelSpec) -> Reply:
@@ -632,6 +781,17 @@ def _parse(raw: bytes) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise _Refused(400, "요청 내용을 읽을 수 없습니다. JSON 형식이 아닙니다.")
     return body
+
+
+def _own_wait(headers: Headers) -> float:
+    """How long the tool wants to wait: until a stream begins, or for the whole of another answer. 0: as usual."""
+    given = headers.get(WAIT_HEADER)
+    if given is None:
+        return 0
+    seconds = float(given) if _SECONDS_RE.fullmatch(given) else 0
+    if not 0 < seconds <= MAX_WAIT_S:
+        raise _Refused(400, "%s 헤더에는 0보다 크고 %d 이하인 초를 숫자로 적으세요." % (WAIT_HEADER, MAX_WAIT_S))
+    return seconds
 
 
 def _has_key(spec: ModelSpec) -> bool:

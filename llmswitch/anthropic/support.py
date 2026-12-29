@@ -33,7 +33,7 @@ class MessagesSupport:
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
         self._chat_only: set[Provider] = set()
-        self._probes: dict[Provider, tuple[str, asyncio.Task[Probe]]] = {}  # with the id of the model that is asked
+        self._probes: dict[tuple[Provider, str], asyncio.Task[Probe]] = {}  # by the id of the model that is asked
 
     def expected(self, provider: Provider) -> bool:
         """Whether a request should go to /messages, as far as is known."""
@@ -42,43 +42,46 @@ class MessagesSupport:
     async def probe(self, spec: ModelSpec, key: str, limit_s: float) -> Probe:
         """After a 404 or 405 from /messages: if /chat/completions works, that address is missing, and not the model.
 
-        Requests that ask this at the same time share one call to the server, which gets ``limit_s`` seconds.
+        Requests that ask this about a model at the same time share one call, which gets ``limit_s`` seconds. Nobody
+        waits for the answer about another model, which may be so slow that the user has just left it.
         """
         provider = spec.provider
         if provider.anthropic != "auto":
             return Probe()
-        while provider not in self._chat_only:
-            model_id, task = self._probes.get(provider) or self._start(spec, key, limit_s)
-            # Shielded, because the tool that came first may hang up while others wait too.
-            probe = await asyncio.shield(task)
-            if model_id == spec.model_id:
-                return probe
-        return Probe(works=True)
+        if provider in self._chat_only:
+            return Probe(works=True)
+        task = self._probes.get((provider, spec.model_id)) or self._start(spec, key, limit_s)
+        # Shielded, because the tool that came first may hang up while others wait too.
+        return await asyncio.shield(task)
 
     def keep(self, providers: Iterable[Provider]) -> None:
         """Forget every provider that is not among these, also one whose settings changed."""
         self._chat_only.intersection_update(providers)
 
     def stop(self) -> None:
-        for _, task in self._probes.values():
+        for task in self._probes.values():
             task.cancel()
 
-    def _start(self, spec: ModelSpec, key: str, limit_s: float) -> tuple[str, asyncio.Task[Probe]]:
-        entry = (spec.model_id, asyncio.create_task(self._ask(spec, key, limit_s)))
-        self._probes[spec.provider] = entry
-        return entry
+    def _start(self, spec: ModelSpec, key: str, limit_s: float) -> asyncio.Task[Probe]:
+        task = asyncio.create_task(self._ask(spec, key, limit_s))
+        self._probes[spec.provider, spec.model_id] = task
+        return task
 
     async def _ask(self, spec: ModelSpec, key: str, limit_s: float) -> Probe:
         headers = {"authorization": "Bearer " + key} if key else {}
         url = spec.provider.base_url + "/chat/completions"
-        request = self._client.build_request("POST", url, json={"model": spec.model_id, **_PROBE}, headers=headers)
+        body = {"model": spec.model_id, **_PROBE}
+        only_connect = httpx.Timeout(
+            None, connect=self._client.timeout.connect
+        )  # limit_s may be longer than the client's
+        request = self._client.build_request("POST", url, json=body, headers=headers, timeout=only_connect)
         try:
             async with asyncio.timeout(limit_s):
                 response = await network.send(self._client, request)
         except (httpx.HTTPError, OSError) as exc:  # a TimeoutError is an OSError
             return Probe(failure=exc)
         finally:
-            del self._probes[spec.provider]
+            del self._probes[spec.provider, spec.model_id]
         works = response.is_success and _has_choices(response)
         if works:
             self._chat_only.add(spec.provider)

@@ -24,7 +24,6 @@ from tests.server_helpers import KEY, RelayCase, chat, wait_until
 from tests.test_web_page import BROWSER
 
 WRITE = {"X-LLMSwitch": "1"}
-NO_INKLING = '[presets.no-inkling]\nlead = "nemotron"\nbuild = "nemotron"\nquick = "gemma"\nreview = "nemotron"\n'
 CONTRACT = Path(__file__).resolve().parent.parent / "docs" / "contracts.md"
 
 
@@ -240,6 +239,9 @@ class TestStatus(ControlCase):
         self.assertIn("small", status["short_roles"]["build"])
         self.assertIn("46694", status["short_roles"]["build"])  # (65536 - 16384) * 95 %
         self.assertIn(status["short_roles"]["build"], status["warnings"])
+        self.assertIn("대신 답하고", status["short_roles"]["build"])
+        status = await self.write("roles", role="review", model="small")
+        self.assertNotIn("대신 답하고", status["short_roles"]["review"])
 
     async def test_only_what_a_tool_can_send_is_listed_as_seen_or_not(self) -> None:
         await self.start_relay()
@@ -272,6 +274,9 @@ class TestStatus(ControlCase):
         self.assertEqual(list(models), ["nemotron", "gemma", "inkling"])
         self.assertIsInstance(models["nemotron"]["median_first_ms"], int)
         self.assertIsNone(models["gemma"]["median_first_ms"])
+        self.assertIsNone(models["nemotron"]["tokens_per_s"])  # two tokens say nothing
+        self.relay.health.record_speed("gemma", 1000, 7.0, time.monotonic())
+        self.assertEqual((await self.status())["models"][1]["tokens_per_s"], 142.9)
         self.assertEqual([models[name]["can_translate"] for name in models], [True, False, True])
         self.assertEqual(models["nemotron"]["model_id"], "org/nemotron")
         self.assertEqual(models["nemotron"]["provider"], "fake")
@@ -331,17 +336,16 @@ class TestStatus(ControlCase):
             self.relay.health.record("inkling", True, 8001, time.monotonic())
         status = await self.status()
         self.assertEqual([model["slow"] for model in status["models"]], [False, False, True])
-        self.assertIsNone(status["suggested_preset"])  # both presets use it
-        with self.cfg_path.open("a", encoding="utf-8") as file:
-            file.write(NO_INKLING)
-        self.assertEqual((await self.status())["suggested_preset"], "no-inkling")
-        self.assertEqual(self.relay.state.preset, "nemotron")  # never switched by itself
-        status = await self.write("preset", name="no-inkling")
-        self.assertIsNone(status["suggested_preset"])  # slow, but in no role
+        self.assertIsNone(status["suggested_preset"])  # it only reviews
+        self.relay.state.use_preset("inkling")
+        self.assertEqual((await self.status())["suggested_preset"], "nemotron")
+        self.assertEqual(self.relay.state.preset, "inkling")  # never switched by itself
+        status = await self.write("preset", name="nemotron")
+        self.assertIsNone(status["suggested_preset"])
         self.assertEqual(status["warnings"], [])
 
     async def test_suggestion_is_the_nearest_preset_without_a_failing_model(self) -> None:
-        roles = {"lead": "a", "build": "b", "quick": "c", "review": "slow", "compact": "a"}
+        roles = {"lead": "a", "build": "b", "quick": "c", "review": "a", "compact": "slow"}
         presets = {
             "far": {"lead": "b", "build": "c", "quick": "a", "review": "c", "compact": "c"},
             "near": {"lead": "a", "build": "b", "quick": "c", "review": "a", "compact": "a"},
@@ -350,6 +354,14 @@ class TestStatus(ControlCase):
         presets["near"]["review"] = "down"
         self.assertEqual(control.suggested_preset(presets, roles, {"slow"}, {"down"}), "far")
         self.assertIsNone(control.suggested_preset(presets, roles, set(), {"a"}))
+
+    async def test_a_slow_reviewer_is_no_reason_to_leave_a_preset(self) -> None:
+        """Nobody stands in for it, and the presets without it have a reviewer that overlooks more."""
+        roles = {"lead": "a", "build": "a", "quick": "a", "review": "slow", "compact": "a"}
+        presets = {"it": roles, "slow": {**roles, "lead": "slow"}, "without": {**roles, "review": "a"}}
+        self.assertIsNone(control.suggested_preset(presets, roles, {"slow"}, set()))
+        self.assertEqual(control.suggested_preset(presets, presets["slow"], {"slow"}, set()), "it")
+        self.assertEqual(control.suggested_preset(presets, presets["slow"], {"slow"}, {"slow"}), "without")
 
     async def test_translations_show_the_pairs(self) -> None:
         await self.start_relay()

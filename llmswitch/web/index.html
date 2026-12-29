@@ -180,7 +180,7 @@ summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
         <section aria-labelledby="h-roles">
           <div class="head">
             <h2 id="h-roles">역할별 모델</h2>
-            <p class="hint">바꾸면 다음 요청부터 적용됩니다.</p>
+            <p class="hint">바꾸면 아직 답이 시작되지 않은 요청부터 적용됩니다.</p>
           </div>
           <div id="roles" class="roles"></div>
         </section>
@@ -205,15 +205,16 @@ summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
                 <th role="columnheader" scope="col">진행 중</th>
                 <th role="columnheader" scope="col">대기</th>
                 <th role="columnheader" scope="col">첫 응답</th>
+                <th role="columnheader" scope="col">속도</th>
                 <th role="columnheader" scope="col">동시 요청 한도</th>
                 <th role="columnheader" scope="col">영어로 바꿔 보내기</th>
               </tr></thead>
               <tbody role="rowgroup" id="models"></tbody>
             </table>
           </div>
-          <p class="hint more" id="measure-hint">첫 응답은 최근 요청들의 중간값입니다. ‘첫 응답 시간 재기’를 누르면 모델마다 짧은 질문을 보내 봅니다.</p>
+          <p class="hint more" id="measure-hint">첫 응답과 속도는 최근 요청들의 중간값입니다. 속도는 답이 나오는 동안 1초에 나온 토큰 수입니다. ‘첫 응답 시간 재기’를 누르면 모델마다 짧은 질문을 보내 봅니다.</p>
           <p class="hint" id="slow-hint" hidden>느림: 첫 응답이 보통 8초를 넘습니다.</p>
-          <p class="hint" id="cooling-hint" hidden>쉬는 중: 연속으로 실패해서 잠시 다른 모델을 먼저 씁니다.</p>
+          <p class="hint" id="cooling-hint" hidden>쉬는 중: 연속으로 실패해서 잠시 다른 모델을 먼저 씁니다. review는 다른 모델에 넘기지 않습니다.</p>
         </section>
 
         <section aria-labelledby="h-recent">
@@ -474,7 +475,7 @@ function show(data) {
 }
 
 function usePreset(name) {
-  return write("/api/preset", { name }, `‘${name}’ 프리셋으로 바꿨습니다. 다음 요청부터 적용됩니다.`);
+  return write("/api/preset", { name }, `‘${name}’ 프리셋으로 바꿨습니다. 아직 답이 시작되지 않은 요청부터 적용됩니다.`);
 }
 
 function showNotices(data) {
@@ -534,11 +535,12 @@ function roleCard(role) {
     send();
   };
   const send = () => change(select, sync, "/api/roles", { role, model: select.value },
-    `${name}(${role}) 역할을 ${select.value} 모델로 바꿨습니다. 다음 요청부터 적용됩니다.`);
+    `${name}(${role}) 역할을 ${select.value} 모델로 바꿨습니다. 아직 답이 시작되지 않은 요청부터 적용됩니다.`);
   const sync = () => {
     // Not the focus, which stays after a choice. Keys pressed in an open list never reach the page in Edge and Chrome.
     if (select.pending || draft || select.matches(LIST_OPEN)) return;
-    const names = latest.models.map((model) => model.name), current = latest.roles[role];
+    const names = latest.models.filter((model) => model.roles.includes(role)).map((model) => model.name);
+    const current = latest.roles[role];
     if (!names.includes(current)) names.push(current);
     const shown = [...select.options].map((option) => option.value);
     if (names.join("\n") !== shown.join("\n")) select.replaceChildren(...names.map((n) => h("option", { value: n }, n)));
@@ -615,7 +617,7 @@ const modelRows = new Map();
 function modelRow(name) {
   const find = () => latest.models.find((model) => model.name === name);
   const marks = h("div", { class: "name" }), meta = h("div", { class: "hint" });
-  const running = h("span"), waiting = h("span"), first = h("span");
+  const running = h("span"), waiting = h("span"), first = h("span"), speed = h("span");
 
   // input.known is the limit the relay uses; a different value is an edit that is not saved yet.
   const input = h("input", {
@@ -668,7 +670,7 @@ function modelRow(name) {
 
   const el = h("tr", { role: "row" },
     cell("모델", "wide title", marks, meta),
-    cell("진행 중", "num", running), cell("대기", "num", waiting), cell("첫 응답", "num", first),
+    cell("진행 중", "num", running), cell("대기", "num", waiting), cell("첫 응답", "num", first), cell("속도", "num", speed),
     cell("동시 요청 한도", "half", form), cell("영어로 바꿔 보내기", "half", h("label", { class: "switch" }, toggle, word)));
   const update = (model) => {
     if (changed(`model-${name}`, [model.slow, model.cooling])) {
@@ -678,6 +680,7 @@ function modelRow(name) {
     setText(running, String(model.running));
     setText(waiting, String(model.waiting));
     setText(first, model.median_first_ms == null ? "기록 없음" : duration(model.median_first_ms));
+    setText(speed, model.tokens_per_s == null ? "기록 없음" : `초당 ${Math.round(model.tokens_per_s)}토큰`);
     syncLimit();
     syncToggle();
   };

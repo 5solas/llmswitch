@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 ROLE_TITLES = {"lead": "주력", "build": "작업", "quick": "빠른 일", "review": "검토", COMPACT: "대화 압축"}
 DAILY, MODELS, SETUP, TROUBLE = "매일 쓰는 명령", "모델이 바뀌거나 느릴 때", "처음 설정할 때", "문제가 있을 때"
 TURN_ON = "중계기가 꺼져 있습니다. 켜려면: llm start"
+MOVED = "아직 답이 시작되지 않은 요청부터 적용됩니다."
 
 
 @dataclass(frozen=True)
@@ -247,7 +248,12 @@ def _status(args: argparse.Namespace) -> int:
     print()
     print(
         "\n".join(
-            _table([["모델", "진행", "대기", "한도", "첫 응답", "영어 변환", ""], *map(_model_row, status["models"])])
+            _table(
+                [
+                    ["모델", "진행", "대기", "한도", "첫 응답", "속도", "영어 변환", ""],
+                    *map(_model_row, status["models"]),
+                ]
+            )
         )
     )
     notices = [text for text in status["warnings"] if text not in status["config_problems"]]
@@ -267,6 +273,7 @@ def _status(args: argparse.Namespace) -> int:
 
 def _model_row(model: Mapping[str, Any]) -> list[str]:
     first_ms = model["median_first_ms"]
+    speed = model.get("tokens_per_s")  # a relay from before an update does not tell it
     marks = ["느림"] * model["slow"] + ["연속으로 실패해 잠시 뒤로 미룸"] * model["cooling"]
     return [
         model["name"],
@@ -274,6 +281,7 @@ def _model_row(model: Mapping[str, Any]) -> list[str]:
         str(model["waiting"]),
         str(model["parallel"]),
         "기록 없음" if first_ms is None else "%.1f초" % (first_ms / 1000),
+        "기록 없음" if speed is None else "초당 %.0f토큰" % speed,
         "켜짐" if model["translate"] else "꺼짐",
         ", ".join(marks),
     ]
@@ -300,7 +308,7 @@ def _use(args: argparse.Namespace) -> int:
     controls = Controls(_config)
     name = _known("프리셋", args.preset, controls.status["presets"])
     controls.use_preset(name)
-    _changed(controls, "%s 프리셋으로 바꿨습니다." % name)
+    _changed(controls, "%s 프리셋으로 바꿨습니다." % name, MOVED)
     print(_roles_text(controls.status))
     for text in _short_roles(controls).values():
         _say(text)
@@ -312,7 +320,7 @@ def _set(args: argparse.Namespace) -> int:
     controls = Controls(_config)
     model = _known_model(controls, args.model)
     controls.set_role(role, model)
-    _changed(controls, "%s(%s) 역할을 %s 모델로 바꿨습니다." % (role, ROLE_TITLES[role], model))
+    _changed(controls, "%s(%s) 역할을 %s 모델로 바꿨습니다." % (role, ROLE_TITLES[role], model), MOVED)
     if role in _short_roles(controls):
         _say(_short_roles(controls)[role])
     return 0
@@ -326,8 +334,8 @@ def _known_model(controls: Controls, name: str) -> str:
     return _known("모델", name, [model["name"] for model in controls.status["models"]])
 
 
-def _changed(controls: Controls, text: str) -> None:
-    print("%s %s" % (text, "다음 요청부터 적용됩니다." if controls.running else TURN_ON))
+def _changed(controls: Controls, text: str, start: str = "다음 요청부터 적용됩니다.") -> None:
+    print("%s %s" % (text, start if controls.running else TURN_ON))
 
 
 # ---- when models change
@@ -487,7 +495,7 @@ def _test(args: argparse.Namespace) -> int:
     if args.parallel is None:
         print("도구를 실제로 실행해 봅니다. 길면 10분쯤 걸립니다. 그동안 이 창을 닫지 마세요.\n", flush=True)
         return _report(livetest.run_tools(cfg))
-    print("요청 %d개를 동시에 보냅니다.\n" % args.parallel, flush=True)
+    print("요청 %d개를 동시에 보냅니다. 모델이 느린 날에는 15분쯤 걸립니다.\n" % args.parallel, flush=True)
     return _report(livetest.run_parallel(cfg, args.parallel))
 
 

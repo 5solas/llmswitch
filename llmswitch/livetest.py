@@ -41,13 +41,15 @@ from llmswitch.config import HOST, MAX_PARALLEL, PORT, TOOLS, Config
 from llmswitch.contracts import Finding, ProcResult, RunCommand
 from llmswitch.daemon import RelayStatus
 from llmswitch.dialect import OPENAI
+from llmswitch.exchange import REVIEW_WAIT_S
 from llmswitch.install import proc
 from llmswitch.toolcommands import COMMANDS
 from llmswitch.translate.sse import parse_sse
 
 ADDRESS = "http://%s:%d" % (HOST, PORT)
 QUESTION = "대한민국의 수도는 어디인가요? 한 단어로만 답하세요. (시험 번호: %s)"
-RUN_S = 180.0  # for one question to a tool; the relay gives up on a silent model after 75 s and asks the next one
+# For one question to a tool. The relay asks the next model after 75 s of silence, except for "review", see _failed.
+RUN_S = 180.0
 TOTAL_S = 600.0  # for all questions to the tools together
 LEAST_S = 30.0  # some tools take this long to start
 FOLDER = "llmswitch-test-"  # how the names of the working folders begin
@@ -348,6 +350,9 @@ def _failed(tool: str, role: str, result: ProcResult, timeout: float, records: l
         detail += " 질문은 중계기에 도착했지만 모델의 답이 늦었습니다." if result.timed_out else ""
     else:
         detail += " 질문이 중계기에 도착하지 않았습니다."
+    if role == "review" and result.timed_out and records and not reasons:
+        detail += " review는 다른 모델에 넘기지 않고 %d분까지 기다리므로, 고장이 아니라 느린 것일 수 있습니다."
+        return Result(role, UNKNOWN, detail % (REVIEW_WAIT_S // 60), _FIND_CAUSE)
     show = "echo hello | %s" % " ".join(COMMANDS[tool].argv(role))
     return Result(
         role, FAIL, detail, paragraphs(_FIND_CAUSE, "도구가 직접 보여 주는 오류는 이렇게 볼 수 있습니다:\n  " + show)
@@ -392,7 +397,7 @@ def run_parallel(
         trouble = _relay_trouble(relay(), client)
     if trouble is not None:
         return [trouble]
-    return asyncio.run(_send_all(n, address, clock, cfg.total_wait_s + ANSWER_S))
+    return asyncio.run(_send_all(n, address, clock, cfg.total_wait_s))
 
 
 @dataclass(frozen=True)
@@ -433,14 +438,18 @@ class _Watch:
             await self.look()
 
 
-async def _send_all(n: int, address: str, clock: Callable[[], float], limit_s: float) -> list[Finding]:
+async def _send_all(n: int, address: str, clock: Callable[[], float], wait_s: float) -> list[Finding]:
     questions = [(_new_canary(), role) for role in ["lead", *islice(cycle(("build", "quick", "review")), n - 1)]]
     limits = httpx.Limits(max_connections=None)
     async with httpx.AsyncClient(base_url=address, trust_env=False, timeout=None, limits=limits) as client:
         watch = _Watch(client, [canary for canary, _ in questions])
         looking = asyncio.create_task(watch.keep_looking())
         try:
-            outcomes = await asyncio.gather(*(_send(client, *question, clock, limit_s) for question in questions))
+            limits_s = {"review": max(wait_s, REVIEW_WAIT_S) + ANSWER_S}
+            sending = (
+                _send(client, canary, role, clock, limits_s.get(role, wait_s + ANSWER_S)) for canary, role in questions
+            )
+            outcomes = await asyncio.gather(*sending)
         finally:
             looking.cancel()
         await watch.finish()

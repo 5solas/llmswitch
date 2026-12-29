@@ -323,6 +323,15 @@ class TestRunTools(LiveCase):
                 self.assertIn("늦었습니다", finding.detail)
                 self.assertNotIn("도구가 연결을 끊", finding.detail)  # it was this test that ended the tool
 
+    def test_slow_review_is_not_called_broken(self) -> None:
+        def slow(call: Call) -> ProcResult:
+            self.relay.record("omp", "review", call.text, status=499, error="도구가 연결을 끊었습니다.")
+            return call.result(returncode=None, timed_out=True)
+
+        self.tools.special["omp", "review"] = slow
+        finding = self.only(self.run_tools(), UNKNOWN, "omp: review")
+        self.assertIn("14분", finding.detail)
+
     def test_exit_code_0_without_an_answer_is_a_failure(self) -> None:
         failed = {"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "content": []}}
         outputs = {
@@ -751,6 +760,12 @@ class TestRunParallel(LiveCase):
         finding = self.only(findings, FAIL, "동시 질문 3개")
         self.assertIn("3개 중 2개", finding.detail)
         self.assertIn("0.3초 안에 답이 끝나지 않았습니다", finding.detail)
+
+    def test_a_review_gets_the_time_that_the_relay_gives_it(self) -> None:
+        self.relay.broken = {"inkling": "endless"}
+        with patch.multiple(livetest, ANSWER_S=0.3 - self.cfg.total_wait_s, REVIEW_WAIT_S=self.cfg.total_wait_s + 0.4):
+            findings = [finding for finding in self.run_parallel(4) if finding.status == FAIL]
+        self.assertIn("0.7초 안에 답이 끝나지 않았습니다", findings[0].detail)
 
     def test_no_answer_at_all(self) -> None:
         self.relay.broken = dict.fromkeys(self.relay.slots, "503")

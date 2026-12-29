@@ -358,7 +358,7 @@ class _Checker:
             detail += " 에이전트 도구에 쓰기에는 너무 짧은 길이입니다."
             request = "서버 담당자에게 이 문장을 보내세요:\n  %s 모델의 최대 입력 길이를 %d까지 늘려 주세요."
             request %= (spec.model_id, spec.context)
-            return Result(spec.name, FAIL, detail, paragraphs(request, meanwhile(self.cfg, spec.name, bad)))
+            return Result(spec.name, FAIL, detail, paragraphs(request, meanwhile(self.cfg, spec.name, (), bad)))
         lowered = self._at_limit(spec)
         outputs = {
             name: new.output for name, new in lowered.models.items() if new.output < self.cfg.models[name].output
@@ -534,7 +534,7 @@ class _Checker:
                 spec.name,
                 FAIL,
                 detail + _error_number(found.status),
-                paragraphs(request, meanwhile(self.cfg, spec.name, broken)),
+                paragraphs(request, meanwhile(self.cfg, spec.name, (), broken)),
             )
 
         return self._each_model(check)
@@ -690,17 +690,15 @@ class _Checker:
 
     def speed(self) -> list[Result]:
         chats = self.facts.chats
-        bad = {
-            name
-            for name in self.cfg.models
-            if name not in chats or chats[name].problem or chats[name].first_ms > SLOW_MS
-        }
+        failing = {name for name in self.cfg.models if name not in chats or chats[name].problem not in ("", "timeout")}
+        slow = {name for name in self.cfg.models if name not in failing}
+        slow = {name for name in slow if chats[name].problem or chats[name].first_ms > SLOW_MS}
 
         def check(spec: ModelSpec) -> Result:
             chat = chats.get(spec.name)
             if chat is None or self._connection(spec.provider).status == FAIL:
                 return Result(spec.name, UNKNOWN, self._no_chat(spec))
-            other = meanwhile(self.cfg, spec.name, bad)
+            other = meanwhile(self.cfg, spec.name, slow, failing)
             if not chat.problem:
                 detail = "첫 응답까지 %.1f초 걸렸습니다." % (chat.first_ms / 1000)
                 if chat.first_ms <= SLOW_MS:
@@ -791,12 +789,15 @@ def _new_model(cfg: Config, provider: Provider, name: str, model_id: str, limit:
         return Finding(OK, title, "받을 수 있는 길이가 %d뿐이라 에이전트 도구에는 쓸 수 없습니다." % context)
     # As long as what the tools ask for in that role, or the new model would cut their answers.
     outputs = {role: min(other.output for other in role_models(cfg, role)) for role in ("lead", "quick")}
-    role = next((role for role, output in outputs.items() if told(output) >= told_context(cfg, role)), "")
+    fitting = (role for role, output in outputs.items() if told(output) >= told_context(cfg, role))
+    role = next(filter(spec.may_have, fitting), "")
     output = outputs.get(role, spec.output)
     allowed = told(output)
     detail = ""
     if limit is None:
         detail = "서버가 최대 길이를 알려주지 않습니다. 아래 context 값이 맞는지 서버 담당자에게 물어보세요."
+    elif role == "quick" and not spec.may_have("lead"):
+        detail = "Gemma 모델은 번역과 quick 역할에만 씁니다."
     elif role == "quick":
         detail = "지금 lead가 받는 길이(%d)보다 짧은 모델입니다(%d). 긴 작업을 하는 역할보다 quick에 어울립니다."
         detail %= (told_context(cfg, "lead"), allowed)

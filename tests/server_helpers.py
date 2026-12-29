@@ -18,7 +18,7 @@ import httpx
 import uvicorn
 import uvicorn.server
 
-from llmswitch.config import data_dir, load_config
+from llmswitch.config import ModelSpec, data_dir, load_config
 from llmswitch.relay import Relay
 from llmswitch.server import create_app
 from llmswitch.state import State
@@ -27,6 +27,8 @@ from tests.fakes.fake_model_server import FakeModelServer
 SSL_CONTEXT = httpx.create_ssl_context()  # the relay's own client only speaks plain http, so one is enough
 KEY_ENV = "LLMSWITCH_TEST_KEY"
 KEY = "sk-test-VERYSECRETVALUE"
+# For tests that need a third model that may stand in, or have any role.
+ANY_ROLE = mock.patch.object(ModelSpec, "may_have", lambda spec, role: True)
 NAMES = ["lead", "build", "quick", "review", "compact", "nemotron", "gemma", "inkling"]
 
 CONFIG = """

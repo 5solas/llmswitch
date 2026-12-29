@@ -53,6 +53,8 @@ class Relay:
         self.cfg = state.cfg
         self.config_problems: list[str] = []  # Korean; why the file on disk is not in use
         self.state = state
+        self._changed = asyncio.Event()  # a new one after every change
+        state.changed = self._note_change
         self.health = Health()
         self.limiter = Limiter(dict(state.parallel), self.cfg.lead_extra)
         self.records = Records(data_dir() / "logs")
@@ -92,6 +94,15 @@ class Relay:
         except OSError:
             return None
         return info.st_mtime_ns, info.st_size
+
+    def _note_change(self) -> None:
+        changed, self._changed = self._changed, asyncio.Event()
+        changed.set()
+
+    async def role_moves(self, role: str, model: str) -> None:
+        """Returns once ``role`` belongs to another model than ``model``."""
+        while self.state.roles[role] == model:
+            await self._changed.wait()
 
     @contextmanager
     def busy(self) -> Generator[None]:

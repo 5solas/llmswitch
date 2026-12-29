@@ -137,22 +137,44 @@ def set_no_proxy(entries: Iterable[str]) -> str:
     return "PowerShell 창에서 이 명령을 실행하세요:\n" + command
 
 
-def meanwhile(cfg: Config, model: str, bad: Collection[str]) -> str:
-    """Commands that move the work from ``model`` to models outside ``bad``, or "".
+def fitting_presets(
+    presets: Mapping[str, Mapping[str, str]], slow: Collection[str], failing: Collection[str]
+) -> list[str]:
+    """The presets without a failing model, and with a slow one at most in "review", which is worth the wait."""
+    return [
+        name
+        for name, preset in presets.items()
+        if not set(preset.values()).intersection(failing) and not slow_roles(preset, slow)
+    ]
+
+
+def slow_roles(roles: Mapping[str, str], slow: Collection[str]) -> list[str]:
+    """The roles that a slow model holds up."""
+    return [role for role in ROLES if role != "review" and roles[role] in slow]
+
+
+def meanwhile(cfg: Config, model: str, slow: Collection[str], failing: Collection[str]) -> str:
+    """Commands that move the work from ``model`` to models that neither are slow nor fail, or "".
 
     A role only gets a model that takes in what the tools were told for it, and that may stand in for others.
     """
     usual = cfg.presets[cfg.default_preset]
-    fitting = [name for name, preset in cfg.presets.items() if not set(bad).intersection(preset.values())]
-    good = [name for name in cfg.fallback or cfg.models if name not in bad]
+    if model in slow and not slow_roles(usual, [model]):
+        return ""
+    fitting = fitting_presets(cfg.presets, slow, failing)
+    good = [name for name in cfg.fallback or cfg.models if name not in slow and name not in failing]
     if fitting:
         nearest = max(fitting, key=lambda name: sum(usual[role] == cfg.presets[name][role] for role in ROLES))
         commands = ["llm use %s" % bare(nearest)]
     else:
         commands = []
-        for role in (role for role in ROLES if usual[role] == model):
-            long_enough = [name for name in good if model_context(cfg, name) >= role_context(cfg, role)]
-            commands += ["llm set %s %s" % (role, bare(name)) for name in long_enough[:1]]
+        for role in (role for role in ROLES if usual[role] == model and (role != "review" or model in failing)):
+            fit = [
+                name
+                for name in good
+                if cfg.models[name].may_have(role) and model_context(cfg, name) >= role_context(cfg, role)
+            ]
+            commands += ["llm set %s %s" % (role, bare(name)) for name in fit[:1]]
     if not commands:
         return ""
     return "그동안 다른 모델로 일하려면:\n" + "\n".join("  " + command for command in commands)
@@ -160,12 +182,15 @@ def meanwhile(cfg: Config, model: str, bad: Collection[str]) -> str:
 
 def short_roles(cfg: Config, roles: Mapping[str, str]) -> dict[str, str]:
     """For each role whose model takes in less than the tools were told for that role: what that means."""
-    text = (
-        "%s 역할은 도구에 %d까지 받는다고 알려 두었는데, 지금 모델 %s은(는) %d까지만 받습니다. "
-        "그보다 긴 대화는 더 긴 입력을 받는 모델이 대신 답하고, 그런 모델이 없으면 오류가 납니다."
-    )
+    text = "%s 역할은 도구에 %d까지 받는다고 알려 두었는데, 지금 모델 %s은(는) %d까지만 받습니다. 그보다 긴 대화는 "
+    others = "더 긴 입력을 받는 모델이 대신 답하고, 그런 모델이 없으면 오류가 납니다."
+    ends = dict.fromkeys(ROLES, others) | {"review": "오류가 납니다. review는 다른 모델에 넘기지 않기 때문입니다."}
     lengths = {role: (role_context(cfg, role), model, model_context(cfg, model)) for role, model in roles.items()}
-    return {role: text % (role, told, model, takes) for role, (told, model, takes) in lengths.items() if takes < told}
+    return {
+        role: text % (role, told, model, takes) + ends[role]
+        for role, (told, model, takes) in lengths.items()
+        if takes < told
+    }
 
 
 def paragraphs(*parts: str) -> str:
@@ -229,4 +254,4 @@ def unknown_id(cfg: Config, spec: ModelSpec, offered: Collection[str]) -> Result
         name for name, other in cfg.models.items() if other.provider == spec.provider and other.model_id not in offered
     }
     detail = "서버에 %s 모델이 없습니다." % spec.model_id
-    return Result(spec.name, FAIL, detail, paragraphs(fix, meanwhile(cfg, spec.name, gone)))
+    return Result(spec.name, FAIL, detail, paragraphs(fix, meanwhile(cfg, spec.name, (), gone)))

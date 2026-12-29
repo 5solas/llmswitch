@@ -43,7 +43,12 @@ Hermes, omo, opencode2, omp, Claude Code
 | `review` (검토) | 만든 결과에서 잘못된 곳을 찾습니다 | opencode의 reviewer |
 | `compact` (대화 압축) | 길어진 대화의 앞부분을 요약으로 줄입니다 | 긴 작업 도중 도구가 스스로 부릅니다 |
 
-역할에 정해 둔 모델이 답하지 않으면 중계기가 다른 모델에게 대신 물어봅니다. 순서는 `config.toml`의 `fallback` 줄에 있습니다. Gemma는 파일을 고치는 일에 맞지 않아 이 줄에 넣지 않았습니다. 그래서 Nemotron과 Inkling이 모두 답하지 않으면 `lead`, `build`, `review`는 Gemma에게 묻지 않고 오류를 보여줍니다. 도구에서 `nemotron`처럼 모델 이름을 직접 고르면 그 모델에만 물어보고, 안 되면 오류를 보여줍니다.
+역할에 정해 둔 모델이 답하지 않으면 중계기가 다른 모델에게 대신 물어봅니다. 순서는 `config.toml`의 `fallback` 줄에 있습니다. 예외가 둘 있습니다.
+
+- **`review`는 다른 모델에 넘기지 않습니다.** 대신 본 검토는 놓치는 것이 많기 때문입니다. 정해 둔 모델이 느려도 최대 14분을 기다립니다. 급하면 기다리는 중에 `llm set review nemotron`처럼 바꾸세요. 그 요청을 새 모델로 다시 보냅니다.
+- **Gemma는 번역과 `quick`에만 씁니다.** 파일을 고치는 일을 맡으면 거절된 명령을 끝없이 되풀이한 적이 있습니다. 다른 역할에 넣으면 `llm set`이 거절하고, `config.toml`의 프리셋에 적으면 설정 오류로 알려 줍니다. `fallback` 줄에 있어도 `quick`만 대신 답합니다. 그래서 Nemotron과 Inkling이 모두 답하지 않으면 `lead`와 `build`는 오류를 보여줍니다.
+
+ 도구에서 `nemotron`처럼 모델 이름을 직접 고르면 그 모델에만 물어보고, 안 되면 오류를 보여줍니다.
 
 다른 모델이 대신 답하지 않게 하려면 `config.toml`의 `fallback` 줄을 아래처럼 바꾸고 저장합니다. 다음 요청부터 모든 역할이 정해 둔 모델에만 물어봅니다. 다시 켜려면 원래 줄로 되돌립니다.
 
@@ -53,15 +58,17 @@ fallback = []
 
 끄면 모델이 멈췄을 때 75초 뒤에 다른 모델로 넘어가지 않고, 답이 나오기 시작할 때까지 최대 240초를 기다린 뒤 오류를 보여줍니다. 그때는 `llm set lead inkling`처럼 직접 바꾸세요.
 
+직접 만든 프로그램이 느린 모델을 더 오래 기다려야 하면, 요청에 `x-llmswitch-wait-s` 헤더로 초를 적습니다(최대 3600). 그 요청만 더 오래 기다리고, 다른 도구의 제한은 그대로입니다.
+
 **프리셋**은 역할마다 쓸 모델을 미리 정해 둔 조합입니다.
 
 | 프리셋 | lead | build | quick | review | compact | 언제 |
 |---|---|---|---|---|---|---|
 | `nemotron` | nemotron | nemotron | gemma | inkling | nemotron | 평소 (기본값) |
 | `inkling` | inkling | nemotron | gemma | inkling | nemotron | Inkling이 빠른 날 |
-| `no-inkling` | nemotron | nemotron | gemma | nemotron | nemotron | Inkling을 전혀 못 쓰는 날 |
+| `no-inkling` | nemotron | nemotron | gemma | nemotron | nemotron | Inkling을 전혀 못 쓰는 날. Nemotron이 혼자 한 검토는 놓치는 것이 많으니 그대로 믿지 마세요 |
 
-`llm use`와 `llm set`으로 바꾼 것은 다음 요청부터 적용되고, 중계기를 껐다 켜도 남습니다. 조합 자체를 고치려면 `config.toml`의 `[presets.이름]` 묶음을 고칩니다.
+`llm use`와 `llm set`으로 바꾼 것은 아직 답이 시작되지 않은 요청부터 적용되고, 중계기를 껐다 켜도 남습니다. 느린 모델을 기다리던 요청은 새 모델로 다시 보냅니다. 조합 자체를 고치려면 `config.toml`의 `[presets.이름]` 묶음을 고칩니다.
 
 ## 긴 대화와 압축
 
@@ -83,7 +90,7 @@ fallback = []
 
 - 압축하는 모델을 바꾸려면 `llm set compact inkling`처럼 실행합니다. `lead`만큼 긴 입력을 받는 모델을 고르세요. 더 짧은 모델을 고르면 도구가 너무 일찍 압축하거나 앞부분을 빠뜨릴 수 있습니다. 그런 모델을 고르면 `llm set`과 `llm status`, `llm open` 화면이 알려 주고, 프리셋에 적은 모델은 `llm check`가 알려 줍니다.
 - 압축은 영어로 바꿔 보내지 않습니다. 대화 전체를 번역하면 몇십 초에서 몇 분이 더 걸리기 때문입니다.
-- 질문이 모델이 받는 길이보다 길면, 중계기가 `fallback` 줄에서 더 긴 입력을 받는 모델을 찾아 대신 물어봅니다.
+- 질문이 모델이 받는 길이보다 길면, 중계기가 `fallback` 줄에서 더 긴 입력을 받는 모델을 찾아 대신 물어봅니다. `review`는 넘기지 않으므로 오류를 보여줍니다.
 - 답이 `output`보다 길어지면 거기서 잘립니다. 생각하는 분량도 들어갑니다. 도구가 긴 파일을 쓰다가 잘리면 그 쓰기는 버려지거나 파일이 일부만 저장되어 일이 끝나지 않을 수 있습니다. 최근 1시간에 이런 일이 있었으면 `llm status`와 `llm open` 화면이 어떻게 고칠지 알려 줍니다. Hermes와 직접 나누는 대화는 길이를 정하지 않고 요청하므로 서버가 정한 길이에서 잘립니다.
 - `output`은 `context`의 6분의 1을 넘기지 마세요. 늘린 만큼 입력에 쓸 길이가 줄어들고, 너무 길면 omo가 켜지지 않습니다.
 - `context`, `output`이나 프리셋의 모델을 바꿨으면 `llm install`을 다시 실행하고 도구를 닫았다가 여세요.
@@ -148,7 +155,7 @@ llm restore
 
 | 위치 | 내용 |
 |---|---|
-| `llmswitch` 폴더의 `config.toml` | 직접 고치는 유일한 설정 파일. 저장하면 다음 요청부터 적용됩니다. `context`, 프리셋, 모델 목록을 바꿨으면 `llm install`도 다시 실행합니다 |
+| `llmswitch` 폴더의 `config.toml` | 직접 고치는 유일한 설정 파일. 저장하면 다음 요청부터 적용됩니다. 역할의 모델을 바꿨다면, 그 다음 요청이 올 때 기다리던 요청도 새 모델로 옮깁니다. `context`, 프리셋, 모델 목록을 바꿨으면 `llm install`도 다시 실행합니다 |
 | `%USERPROFILE%\.llmswitch\state.json` | `llm use`, `llm set` 등으로 바꾼 값. `config.toml`보다 우선합니다 |
 | `%USERPROFILE%\.llmswitch\logs` | 요청 기록 30일치와 중계기 기록. 질문과 답변 내용은 남기지 않습니다 |
 | `%USERPROFILE%\.llmswitch\cache.sqlite3` | 번역한 문장과 그 원문. 30일 동안 쓰이지 않으면 저절로 지워집니다. 바로 모두 지우려면 `llm cache clear` |

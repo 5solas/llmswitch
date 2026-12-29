@@ -70,6 +70,25 @@ class TestHealth(unittest.TestCase):
         self.health.record("inkling", True, 500, 3601.0)
         self.assertEqual(self.health.median_first_ms("inkling", 3601.0), 500)
 
+    def test_median_speed(self) -> None:
+        self.assertIsNone(self.health.median_speed("gemma", 0.0))
+        for tokens, seconds in ((100, 2.0), (3000, 10.0), (900, 10.0)):
+            self.health.record_speed("gemma", tokens, seconds, 0.0)
+        self.assertEqual(self.health.median_speed("gemma", 0.0), 90.0)
+        self.assertIsNone(self.health.median_speed("inkling", 0.0))
+
+    def test_short_answers_say_nothing_about_the_speed(self) -> None:
+        self.health.record_speed("gemma", 49, 10.0, 0.0)
+        self.health.record_speed("gemma", 5000, 0.9, 0.0)  # it was ready before it was sent
+        self.health.record_speed("gemma", 0, 0.0, 0.0)
+        self.assertIsNone(self.health.median_speed("gemma", 0.0))
+
+    def test_speeds_older_than_an_hour_do_not_count(self) -> None:
+        for _ in range(20):
+            self.health.record_speed("gemma", 1000, 10.0, 0.0)
+        self.assertEqual(self.health.median_speed("gemma", 3600.0), 100.0)
+        self.assertIsNone(self.health.median_speed("gemma", 3600.5))
+
 
 if __name__ == "__main__":
     unittest.main()

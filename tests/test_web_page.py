@@ -20,7 +20,7 @@ import llmswitch
 from llmswitch.config import ROLES
 
 PAGE = Path(llmswitch.__file__).parent / "web" / "index.html"
-MODELS = ("nemotron", "inkling", "minimax")
+MODELS = ("nemotron", "inkling", "minimax", "gemma")
 
 # Runs inside the page after its own script. Each step reports what the lead card shows.
 DRIVER = """
@@ -50,6 +50,7 @@ DRIVER = """
   };
   try {
     await until(lead, "page");
+    seen.offered = [...lead().options].map((option) => option.value);
     await choose("inkling"); note("chosen");
     await outside("nemotron"); note("changed outside after a choice");
     await choose("inkling"); note("same model chosen again");
@@ -234,6 +235,7 @@ STATUS: dict[str, Any] = {
             "name": name,
             "model_id": "",
             "provider": "deepinfra",
+            "roles": ["quick"] if name == "gemma" else list(ROLES),
             "thinking": "high",
             "context": 262144,
             "translate": True,
@@ -244,6 +246,7 @@ STATUS: dict[str, Any] = {
             "cooling": False,
             "median_first_ms": None,
             "slow": False,
+            "tokens_per_s": None,
         }
         for name in MODELS
     ],
@@ -404,6 +407,7 @@ class RoleCardTest(unittest.TestCase):
         self.assertEqual(
             self.pages["card"].result(),
             {
+                "offered": ["nemotron", "inkling", "minimax"],  # gemma only has "quick"
                 "chosen": ["inkling", True],
                 "changed outside after a choice": ["nemotron", True],
                 "same model chosen again": ["inkling", True],

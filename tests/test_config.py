@@ -337,10 +337,25 @@ class ProblemTest(ConfigCase):
                 problem = self.problem(MINIMAL + '[models.%s]\nmodel_id = "x"\n' % role)
                 self.assertTrue(problem.startswith("models.%s: " % role), problem)
 
+    def test_gemma_only_has_quick(self) -> None:
+        before, head, preset = EXAMPLE_TEXT.partition("[presets.no-inkling]")
+        preset, routing, after = preset.partition("[routing]")
+        text = before + head + preset.replace('"nemotron"', '"gemma"') + routing + after
+        found = self.problems(text)
+        self.assertEqual(
+            [p.split(":")[0] for p in found],
+            ["presets.no-inkling." + r for r in ("lead", "build", "review", "compact")],
+        )
+        for problem in found:
+            self.assertIn("gemma", problem)
+            self.assertRegex(problem, "[가-힣]")
+        without_compact = text.replace('compact = "gemma"\n', "")
+        self.assertEqual(len(self.problems(without_compact)), 3)  # it follows "lead" and is not told again
+
     def test_a_name_with_a_dot_needs_quotes(self) -> None:
         """TOML reads [models.qwen3.5] as a table "5" inside "qwen3"; the only thing to fix is the name."""
         block = '[%s]\nmodel_id = "a/b"\ncontext = 262144\n'
-        preset = '[%s]\nlead = "gemma"\nbuild = "gemma"\nquick = "gemma"\nreview = "gemma"\n'
+        preset = '[%s]\nlead = "inkling"\nbuild = "inkling"\nquick = "inkling"\nreview = "inkling"\n'
         cases = [
             (EXAMPLE_TEXT + "\n" + block % "models.qwen3.5", "models", "qwen3.5"),
             (EXAMPLE_TEXT + "\n" + block % "models.gemma.4", "models", "gemma.4"),  # next to a real "gemma"

@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from llmswitch import answercheck
-from llmswitch.config import data_dir
+from llmswitch.config import Config, data_dir
 from llmswitch.translate.defaults import DEFAULT_TRANSLATION
 from llmswitch.translation import Translation
 from tests.fakes.fake_model_server import Call
@@ -514,6 +514,22 @@ class TestTimeAndSlots(TranslationCase):
             response = await self.post(chat("lead", QUESTION))
         self.assertEqual(response.status_code, 503)
         self.assertLess(time.monotonic() - started, 2)
+
+    async def test_a_long_wait_is_for_the_model_and_not_for_the_translator(self):
+        given: list[float] = []
+        to_english = Translation.to_english
+
+        async def noted(self: Translation, cfg: Config, texts: list[str], until: float) -> tuple[dict[str, str], int]:
+            given.append(until - time.monotonic())
+            return await to_english(self, cfg, texts, until)
+
+        await self.start_relay(total_wait_s=100)
+        long = {"x-llmswitch-wait-s": "3600"}
+        with mock.patch.object(Translation, "to_english", noted):
+            for n, (stream, headers) in enumerate(((True, {}), (True, long), (False, {}), (False, long))):
+                body = chat("nemotron", "%d번 질문입니다." % n) | {"stream": stream}
+                self.assertEqual((await self.post(body, headers=headers)).status_code, 200)
+        self.assertEqual([round(seconds, -1) for seconds in given], [50, 50, 300, 300])
 
     async def test_at_most_four_translations_at_a_time(self):
         self.translate_after(0.05)

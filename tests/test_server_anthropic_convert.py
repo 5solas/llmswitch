@@ -9,10 +9,10 @@ from unittest import mock
 
 import httpx
 
-from llmswitch import exchange
+from llmswitch import exchange, relay
 from tests.anthropic_helpers import CHAT, MESSAGES, ClaudeCase, answer_messages, ask, error, events_of, text_of
-from tests.fakes.fake_model_server import Call, answer_ok, delta, finish
-from tests.server_helpers import KEY, wait_until
+from tests.fakes.fake_model_server import Call, answer_ok, delta, finish, stay_silent
+from tests.server_helpers import ANY_ROLE, KEY, wait_until
 from tests.translation_helpers import HANGUL_RE, INSTRUCTION, QUESTION, SECOND, completion, system, users
 
 
@@ -41,6 +41,27 @@ async def only_chat(call: Call) -> None:
 
 class TestConvert(ClaudeCase):
     anthropic = "convert"
+
+    async def test_signs_of_life_that_the_tool_does_not_get(self):
+        """Comments and empty pieces become no event for Claude Code, but the server is not silent."""
+
+        async def answer(call: Call) -> None:
+            await call.start()
+            await call.event(delta(content="one "))
+            for n in range(10):
+                await asyncio.sleep(0.1)
+                await (call.chunk(b": still alive\n\n") if n % 2 else call.event(delta(content="")))
+            await call.event(delta(content="two"))
+            await call.event(finish())
+            await call.end()
+
+        self.answer = answer
+        with mock.patch.object(exchange, "SILENCE_S", 0.4), mock.patch.object(exchange, "KEEPALIVE_S", 0.05):
+            await self.start_relay()
+            for headers in ({}, {"x-llmswitch-wait-s": "60"}):
+                with self.subTest(headers=headers):
+                    response = await self.ask(ask("inkling"), headers=headers)
+                    self.assertEqual(text_of(response.content), "one two")
 
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
@@ -379,6 +400,7 @@ class TestAuto(ClaudeCase):
                     self.assertEqual(response.status_code, seen)
                     self.assertEqual(self.paths(), expected)
 
+    @ANY_ROLE
     async def test_overload_during_the_probe_is_not_a_missing_model(self):
         async def answer(call: Call) -> None:
             if call.path != CHAT:
@@ -425,6 +447,7 @@ class TestAuto(ClaudeCase):
         self.assertEqual((response.status_code, response.json()["error"]["type"]), (502, "api_error"))
         self.assertIn("연결", (await self.record())["error"])
 
+    @ANY_ROLE
     async def test_probe_has_the_time_of_a_first_output(self):
         async def answer(call: Call) -> None:
             if call.path == CHAT and call.model != "gemma":
@@ -454,6 +477,19 @@ class TestAuto(ClaudeCase):
         await wait_until(lambda: len(self.relay.messages_support._probes) == 1)
         self.assertEqual(text_of((await self.ask(ask("nemotron"))).content), "from nemotron")
         self.assertEqual((await role).status_code, 200)
+
+    async def test_probe_has_the_time_that_the_request_brings(self):
+        async def answer(call: Call) -> None:
+            if call.path == CHAT and not (call.body.get("stream") or "max_tokens" not in call.body):
+                await asyncio.sleep(0.5)
+            await only_chat(call)
+
+        self.answer = answer
+        with mock.patch.object(relay, "SILENCE_S", 0.2):
+            await self.start_relay(total_wait_s=0.2)
+            response = await self.ask(ask("inkling"), headers={"x-llmswitch-wait-s": "5"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(text_of(response.content), "from inkling")
 
     async def test_probe_that_never_ends_names_the_whole_time(self):
         async def answer(call: Call) -> None:
@@ -490,6 +526,40 @@ class TestAuto(ClaudeCase):
         self.assertEqual({text_of(response.content) for response in responses}, {"from nemotron"})
         probes = [call for call in self.asked if call.path == CHAT and not call.body.get("stream")]
         self.assertEqual(len(probes), 1)
+
+    @ANY_ROLE
+    async def test_a_role_that_moves_does_not_wait_for_the_probe_of_the_old_model(self):
+        async def answer(call: Call) -> None:
+            if call.path == CHAT and call.model == "inkling":
+                return await stay_silent(call)
+            await only_chat(call)
+
+        self.answer = answer
+        await self.start_relay(first_output_timeout_s=30, total_wait_s=60)
+        self.relay.state.set_role("build", "inkling")
+        asking = asyncio.create_task(self.ask(ask("build")))
+        await wait_until(lambda: CHAT in self.paths())
+        self.relay.state.set_role("build", "gemma")
+        self.assertEqual(text_of((await asyncio.wait_for(asking, 5)).content), "from gemma")
+
+    @ANY_ROLE
+    async def test_a_role_that_moves_during_the_probe_of_a_whole_answer(self):
+        go_on = asyncio.Event()
+
+        async def answer(call: Call) -> None:
+            if call.path == CHAT and call.model == "inkling":
+                await go_on.wait()
+            await only_chat(call)
+
+        self.answer = answer
+        await self.start_relay()
+        self.relay.state.set_role("build", "inkling")
+        asking = asyncio.create_task(self.ask(ask("build", stream=False)))
+        await wait_until(lambda: CHAT in self.paths())
+        self.relay.state.set_role("build", "gemma")
+        await asyncio.sleep(0.05)
+        go_on.set()
+        self.assertEqual((await asking).json()["content"][-1]["text"], "from gemma")
 
     async def test_probe_outlives_a_tool_that_hangs_up(self):
         go_on = asyncio.Event()

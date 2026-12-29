@@ -6,13 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from llmswitch.config import load_config
 from llmswitch.health import Health
 from llmswitch.router import NAMES, Route, UnknownModel, resolve
 from llmswitch.state import State
 from tests.routing_helpers import make_config
-
-EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.toml"
 
 
 class TestResolve(unittest.TestCase):
@@ -32,20 +29,28 @@ class TestResolve(unittest.TestCase):
             self.health.record(model, False, None, now)
 
     def test_role_has_fallbacks_direct_name_does_not(self) -> None:
-        self.assertEqual(self.resolve("lead").candidates, ["inkling", "nemotron", "gemma"])
+        self.assertEqual(self.resolve("lead").candidates, ["inkling", "nemotron"])
         self.assertEqual(self.resolve("lead").role, "lead")
         self.assertEqual(self.resolve("inkling").candidates, ["inkling"])
         self.assertIsNone(self.resolve("inkling").role)
 
-    def test_example_never_moves_real_work_to_gemma(self) -> None:
-        """Gemma repeated a refused command without end when it had to edit files (README, known limits)."""
-        self.cfg = load_config(EXAMPLE)
+    def test_gemma_stands_in_for_nothing_but_quick(self) -> None:
+        """It repeated a refused command without end when it had to edit files (README, known limits)."""
+        self.assertIn("gemma", self.cfg.fallback)  # as in files from before this rule
         for preset in self.cfg.presets:
             self.state.use_preset(preset)
-            for role in ("lead", "build", "review"):
+            for role in ("lead", "build", "review", "compact"):
                 with self.subTest(preset=preset, role=role):
                     self.assertNotIn("gemma", self.resolve(role).candidates)
             self.assertEqual(self.resolve("quick").candidates, ["gemma", "nemotron", "inkling"])
+        self.state.set_role("quick", "inkling")
+        self.assertEqual(self.resolve("quick").candidates, ["inkling", "nemotron", "gemma"])
+
+    def test_nobody_stands_in_for_the_reviewer(self) -> None:
+        self.break_model("inkling")
+        self.assertEqual(self.resolve("review").candidates, ["inkling"])
+        self.state.use_preset("no-inkling")
+        self.assertEqual(self.resolve("review").candidates, ["nemotron"])
 
     def test_empty_fallback_leaves_only_the_assigned_model(self) -> None:
         self.cfg = make_config(fallback=[])
@@ -55,20 +60,20 @@ class TestResolve(unittest.TestCase):
     def test_direct_name_survives_preset_change(self) -> None:
         self.state.use_preset("nemotron")
         self.assertEqual(self.resolve("inkling").candidates, ["inkling"])
-        self.assertEqual(self.resolve("lead").candidates, ["nemotron", "inkling", "gemma"])
+        self.assertEqual(self.resolve("lead").candidates, ["nemotron", "inkling"])
 
     def test_role_change_applies_to_the_next_call(self) -> None:
         self.state.set_role("quick", "inkling")
         self.assertEqual(self.resolve("quick").candidates, ["inkling", "nemotron", "gemma"])
 
     def test_cooling_models_go_last_but_stay(self) -> None:
-        self.break_model("inkling")
-        self.assertEqual(self.resolve("lead").candidates, ["nemotron", "gemma", "inkling"])
-        self.assertEqual(self.resolve("inkling").candidates, ["inkling"])
-        self.assertEqual(self.resolve("lead", now=60.0).candidates, ["inkling", "nemotron", "gemma"])
-        self.break_model("nemotron")
         self.break_model("gemma")
-        self.assertEqual(self.resolve("lead").candidates, ["inkling", "nemotron", "gemma"])
+        self.assertEqual(self.resolve("quick").candidates, ["nemotron", "inkling", "gemma"])
+        self.assertEqual(self.resolve("gemma").candidates, ["gemma"])
+        self.assertEqual(self.resolve("quick", now=60.0).candidates, ["gemma", "nemotron", "inkling"])
+        self.break_model("nemotron")
+        self.break_model("inkling")
+        self.assertEqual(self.resolve("quick").candidates, ["gemma", "nemotron", "inkling"])
 
     def test_claude_names_map_to_roles(self) -> None:
         for name, role in (

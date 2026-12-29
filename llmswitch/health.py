@@ -1,4 +1,4 @@
-"""Remembers which models fail in a row and how fast they start answering."""
+"""Remembers which models fail in a row, how fast they start answering and how fast they write."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ COOLING_S = 60.0
 BURST_S = 1.0  # what fails this soon after a counted failure belongs to the same moment
 FIRST_OUTPUT_SAMPLES = 10  # few enough that the median follows today's speed
 FIRST_OUTPUT_S = 3600.0  # older ones do not count, so that a new measurement shows after a quiet time
+SPEED_TOKENS, SPEED_S = 50, 1.0  # a shorter answer says nothing about the speed
 
 
 @dataclass
@@ -19,6 +20,7 @@ class _ModelHealth:
     failed_at: float | None = None  # the last one that counted
     cooling_until: float | None = None
     first_ms: deque[tuple[float, int]] = field(default_factory=lambda: deque(maxlen=FIRST_OUTPUT_SAMPLES))
+    speeds: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=FIRST_OUTPUT_SAMPLES))
 
 
 class Health:
@@ -58,3 +60,14 @@ class Health:
         entry = self._models.get(model)
         recent = [ms for ts, ms in entry.first_ms if now is None or now - ts <= FIRST_OUTPUT_S] if entry else []
         return int(median(recent)) if recent else None
+
+    def record_speed(self, model: str, tokens: int, seconds: float, now: float) -> None:
+        """Note a finished answer of ``tokens``, which came in ``seconds`` after its first output."""
+        if tokens >= SPEED_TOKENS and seconds >= SPEED_S:
+            self._models[model].speeds.append((now, tokens / seconds))
+
+    def median_speed(self, model: str, now: float) -> float | None:
+        """Tokens per second while an answer comes, of the newest answers of the last hour."""
+        entry = self._models.get(model)
+        recent = [speed for ts, speed in entry.speeds if now - ts <= FIRST_OUTPUT_S] if entry else []
+        return median(recent) if recent else None
