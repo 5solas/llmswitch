@@ -1,0 +1,53 @@
+REQUEST: ["fix: use only saved proxies in the check, as the relay does\n\nThe check followed the proxy of the Windows settings and then advised NO_PROXY, which makes Python ignore those settings for every host. Now it uses a proxy only when an environment variable names it. Advice for a server behind the Windows proxy is not part of this."]
+FILES: ["llmswitch/network.py", "llmswitch/serveradvice.py"]
+NEW: []
+HIDDEN: ["test_no_proxy_alone_is_never_advised_without_a_proxy_variable"]
+DROPPED: ["test_advice_for_one_server_keeps_the_other_one_working: needs this, the advice for the Windows proxy, and the servers that check.py reached without a proxy: three files"]
+=== PREPARE
+import os
+import re
+import socket
+import tempfile
+import urllib.request
+from pathlib import Path
+
+from llmswitch.check import compare_models
+from llmswitch.config import load_config
+
+SERVER = '[providers.%s]\nbase_url = "%s"\nanthropic = "auto"\n'
+MODEL = '[models.%s]\nprovider = "%s"\nmodel_id = "org/%s"\ncontext = 262144\n'
+REAL = socket.getaddrinfo
+socket.getaddrinfo = lambda host, *a, **k: REAL("127.0.0.1" if "inside" in str(host) else "no such host.invalid", *a, **k)
+
+def advice(windows="", **variables):
+    """What `llm models` says about https://api.outside.example, which cannot be reached without a proxy.
+
+    `windows` is the proxy in the Windows settings, `variables` are the only *_PROXY environment variables. Returns
+    whether the explanation mentions Windows, and the names and values of the setx commands in the advice."""
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            del os.environ[name]
+    os.environ.update(variables)
+    urllib.request.getproxies_registry = lambda: {"http": windows, "https": windows} if windows else {}
+    path = Path(tempfile.mkdtemp()) / "config.toml"
+    roles = "\n".join('%s = "m"' % role for role in ("lead", "build", "quick", "review"))
+    path.write_text(
+        'provider = "outside"\n' + SERVER % ("outside", "https://api.outside.example/v1") + MODEL % ("m", "outside", "m")
+        + "[presets.p]\n" + roles + '\n[routing]\ndefault_preset = "p"\nfallback = ["m"]\n[translation]\ntranslator = "m"\n',
+        encoding="utf-8",
+    )
+    (finding,) = compare_models(load_config(path), env=dict(variables))
+    return "Windows" in finding.detail, dict(re.findall(r'^  setx (\w+) "(.+)"$', finding.fix, re.M))
+=== EXAMPLE 1
+WHAT: Windows has a proxy but no variable names it: it is not used, and nothing is said about a proxy
+EXPR: advice("http://127.0.0.1:9")
+WANT: (False, {})
+=== EXAMPLE 2
+WHAT: The server is an exception in NO_PROXY: nothing about a proxy
+EXPR: advice("http://127.0.0.1:9", NO_PROXY="outside.example")
+WANT: (False, {})
+=== EXAMPLE 3
+WHAT: Windows has no proxy either
+EXPR: advice()
+WANT: (False, {})
+=== END ===

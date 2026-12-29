@@ -1,0 +1,55 @@
+REQUEST: ["fix: tell Claude Code about an overload instead of a missing model\n\nWith anthropic = \"auto\", a server that only knows /chat/completions and was busy at the first request looked like a server without the model: the tool got the 404 of /messages. Now the failure of the probe reaches the tool when it may be gone with the next request (429, 5xx). What is remembered has not changed. A probe that gets no answer (timeout, no connection), and the time that a probe has, stay as they are for now."]
+FILES: ["llmswitch/anthropic/support.py", "llmswitch/exchange.py"]
+NEW: []
+HIDDEN: ["test_nothing_else_is_remembered", "test_overload_during_the_probe_is_not_a_missing_model", "test_overload_reported_with_status_200"]
+DROPPED: []
+=== PREPARE
+import unittest
+
+from tests.anthropic_helpers import CHAT, ClaudeCase, ask
+from tests.fakes.fake_model_server import answer_ok
+
+def relay(chat):
+    """Claude Code asks the relay (anthropic = "auto") for a model. The server answers /messages with 404 "Not Found"
+    and /chat/completions with `chat`: (status, body) or "ok".
+
+    "inkling" is one model without a fallback. Returns the status and the
+    error message that Claude Code gets, and the last part of every address the server was asked."""
+    found = []
+
+    class Case(ClaudeCase):
+        anthropic = "auto"
+
+        async def runTest(self):
+            async def answer(call):
+                if call.path != CHAT:
+                    await call.reply(404, {"error": {"message": "Not Found"}})
+                elif chat == "ok":
+                    await answer_ok(call)
+                else:
+                    await call.reply(*chat)
+
+            self.answer = answer
+            await self.start_relay()
+            response = await self.ask(ask("inkling", stream=False))
+            message = "" if response.is_success else response.json()["error"]["message"]
+            found.extend([response.status_code, message, " ".join(path.rpartition("/")[2] for path in self.paths())])
+
+    result = unittest.TestResult()
+    Case().run(result)
+    if not found:
+        raise AssertionError(result.errors + result.failures)
+    return tuple(found)
+=== EXAMPLE 1
+WHAT: The server is overloaded at the second question (the probe): Claude Code hears of the overload, not of a missing model
+EXPR: relay((503, {"error": {"message": "busy"}}))
+WANT: (503, 'busy', 'messages completions')
+=== EXAMPLE 2
+WHAT: It says no to the probe too: the 404 of /messages stays
+EXPR: relay((400, {"error": {"message": "bad"}}))
+WANT: (404, 'Not Found', 'messages completions')
+=== EXAMPLE 3
+WHAT: A server that only knows /chat/completions works as before
+EXPR: relay("ok")
+WANT: (200, '', 'messages completions completions')
+=== END ===

@@ -1,0 +1,54 @@
+FILES: ["llmswitch/control.py", "llmswitch/records.py", "llmswitch/translate/cache.py"]
+NEW: ["Records.translation_trouble(since_s)"]
+HIDDEN: ["test_translation_trouble_outlives_the_recent_list", "test_translations_nobody_used_for_30_days_are_deleted"]
+DROPPED: []
+=== PREPARE
+import asyncio
+import tempfile
+import time
+from pathlib import Path
+from unittest import mock
+
+from llmswitch.records import Record, Records
+from llmswitch.translate.cache import TranslationCache
+
+NOW, DAY = 1_800_000_000.0, 86400.0
+
+def trouble(*records, more=0):
+    """What Records counts for the last hour after these requests and `more` ordinary ones."""
+    kept = Records(Path(tempfile.mkdtemp()) / "requests.jsonl")
+    for record in [*records, *[Record(ts=time.time(), input="translated")] * more]:
+        kept.add(record)
+    found = kept.translation_trouble(3600)
+    kept.close()
+    return found
+
+async def cached(ages, *asked):
+    """Store one translation for each age in days, then ask at the given days from now. The rows left after each."""
+    left = []
+    with TranslationCache(None) as cache:
+        for age in ages:
+            with mock.patch("time.time", return_value=NOW - age * DAY):
+                await cache.put("age-%d" % age, "ko-en", "질문", "question")
+        for day, keys in asked:
+            with mock.patch("time.time", return_value=NOW + day * DAY):
+                await cache.get_many(keys)
+                left.append(cache.stats()["rows"])
+    return left
+=== EXAMPLE 1
+WHAT: The warnings are counted per kind, however many requests came after them
+EXPR: trouble(Record(ts=time.time(), input="failed"), Record(ts=time.time(), input="hangul-left"), Record(ts=time.time(), input="cached", answer="failed"), more=600)
+WANT: {'failed': 1, 'left': 1, 'answer': 1}
+=== EXAMPLE 2
+WHAT: A request that failed counts only as failed, also with Korean left in it; older ones than an hour do not count
+EXPR: trouble(Record(ts=time.time(), input="failed", hangul_left=True), Record(ts=time.time() - 4000, input="failed"))
+WANT: {'failed': 1, 'left': 0, 'answer': 0}
+=== EXAMPLE 3
+WHAT: A translation that nobody used for 30 days is deleted when a translation is looked for
+EXPR: cached([31, 29], (0, ["age-29"]))
+WANT: [1]
+=== EXAMPLE 4
+WHAT: Looking for a translation is a use, so it lives 30 days longer
+EXPR: cached([29, 20], (0, ["age-29"]), (15, []), (15, ["other"]), (29, ["age-29"]), (60, ["other"]))
+WANT: [2, 2, 1, 1, 0]
+=== END ===

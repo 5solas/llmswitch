@@ -1,0 +1,67 @@
+FILES: ["llmswitch/tools/miniyaml.py", "llmswitch/tools/omp.py"]
+NEW: []
+HIDDEN: ["test_every_escape_of_yaml", "test_meaning", "test_the_text_is_kept_byte_for_byte", "test_another_indentation_around_it", "test_block_text_and_escapes_of_the_user_survive", "test_a_project_file_can_undo_the_limits", "test_before_install_roles_and_overrides_are_listed", "test_without_a_role_omp_chooses_by_itself", "test_without_the_limits_omp_could_use_another_provider"]
+DROPPED: ["test_what_was_read_is_written_so_that_it_means_the_same: how rare characters are written is not said"]
+=== PREPARE
+import os
+import tempfile
+from pathlib import Path
+
+from llmswitch.config import load_config
+from llmswitch.tools import miniyaml, omp
+
+CFG = load_config(Path("config.example.toml").resolve())
+
+def again(text):
+    """What a rewritten settings file looks like."""
+    return miniyaml.dumps(miniyaml.loads(text))
+
+def open_ways(change=None, project=""):
+    """After an install of omp's settings: the names that omp.routes reports as not through the relay.
+
+    `change` edits the installed settings (a dict), `project` is the text of a .omp/config.yml in the current project."""
+    home = Path(tempfile.mkdtemp()).resolve()
+    work = home / "work" / "project"
+    work.mkdir(parents=True)
+    os.chdir(work)
+    for item in omp.build(CFG, home):
+        item.path.parent.mkdir(parents=True, exist_ok=True)
+        item.path.write_bytes(item.content)
+    file = home / ".omp" / "agent" / "config.yml"
+    data = miniyaml.loads(file.read_text("utf-8"))
+    if change:
+        change(data)
+    file.write_text(miniyaml.dumps(data), "utf-8")
+    if project:
+        (work / ".omp").mkdir()
+        (work / ".omp" / "config.yml").write_text(project, "utf-8")
+    return [name.replace(str(home), "~").replace("\\", "/") for name, ok in omp.routes(CFG, home) if not ok]
+=== EXAMPLE 1
+WHAT: Escapes in quotes that YAML has and JSON has not
+EXPR: miniyaml.loads(r'a: "\x41\e\_\U0001F600"')
+WANT: {'a': 'A\x1b\xa0😀'}
+=== EXAMPLE 2
+WHAT: Block text with | keeps its lines, with > they are joined
+EXPR: miniyaml.loads("a: |\n  x\n    y\n\nb: >-\n  one\n  two\n\n  three\nc: 1\n")
+WANT: {'a': 'x\n  y\n', 'b': 'one two\nthree', 'c': 1}
+=== EXAMPLE 3
+WHAT: Block text is written back line by line as it was, also below a list
+EXPR: again('hook: |\n  # not a comment\n  say "hi"  \n\nnotes:\n  - >-\n    folded\n    here\n')
+WANT: 'hook: |\n  # not a comment\n  say "hi"  \n\nnotes:\n  - >-\n    folded\n    here\n'
+=== EXAMPLE 4
+WHAT: Only the indentation around it becomes the usual two spaces, and so does a number in its header
+EXPR: again("a:\n b: |1\n    x\n   y\n")
+WANT: 'a:\n  b: |2\n      x\n     y\n'
+=== EXAMPLE 5
+WHAT: After the install nothing is open; a role that is gone is, because omp then picks a model by itself
+EXPR: [open_ways(), open_ways(lambda data: data["modelRoles"].pop("slow"))]
+WANT: [[], ['modelRoles.slow']]
+=== EXAMPLE 6
+WHAT: Without the limits omp could use another provider; an empty enabledModels means all models
+EXPR: [open_ways(lambda data: data.pop("enabledModels")), open_ways(lambda data: data.update(enabledModels=[])), open_ways(lambda data: data["disabledProviders"].remove("openai"))]
+WANT: [['enabledModels'], ['enabledModels'], ['disabledProviders']]
+=== EXAMPLE 7
+WHAT: A list in a project file replaces the user's, so it can open a way too; it is reported with its file
+EXPR: open_ways(project="disabledProviders: [groq]\n")
+WANT: ['disabledProviders (~/work/project/.omp/config.yml)']
+=== END ===

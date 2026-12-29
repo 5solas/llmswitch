@@ -1,0 +1,52 @@
+REQUEST: ["fix: take the upstream proxy only from environment variables\n\nWithout *_proxy variables httpx used the Windows proxy setting but not its\nexception list, so requests to in-house model servers went to the proxy."]
+FILES: ["llmswitch/relay.py"]
+NEW: []
+HIDDEN: ["test_windows_proxy_setting_is_not_used"]
+DROPPED: []
+=== PREPARE
+import asyncio
+import os
+import urllib.request
+from unittest import mock
+
+import httpx
+
+from llmswitch.relay import new_client
+
+WINDOWS = {"http": "http://127.0.0.1:9", "https": "http://127.0.0.1:9"}
+
+def way(url, windows=WINDOWS, **variables):
+    """How the client for the model servers sends a request to `url`: "proxy" or "direct".
+
+    `windows` is the proxy in the Windows settings, `variables` are the only *_proxy environment variables.
+    """
+    async def look():
+        client = new_client()
+        try:
+            return "direct" if client._transport_for_url(httpx.URL(url)) is client._transport else "proxy"
+        finally:
+            await client.aclose()
+
+    kept = {name: value for name, value in os.environ.items() if not name.lower().endswith("_proxy")}
+    with (
+        mock.patch.dict(os.environ, {**kept, **variables}, clear=True),
+        mock.patch.object(urllib.request, "getproxies_registry", lambda: windows, create=True),
+    ):
+        return asyncio.run(look())
+=== EXAMPLE 1
+WHAT: Windows has a proxy and there is no variable: a server inside the company is reached directly
+EXPR: way("http://llm.corp/v1")
+WANT: 'direct'
+=== EXAMPLE 2
+WHAT: A proxy named by a variable is used
+EXPR: way("http://llm.corp/v1", HTTP_PROXY="http://127.0.0.1:9")
+WANT: 'proxy'
+=== EXAMPLE 3
+WHAT: NO_PROXY names the exceptions from it
+EXPR: way("http://llm.corp/v1", HTTP_PROXY="http://127.0.0.1:9", NO_PROXY="localhost,.corp")
+WANT: 'direct'
+=== EXAMPLE 4
+WHAT: The same for https without a variable
+EXPR: way("https://llm.corp/v1")
+WANT: 'direct'
+=== END ===

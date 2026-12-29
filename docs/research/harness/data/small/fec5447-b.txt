@@ -1,0 +1,61 @@
+REQUEST: ["fix: tell Claude Code about a timeout or a broken connection instead of a missing model\n\nWith anthropic = \"auto\", a server that only knows /chat/completions and gave no answer to the probe at the first request looked like a server without the model: the tool got the 404 of /messages. Now the failure of the probe reaches the tool when it may be gone with the next request (timeout, no connection). The probe has the time of a first output and ends with the request's own deadline. What is remembered has not changed. When the server does answer the probe, also with an error, everything stays as it is for now."]
+FILES: ["llmswitch/anthropic/support.py", "llmswitch/exchange.py"]
+NEW: []
+HIDDEN: ["test_connection_lost_during_the_probe", "test_probe_has_the_time_of_a_first_output", "test_probe_ends_with_the_time_of_the_request"]
+DROPPED: []
+=== PREPARE
+import unittest
+
+from tests.anthropic_helpers import CHAT, ClaudeCase, ask
+from tests.fakes.fake_model_server import answer_ok
+
+def relay(chat, model="inkling", stream=False, **times):
+    """Claude Code asks the relay (anthropic = "auto") for a model. The server answers /messages with 404 "Not Found"
+    and /chat/completions with `chat`: "ok", "drop" (the connection breaks) or "silent" (no answer).
+
+    "inkling" is one model without a fallback, "lead" a role with two other models behind the first one. Returns the
+    status and the error message that Claude Code gets, and the last part of every address the server was asked."""
+    found = []
+
+    class Case(ClaudeCase):
+        anthropic = "auto"
+
+        async def runTest(self):
+            async def answer(call):
+                if call.path != CHAT:
+                    await call.reply(404, {"error": {"message": "Not Found"}})
+                elif chat == "ok":
+                    await answer_ok(call)
+                elif chat == "drop":
+                    call.drop()
+                else:
+                    await call.closed.wait()
+
+            self.answer = answer
+            await self.start_relay(**times)
+            response = await self.ask(ask(model, stream=stream))
+            message = "" if response.is_success else response.json()["error"]["message"]
+            found.extend([response.status_code, message, " ".join(path.rpartition("/")[2] for path in self.paths())])
+
+    result = unittest.TestResult()
+    Case().run(result)
+    if not found:
+        raise AssertionError(result.errors + result.failures)
+    return tuple(found)
+=== EXAMPLE 1
+WHAT: The connection breaks during the second question (the probe)
+EXPR: relay("drop")[0]
+WANT: 502
+=== EXAMPLE 2
+WHAT: The probe has the time of a first output, and a server that stays silent is reported like any slow model
+EXPR: relay("silent", first_output_timeout_s=0.5)
+WANT: (503, 'inkling 모델이 0.5초 안에 답을 시작하지 않았습니다.', 'messages completions')
+=== EXAMPLE 3
+WHAT: For a stream the probe ends with the time that the whole request has, and no other model is asked
+EXPR: relay("silent", "lead", stream=True, total_wait_s=0.5)[0::2]
+WANT: (503, 'messages completions')
+=== EXAMPLE 4
+WHAT: A server that only knows /chat/completions works as before
+EXPR: relay("ok")
+WANT: (200, '', 'messages completions completions')
+=== END ===

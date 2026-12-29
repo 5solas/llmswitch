@@ -1,0 +1,1990 @@
+{
+ "3148ba4c286e": {
+  "task": "1b41951",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [
+   "1"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "20621af75730": {
+  "task": "1b41951",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "7bb31f02a311": {
+  "task": "844c31d",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "7024a4833a89": {
+  "task": "1d3e5c6",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "c64ae2cb1372": {
+  "task": "fec5447",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "13d5f26446df": {
+  "task": "f62d9da",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "6"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_anthropic_view.TranslationTests.test_message_holding_only_text_of_claude_code_is_not_a_user_turn",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_a_rejected_tool",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_text_written_by_claude_code"
+  ]
+ },
+ "3b57b9a4afd5": {
+  "task": "fdfce06",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "2"
+  ],
+  "broke": [
+   "tests.test_server_http.TestCompanyProxy.test_it_is_used"
+  ],
+  "missing": []
+ },
+ "6e89e92bf920": {
+  "task": "1b41951",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "7e29e197f0eb": {
+  "task": "1d3e5c6",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "79843abdd1d2": {
+  "task": "dab9989",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "5",
+   "6"
+  ],
+  "broke": [
+   "tests.test_install.TestPlan.test_covers_every_tool_in_order",
+   "tests.test_install.TestPlan.test_dry_run_writes_nothing_and_shows_names_only",
+   "tests.test_install.TestPlan.test_install_goes_on_without_hermes",
+   "tests.test_install.TestPlan.test_says_which_files_are_new_changed_or_equal",
+   "tests.test_install.TestPlan.test_tells_when_llmmanager_made_the_file",
+   "tests.test_install.TestPlan.test_whole_install_and_restore",
+   "tests.test_tools_claude.TestFiles.test_four_files_for_two_commands",
+   "tests.test_tools_claude.TestFiles.test_note_when_the_folder_is_not_on_path",
+   "tests.test_tools_claude.TestFiles.test_our_own_files_are_replaced",
+   "tests.test_tools_claude.TestRoutes.test_changed_or_missing_address_is_found",
+   "tests.test_tools_claude.TestRoutes.test_every_address_and_model_name",
+   "tests.test_tools_claude.TestRunning.test_claude_local_cmd",
+   "tests.test_tools_claude.TestRunning.test_claude_local_sh_keeps_a_task_of_several_lines_as_one_argument",
+   "tests.test_tools_claude.TestRunning.test_llm_cmd",
+   "tests.test_tools_claude.TestRunning.test_llm_cmd_may_delete_itself",
+   "tests.test_tools_claude.TestRunning.test_llm_sh"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_failed_read_back_is_tried_once_more",
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "949285cdcc3a": {
+  "task": "dca8497",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": []
+ },
+ "487b5b57b598": {
+  "task": "dab9989",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "4",
+   "5"
+  ],
+  "broke": [
+   "tests.test_install.TestHermesFiles.test_settings_that_did_not_take_are_named_and_undone"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "87d551300885": {
+  "task": "1d3e5c6",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_state.TestRestartAgrees.test_saving_another_switch_keeps_the_ones_not_in_use"
+  ]
+ },
+ "8fb653e082d1": {
+  "task": "dca8497",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": []
+ },
+ "e693b8f0f067": {
+  "task": "dde15e4",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2"
+  ],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use",
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "bc0c3a6409da": {
+  "task": "fdfce06",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "cbeefa930a89": {
+  "task": "dd92d1d",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_tools_omp.BlockTextTests.test_another_indentation_around_it",
+   "tests.test_tools_omp.BlockTextTests.test_meaning",
+   "tests.test_tools_omp.BlockTextTests.test_the_text_is_kept_byte_for_byte",
+   "tests.test_tools_omp.BuildTests.test_block_text_and_escapes_of_the_user_survive",
+   "tests.test_tools_omp.QuotedTextTests.test_every_escape_of_yaml",
+   "tests.test_tools_omp.RoutesTests.test_a_project_file_can_undo_the_limits",
+   "tests.test_tools_omp.RoutesTests.test_before_install_roles_and_overrides_are_listed",
+   "tests.test_tools_omp.RoutesTests.test_without_a_role_omp_chooses_by_itself",
+   "tests.test_tools_omp.RoutesTests.test_without_the_limits_omp_could_use_another_provider"
+  ]
+ },
+ "82cafa1d46df": {
+  "task": "1b41951",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "9b6a92926cae": {
+  "task": "dd92d1d",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [
+   "tests.test_tools_omp.BuildTests.test_an_empty_file_is_fine",
+   "tests.test_tools_omp.BuildTests.test_broken_files_are_refused",
+   "tests.test_tools_omp.BuildTests.test_building_again_changes_nothing",
+   "tests.test_tools_omp.BuildTests.test_empty_home_gets_the_verified_samples",
+   "tests.test_tools_omp.BuildTests.test_every_registered_model_setting_is_removed_when_it_leads_elsewhere",
+   "tests.test_tools_omp.BuildTests.test_keys_in_clear_text_do_not_survive",
+   "tests.test_tools_omp.BuildTests.test_own_settings_are_kept_and_old_models_leave",
+   "tests.test_tools_omp.BuildTests.test_saved_presets_cannot_replace_the_roles",
+   "tests.test_tools_omp.BuildTests.test_settings_that_only_look_like_models_are_kept",
+   "tests.test_tools_omp.RoutesTests.test_a_changed_address_takes_every_role_with_it",
+   "tests.test_tools_omp.RoutesTests.test_after_install_everything_goes_through_the_relay",
+   "tests.test_tools_omp.RoutesTests.test_both_project_files_in_this_folder",
+   "tests.test_tools_omp.RoutesTests.test_own_address_for_shortening_conversations",
+   "tests.test_tools_omp.RoutesTests.test_project_files_of_parent_folders_are_not_read_by_omp",
+   "tests.test_tools_omp.RoutesTests.test_unreadable_user_file",
+   "tests.test_tools_omp.YamlTests.test_both_samples_survive_writing_and_reading",
+   "tests.test_tools_omp.YamlTests.test_reads_what_settings_files_use",
+   "tests.test_tools_omp.YamlTests.test_writes_nested_values"
+  ],
+  "missing": [
+   "tests.test_tools_omp.BlockTextTests.test_another_indentation_around_it",
+   "tests.test_tools_omp.BlockTextTests.test_meaning",
+   "tests.test_tools_omp.BlockTextTests.test_the_text_is_kept_byte_for_byte",
+   "tests.test_tools_omp.BuildTests.test_block_text_and_escapes_of_the_user_survive",
+   "tests.test_tools_omp.QuotedTextTests.test_every_escape_of_yaml",
+   "tests.test_tools_omp.RoutesTests.test_a_project_file_can_undo_the_limits",
+   "tests.test_tools_omp.RoutesTests.test_before_install_roles_and_overrides_are_listed",
+   "tests.test_tools_omp.RoutesTests.test_without_a_role_omp_chooses_by_itself",
+   "tests.test_tools_omp.RoutesTests.test_without_the_limits_omp_could_use_another_provider"
+  ]
+ },
+ "68392e5635bc": {
+  "task": "dab9989",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "5",
+   "6"
+  ],
+  "broke": [
+   "tests.test_tools_claude.TestRunning.test_llm_cmd"
+  ],
+  "missing": [
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "6b828a5f912f": {
+  "task": "dca8497",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": []
+ },
+ "49476c6a4f16": {
+  "task": "621d078",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_copy_of_env_from_an_older_install_goes_with_the_next_one",
+   "tests.test_install.TestHermesFiles.test_env_that_a_later_install_changed_goes_back_to_what_it_was_then",
+   "tests.test_install.TestHermesFiles.test_restore_after_an_older_install",
+   "tests.test_install.TestRestore.test_restore_removes_the_backups_of_the_installs"
+  ]
+ },
+ "48c40b304fbb": {
+  "task": "fdfce06",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3"
+  ],
+  "broke": [
+   "tests.test_server_http.TestCompanyProxy.test_it_is_used"
+  ],
+  "missing": []
+ },
+ "bbf1954e8108": {
+  "task": "f62d9da",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "6"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_anthropic_view.TranslationTests.test_message_holding_only_text_of_claude_code_is_not_a_user_turn",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_a_rejected_tool",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_text_written_by_claude_code"
+  ]
+ },
+ "a3fb22fb47d3": {
+  "task": "844c31d",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestRestore.test_edit_before_a_failed_install_is_still_noticed",
+   "tests.test_install.TestRestore.test_edit_kept_by_a_later_install_is_kept_and_named",
+   "tests.test_install.TestRestore.test_every_edit_a_later_install_overwrote_is_named",
+   "tests.test_install.TestRestore.test_file_the_user_made_where_an_install_left_none_is_kept_and_named"
+  ]
+ },
+ "80e2c818b5e9": {
+  "task": "dde15e4",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_server_trouble.TestCertificates.test_untrusted_certificate_and_the_advised_file",
+   "tests.test_server_trouble.TestClient.test_error_names_the_variable_but_never_its_value",
+   "tests.test_server_trouble.TestProxyInTheWay.test_only_one_no_proxy_command_is_to_be_run",
+   "tests.test_server_trouble.TestProxyInTheWay.test_proxy_that_does_not_open_the_way_to_an_https_server",
+   "tests.test_server_trouble.TestProxyInTheWay.test_proxy_that_is_gone",
+   "tests.test_server_trouble.TestProxyInTheWay.test_proxy_that_wants_a_sign_in",
+   "tests.test_server_trouble.TestProxyInTheWay.test_refusal_that_may_come_from_the_proxy",
+   "tests.test_server_trouble.TestProxyInTheWay.test_wrong_key_behind_a_proxy_is_still_a_wrong_key",
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use",
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_no_proxy_alone_is_never_advised_without_a_proxy_variable",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "65a558ec237f": {
+  "task": "ffe0938",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_config.ProblemTest.test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model",
+   "tests.test_config.ProblemTest.test_a_name_with_a_dot_needs_quotes"
+  ]
+ },
+ "51908f761352": {
+  "task": "1b41951",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "424f5b63397d": {
+  "task": "1b41951",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "036a5ae62abd": {
+  "task": "fdfce06",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3"
+  ],
+  "broke": [
+   "tests.test_server_http.TestCompanyProxy.test_it_is_used",
+   "tests.test_server_http.TestCompanyProxy.test_loopback_server_bypasses_it"
+  ],
+  "missing": []
+ },
+ "cd7375a6245e": {
+  "task": "dab9989",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "0573db209687": {
+  "task": "ffe0938",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_config.ProblemTest.test_missing_or_misplaced_sections"
+  ],
+  "missing": []
+ },
+ "7de378f59c43": {
+  "task": "1d3e5c6",
+  "from": "solutions",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "e622d2ecf1cd": {
+  "task": "dde15e4",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_no_proxy_alone_is_never_advised_without_a_proxy_variable",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "05113f4894f6": {
+  "task": "ffe0938",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "3"
+  ],
+  "broke": [
+   "tests.test_config.ProblemTest.test_missing_or_misplaced_sections"
+  ],
+  "missing": [
+   "tests.test_config.ProblemTest.test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model",
+   "tests.test_config.ProblemTest.test_a_name_with_a_dot_needs_quotes",
+   "tests.test_config.ProblemTest.test_mistakes_inside_a_dotted_block_are_reported_too"
+  ]
+ },
+ "0cb3cd0aef45": {
+  "task": "f62d9da",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "6"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_anthropic_view.TranslationTests.test_message_holding_only_text_of_claude_code_is_not_a_user_turn",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_text_written_by_claude_code"
+  ]
+ },
+ "655d1c0d5d8b": {
+  "task": "844c31d",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestRestore.test_edit_before_a_failed_install_is_still_noticed",
+   "tests.test_install.TestRestore.test_edit_kept_by_a_later_install_is_kept_and_named",
+   "tests.test_install.TestRestore.test_every_edit_a_later_install_overwrote_is_named",
+   "tests.test_install.TestRestore.test_file_the_user_made_where_an_install_left_none_is_kept_and_named"
+  ]
+ },
+ "39208dc8e794": {
+  "task": "621d078",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [
+   "tests.test_install.TestPlan.test_whole_install_and_restore"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_copy_of_env_from_an_older_install_goes_with_the_next_one",
+   "tests.test_install.TestHermesFiles.test_env_that_a_later_install_changed_goes_back_to_what_it_was_then",
+   "tests.test_install.TestHermesFiles.test_env_that_hermes_left_alone_is_never_copied",
+   "tests.test_install.TestHermesFiles.test_restore_after_an_older_install",
+   "tests.test_install.TestRestore.test_restore_removes_the_backups_of_the_installs"
+  ]
+ },
+ "ee4bf87fc257": {
+  "task": "dd92d1d",
+  "from": "solutions",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [
+   "tests.test_tools_omp.BuildTests.test_an_empty_file_is_fine",
+   "tests.test_tools_omp.BuildTests.test_building_again_changes_nothing",
+   "tests.test_tools_omp.BuildTests.test_empty_home_gets_the_verified_samples",
+   "tests.test_tools_omp.BuildTests.test_own_settings_are_kept_and_old_models_leave",
+   "tests.test_tools_omp.RoutesTests.test_after_install_everything_goes_through_the_relay",
+   "tests.test_tools_omp.YamlTests.test_both_samples_survive_writing_and_reading",
+   "tests.test_tools_omp.YamlTests.test_reads_what_settings_files_use"
+  ],
+  "missing": [
+   "tests.test_tools_omp.BlockTextTests.test_another_indentation_around_it",
+   "tests.test_tools_omp.BlockTextTests.test_meaning",
+   "tests.test_tools_omp.BlockTextTests.test_the_text_is_kept_byte_for_byte",
+   "tests.test_tools_omp.BuildTests.test_block_text_and_escapes_of_the_user_survive",
+   "tests.test_tools_omp.QuotedTextTests.test_every_escape_of_yaml",
+   "tests.test_tools_omp.RoutesTests.test_a_project_file_can_undo_the_limits",
+   "tests.test_tools_omp.RoutesTests.test_before_install_roles_and_overrides_are_listed",
+   "tests.test_tools_omp.RoutesTests.test_without_a_role_omp_chooses_by_itself",
+   "tests.test_tools_omp.RoutesTests.test_without_the_limits_omp_could_use_another_provider"
+  ]
+ },
+ "6c7005678b6f": {
+  "task": "1b41951",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "acd7f2851485": {
+  "task": "1b41951",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "3",
+   "4"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_translate_store.TestAge.test_translations_nobody_used_for_30_days_are_deleted"
+  ]
+ },
+ "a4747c081932": {
+  "task": "1b41951",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "9ccda5e472a5": {
+  "task": "1b41951",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "7f16801d852b": {
+  "task": "1d3e5c6",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3"
+  ],
+  "broke": [
+   "tests.test_state.TestLoad.test_changes_survive_a_restart",
+   "tests.test_state.TestReconcile.test_config_edits_apply_unless_switched_while_running",
+   "tests.test_state.TestReconcile.test_file_holds_only_what_differs_from_config",
+   "tests.test_state.TestReconcile.test_new_default_preset_applies_unless_another_was_chosen",
+   "tests.test_state.TestReconcile.test_removed_model_is_dropped_and_new_one_added",
+   "tests.test_state.TestSetters.test_parallel_range_ends_are_allowed"
+  ],
+  "missing": [
+   "tests.test_state.TestRestartAgrees.test_chosen_preset_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_saving_another_switch_keeps_the_ones_not_in_use",
+   "tests.test_state.TestRestartAgrees.test_switched_limit_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_switched_translation_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_switches_return_with_a_model_that_was_missing_for_a_while"
+  ]
+ },
+ "52daf421df29": {
+  "task": "dca8497",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestClient.test_the_shared_client_is_an_ordinary_one_otherwise",
+   "tests.test_server_trouble.TestClient.test_the_shared_client_outlives_a_proxy_it_cannot_use"
+  ]
+ },
+ "35f1b3a03b55": {
+  "task": "dab9989",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "4",
+   "5"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "67dea8a26c92": {
+  "task": "844c31d",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_install.TestGuards.test_same_file_in_other_spelling_has_one_original",
+   "tests.test_install.TestGuards.test_unreadable_record_stops_the_install",
+   "tests.test_install.TestHermesFiles.test_config_and_env_go_back_byte_for_byte",
+   "tests.test_install.TestHermesFiles.test_failure_in_the_middle_undoes_this_run_only",
+   "tests.test_install.TestHermesFiles.test_no_message_or_record_shows_a_key",
+   "tests.test_install.TestHermesFiles.test_undo_that_fails_names_the_file_and_keeps_its_original",
+   "tests.test_install.TestOpencodeService.test_other_tools_and_a_missing_opencode_cause_no_trouble",
+   "tests.test_install.TestOpencodeService.test_restarted_after_install_and_restore_only_when_running",
+   "tests.test_install.TestPlan.test_install_goes_on_without_hermes",
+   "tests.test_install.TestPlan.test_whole_install_and_restore",
+   "tests.test_install.TestRecord.test_index_is_plain_json_with_hashes_only",
+   "tests.test_install.TestRestore.test_a_file_first_touched_by_a_later_install_goes_back_too",
+   "tests.test_install.TestRestore.test_damaged_original_stops_before_anything_is_touched",
+   "tests.test_install.TestRestore.test_folder_the_user_filled_meanwhile_stays",
+   "tests.test_install.TestRestore.test_record_is_cleared_so_the_next_install_stores_new_originals",
+   "tests.test_install.TestRestore.test_record_stays_until_everything_went_back",
+   "tests.test_install.TestRestore.test_two_installs_then_restore_gives_the_first_bytes_back",
+   "tests.test_install.TestRestore.test_unedited_files_are_not_reported_as_edited",
+   "tests.test_install.TestRestore.test_version_the_user_edited_after_install_is_kept_and_named"
+  ],
+  "missing": [
+   "tests.test_install.TestRestore.test_edit_before_a_failed_install_is_still_noticed",
+   "tests.test_install.TestRestore.test_edit_kept_by_a_later_install_is_kept_and_named",
+   "tests.test_install.TestRestore.test_every_edit_a_later_install_overwrote_is_named",
+   "tests.test_install.TestRestore.test_file_the_user_made_where_an_install_left_none_is_kept_and_named"
+  ]
+ },
+ "831ad76311c6": {
+  "task": "ffe0938",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [
+   "1",
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "73c831c91ee4": {
+  "task": "ffe0938",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_config.AddressTest.test_bad_anthropic_address",
+   "tests.test_config.AddressTest.test_missing_v1",
+   "tests.test_config.AddressTest.test_not_an_address",
+   "tests.test_config.AddressTest.test_trailing_slash_is_removed",
+   "tests.test_config.AddressTest.test_v1_is_not_required_with_an_anthropic_address",
+   "tests.test_config.LoadTest.test_advertised_context_uses_the_worst_model",
+   "tests.test_config.LoadTest.test_bom_and_windows_line_ends",
+   "tests.test_config.LoadTest.test_example_loads",
+   "tests.test_config.LoadTest.test_model_overrides",
+   "tests.test_config.LoadTest.test_optional_items_have_defaults",
+   "tests.test_config.LoadTest.test_switch_provider_only",
+   "tests.test_config.ProblemTest.test_a_key_written_in_the_file_is_never_repeated",
+   "tests.test_config.ProblemTest.test_a_misspelled_role_is_both_unknown_and_missing",
+   "tests.test_config.ProblemTest.test_a_role_name_cannot_be_a_model_name",
+   "tests.test_config.ProblemTest.test_all_problems_reported_together",
+   "tests.test_config.ProblemTest.test_missing_or_misplaced_sections",
+   "tests.test_config.ProblemTest.test_one_problem_each",
+   "tests.test_config.ProblemTest.test_output_of_one_model_must_fit_the_context_of_every_model",
+   "tests.test_config.ProblemTest.test_unknown_keys_name_the_closest_valid_key"
+  ],
+  "missing": [
+   "tests.test_config.ProblemTest.test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model",
+   "tests.test_config.ProblemTest.test_a_name_with_a_dot_needs_quotes",
+   "tests.test_config.ProblemTest.test_mistakes_inside_a_dotted_block_are_reported_too"
+  ]
+ },
+ "e93686103cbd": {
+  "task": "ffe0938",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_config.ProblemTest.test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model",
+   "tests.test_config.ProblemTest.test_a_name_with_a_dot_needs_quotes",
+   "tests.test_config.ProblemTest.test_mistakes_inside_a_dotted_block_are_reported_too"
+  ]
+ },
+ "dbf4abf552b3": {
+  "task": "844c31d",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "d14487dbd07d": {
+  "task": "844c31d",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "ac226c092562": {
+  "task": "dca8497",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use"
+  ],
+  "missing": []
+ },
+ "9fb29fbe6aae": {
+  "task": "dca8497",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": []
+ },
+ "2cac2e95a84b": {
+  "task": "1d3e5c6",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "36467c854c1e": {
+  "task": "fdfce06",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "ba778dbf4106": {
+  "task": "fec5447",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6"
+  ],
+  "broke": [
+   "tests.test_server_anthropic_convert.TestAuto.test_changed_provider_settings_forget_it",
+   "tests.test_server_anthropic_convert.TestAuto.test_native_is_taken_at_its_word",
+   "tests.test_server_anthropic_convert.TestAuto.test_other_settings_do_not",
+   "tests.test_server_anthropic_convert.TestAuto.test_probe_outlives_a_tool_that_hangs_up",
+   "tests.test_server_anthropic_convert.TestAuto.test_requests_at_the_same_time_share_one_probe",
+   "tests.test_server_anthropic_convert.TestAuto.test_server_with_messages_is_asked_nothing_else",
+   "tests.test_server_anthropic_convert.TestAuto.test_server_without_messages_is_remembered",
+   "tests.test_server_anthropic_convert.TestConvert.test_count_tokens_is_an_estimate",
+   "tests.test_server_anthropic_convert.TestConvert.test_done_ends_the_answer_although_the_server_stays_connected",
+   "tests.test_server_anthropic_convert.TestConvert.test_error_replies",
+   "tests.test_server_anthropic_convert.TestConvert.test_errors_after_output",
+   "tests.test_server_anthropic_convert.TestConvert.test_hanging_up_frees_the_slot",
+   "tests.test_server_anthropic_convert.TestConvert.test_korean_that_is_left_is_measured_on_the_converted_request",
+   "tests.test_server_anthropic_convert.TestConvert.test_question_is_translated_before_it_is_converted",
+   "tests.test_server_anthropic_convert.TestConvert.test_silence_is_filled_with_pings",
+   "tests.test_server_anthropic_convert.TestConvert.test_stream",
+   "tests.test_server_anthropic_convert.TestConvert.test_streams_without_an_answer_move_on",
+   "tests.test_server_anthropic_convert.TestConvert.test_two_tools_at_once",
+   "tests.test_server_anthropic_convert.TestConvert.test_what_the_server_gets",
+   "tests.test_server_anthropic_convert.TestConvert.test_whole_answer",
+   "tests.test_server_anthropic_convert.TestConvert.test_whole_answers_that_are_none_move_on"
+  ],
+  "missing": [
+   "tests.test_server_anthropic_convert.TestAuto.test_connection_lost_during_the_probe",
+   "tests.test_server_anthropic_convert.TestAuto.test_nothing_else_is_remembered",
+   "tests.test_server_anthropic_convert.TestAuto.test_overload_during_the_probe_is_not_a_missing_model",
+   "tests.test_server_anthropic_convert.TestAuto.test_overload_reported_with_status_200",
+   "tests.test_server_anthropic_convert.TestAuto.test_probe_ends_with_the_time_of_the_request",
+   "tests.test_server_anthropic_convert.TestAuto.test_probe_has_the_time_of_a_first_output"
+  ]
+ },
+ "b034523f6664": {
+  "task": "1d3e5c6",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_state.TestRestartAgrees.test_saving_another_switch_keeps_the_ones_not_in_use"
+  ]
+ },
+ "6782cc5f776e": {
+  "task": "1d3e5c6",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "2328ca7b0eb0": {
+  "task": "dab9989",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_install.TestHermesFiles.test_settings_that_did_not_take_are_named_and_undone"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named"
+  ]
+ },
+ "84fa1513555f": {
+  "task": "844c31d",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestRestore.test_edit_before_a_failed_install_is_still_noticed",
+   "tests.test_install.TestRestore.test_every_edit_a_later_install_overwrote_is_named"
+  ]
+ },
+ "1c890aa4bd5f": {
+  "task": "dab9989",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5"
+  ],
+  "broke": [
+   "tests.test_install.TestHermesFiles.test_config_and_env_go_back_byte_for_byte",
+   "tests.test_install.TestHermesFiles.test_failure_in_the_middle_undoes_this_run_only",
+   "tests.test_install.TestHermesFiles.test_no_message_or_record_shows_a_key",
+   "tests.test_install.TestHermesFiles.test_settings_that_did_not_take_are_named_and_undone",
+   "tests.test_install.TestPlan.test_whole_install_and_restore",
+   "tests.test_install.TestRestore.test_file_the_user_made_where_an_install_left_none_is_kept_and_named"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_failed_read_back_is_tried_once_more",
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "4368ecad2e99": {
+  "task": "dca8497",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_a_server_that_goes_around_an_unusable_proxy_works"
+  ]
+ },
+ "32d9d41af5c2": {
+  "task": "ffe0938",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [
+   "1",
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "ead34ba8f514": {
+  "task": "fdfce06",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_server_http.TestCompanyProxy.test_it_is_used",
+   "tests.test_server_http.TestCompanyProxy.test_loopback_server_bypasses_it",
+   "tests.test_server_http.TestConfigReload.test_bad_config_keeps_previous",
+   "tests.test_server_http.TestConfigReload.test_saved_config_applies_to_the_next_request",
+   "tests.test_server_http.TestHttp.test_body_size_limit",
+   "tests.test_server_http.TestHttp.test_record_fields",
+   "tests.test_server_http.TestHttp.test_requests_from_web_pages_are_refused",
+   "tests.test_server_http.TestMain.test_ctrl_c_stops_it_quietly",
+   "tests.test_server_http.TestSecrets.test_key_and_text_never_logged",
+   "tests.test_server_http.TestSecrets.test_rejected_key_names_the_variable_and_is_not_retried",
+   "tests.test_server_http.TestSecrets.test_server_without_a_key",
+   "tests.test_server_http.TestSecrets.test_tool_credentials_stay_here",
+   "tests.test_server_http.TestSecrets.test_upstream_cookies_are_not_kept"
+  ],
+  "missing": [
+   "tests.test_server_http.TestCompanyProxy.test_windows_proxy_setting_is_not_used"
+  ]
+ },
+ "f18cf82e65df": {
+  "task": "dde15e4",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_server_trouble.TestCertificates.test_untrusted_certificate_and_the_advised_file",
+   "tests.test_server_trouble.TestClient.test_error_names_the_variable_but_never_its_value",
+   "tests.test_server_trouble.TestProxyInTheWay.test_only_one_no_proxy_command_is_to_be_run",
+   "tests.test_server_trouble.TestProxyInTheWay.test_proxy_that_does_not_open_the_way_to_an_https_server",
+   "tests.test_server_trouble.TestProxyInTheWay.test_proxy_that_is_gone",
+   "tests.test_server_trouble.TestProxyInTheWay.test_proxy_that_wants_a_sign_in",
+   "tests.test_server_trouble.TestProxyInTheWay.test_refusal_that_may_come_from_the_proxy",
+   "tests.test_server_trouble.TestProxyInTheWay.test_which_proxy_setting_applies",
+   "tests.test_server_trouble.TestProxyInTheWay.test_wrong_key_behind_a_proxy_is_still_a_wrong_key",
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use",
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_no_proxy_alone_is_never_advised_without_a_proxy_variable",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "d0810cad854d": {
+  "task": "f62d9da",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "6"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_anthropic_view.TranslationTests.test_message_holding_only_text_of_claude_code_is_not_a_user_turn"
+  ]
+ },
+ "93cb92364f52": {
+  "task": "fec5447",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "1d6c847194fd": {
+  "task": "fdfce06",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "2"
+  ],
+  "broke": [
+   "tests.test_server_http.TestCompanyProxy.test_it_is_used"
+  ],
+  "missing": []
+ },
+ "5293b72c5de1": {
+  "task": "fec5447",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6"
+  ],
+  "broke": [
+   "tests.test_server_anthropic_convert.TestAuto.test_changed_provider_settings_forget_it",
+   "tests.test_server_anthropic_convert.TestAuto.test_native_is_taken_at_its_word",
+   "tests.test_server_anthropic_convert.TestAuto.test_other_settings_do_not",
+   "tests.test_server_anthropic_convert.TestAuto.test_probe_outlives_a_tool_that_hangs_up",
+   "tests.test_server_anthropic_convert.TestAuto.test_requests_at_the_same_time_share_one_probe",
+   "tests.test_server_anthropic_convert.TestAuto.test_server_without_messages_is_remembered"
+  ],
+  "missing": [
+   "tests.test_server_anthropic_convert.TestAuto.test_connection_lost_during_the_probe",
+   "tests.test_server_anthropic_convert.TestAuto.test_nothing_else_is_remembered",
+   "tests.test_server_anthropic_convert.TestAuto.test_overload_during_the_probe_is_not_a_missing_model",
+   "tests.test_server_anthropic_convert.TestAuto.test_overload_reported_with_status_200",
+   "tests.test_server_anthropic_convert.TestAuto.test_probe_ends_with_the_time_of_the_request",
+   "tests.test_server_anthropic_convert.TestAuto.test_probe_has_the_time_of_a_first_output"
+  ]
+ },
+ "91b80006d02a": {
+  "task": "f62d9da",
+  "from": "r1-blocks",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "2309b3e823b4": {
+  "task": "dde15e4",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2"
+  ],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use",
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_no_proxy_alone_is_never_advised_without_a_proxy_variable",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "8d5425fda8b7": {
+  "task": "dde15e4",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_server_trouble.TestProxyInTheWay.test_only_one_no_proxy_command_is_to_be_run",
+   "tests.test_server_trouble.TestProxyInTheWay.test_proxy_that_is_gone",
+   "tests.test_server_trouble.TestProxyInTheWay.test_refusal_that_may_come_from_the_proxy",
+   "tests.test_server_trouble.TestProxyInTheWay.test_wrong_key_behind_a_proxy_is_still_a_wrong_key",
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use",
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_no_proxy_alone_is_never_advised_without_a_proxy_variable",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "2dde093474cf": {
+  "task": "dde15e4",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2"
+  ],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use",
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "be1f4aeeaa3f": {
+  "task": "dd92d1d",
+  "from": "r1-blocks",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_tools_omp.BlockTextTests.test_another_indentation_around_it",
+   "tests.test_tools_omp.BlockTextTests.test_meaning",
+   "tests.test_tools_omp.BlockTextTests.test_the_text_is_kept_byte_for_byte",
+   "tests.test_tools_omp.BuildTests.test_block_text_and_escapes_of_the_user_survive",
+   "tests.test_tools_omp.QuotedTextTests.test_every_escape_of_yaml",
+   "tests.test_tools_omp.RoutesTests.test_a_project_file_can_undo_the_limits",
+   "tests.test_tools_omp.RoutesTests.test_before_install_roles_and_overrides_are_listed",
+   "tests.test_tools_omp.RoutesTests.test_without_a_role_omp_chooses_by_itself",
+   "tests.test_tools_omp.RoutesTests.test_without_the_limits_omp_could_use_another_provider"
+  ]
+ },
+ "015f8bb3736c": {
+  "task": "1b41951",
+  "from": "r1-tags",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "cafc07c00815": {
+  "task": "fdfce06",
+  "from": "r1-tags",
+  "right": false,
+  "examples_wrong": [
+   "2"
+  ],
+  "broke": [
+   "tests.test_server_http.TestCompanyProxy.test_it_is_used"
+  ],
+  "missing": []
+ },
+ "e34a5a7650b7": {
+  "task": "1d3e5c6",
+  "from": "r1-tags",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "f7113987d120": {
+  "task": "dab9989",
+  "from": "r1-tags",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "4",
+   "5"
+  ],
+  "broke": [
+   "tests.test_install.TestHermesFiles.test_settings_that_did_not_take_are_named_and_undone"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "953594f4cc8f": {
+  "task": "ffe0938",
+  "from": "r1-tags",
+  "right": true,
+  "examples_wrong": [
+   "1",
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "07b3e6b74d26": {
+  "task": "dca8497",
+  "from": "r1-tags",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_a_server_that_goes_around_an_unusable_proxy_works"
+  ]
+ },
+ "c2774dfd0ffc": {
+  "task": "844c31d",
+  "from": "r1-tags",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "dadde33ed9de": {
+  "task": "dca8497",
+  "from": "r1-tags",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use"
+  ],
+  "missing": []
+ },
+ "094a84173391": {
+  "task": "1d3e5c6",
+  "from": "r1-tags",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "5"
+  ],
+  "broke": [
+   "tests.test_state.TestLoad.test_changes_survive_a_restart",
+   "tests.test_state.TestReconcile.test_config_edits_apply_unless_switched_while_running",
+   "tests.test_state.TestReconcile.test_file_holds_only_what_differs_from_config",
+   "tests.test_state.TestReconcile.test_new_default_preset_applies_unless_another_was_chosen",
+   "tests.test_state.TestReconcile.test_new_translator_is_never_translated",
+   "tests.test_state.TestReconcile.test_removed_model_is_dropped_and_new_one_added",
+   "tests.test_state.TestSetters.test_failed_write_keeps_old_file_and_old_value",
+   "tests.test_state.TestSetters.test_modified_tells_whether_roles_left_the_preset",
+   "tests.test_state.TestSetters.test_parallel_range_ends_are_allowed",
+   "tests.test_state.TestSetters.test_preset_table_is_not_shared_with_config"
+  ],
+  "missing": [
+   "tests.test_state.TestRestartAgrees.test_chosen_preset_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_saving_another_switch_keeps_the_ones_not_in_use",
+   "tests.test_state.TestRestartAgrees.test_switched_limit_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_switched_translation_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_switches_return_with_a_model_that_was_missing_for_a_while"
+  ]
+ },
+ "c52c8dd6560c": {
+  "task": "fec5447",
+  "from": "r1-tags",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "1f6bf364352a": {
+  "task": "dd92d1d",
+  "from": "r1-tags",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [
+   "tests.test_tools_omp.BuildTests.test_an_empty_file_is_fine",
+   "tests.test_tools_omp.BuildTests.test_broken_files_are_refused",
+   "tests.test_tools_omp.BuildTests.test_building_again_changes_nothing",
+   "tests.test_tools_omp.BuildTests.test_empty_home_gets_the_verified_samples",
+   "tests.test_tools_omp.BuildTests.test_every_registered_model_setting_is_removed_when_it_leads_elsewhere",
+   "tests.test_tools_omp.BuildTests.test_keys_in_clear_text_do_not_survive",
+   "tests.test_tools_omp.BuildTests.test_own_settings_are_kept_and_old_models_leave",
+   "tests.test_tools_omp.BuildTests.test_saved_presets_cannot_replace_the_roles",
+   "tests.test_tools_omp.BuildTests.test_settings_that_only_look_like_models_are_kept",
+   "tests.test_tools_omp.RoutesTests.test_a_changed_address_takes_every_role_with_it",
+   "tests.test_tools_omp.RoutesTests.test_after_install_everything_goes_through_the_relay",
+   "tests.test_tools_omp.RoutesTests.test_both_project_files_in_this_folder",
+   "tests.test_tools_omp.RoutesTests.test_own_address_for_shortening_conversations",
+   "tests.test_tools_omp.RoutesTests.test_project_files_of_parent_folders_are_not_read_by_omp",
+   "tests.test_tools_omp.RoutesTests.test_unreadable_user_file",
+   "tests.test_tools_omp.YamlTests.test_both_samples_survive_writing_and_reading",
+   "tests.test_tools_omp.YamlTests.test_reads_what_settings_files_use",
+   "tests.test_tools_omp.YamlTests.test_words_keep_the_type_they_were_written_with",
+   "tests.test_tools_omp.YamlTests.test_writes_nested_values"
+  ],
+  "missing": [
+   "tests.test_tools_omp.BlockTextTests.test_another_indentation_around_it",
+   "tests.test_tools_omp.BlockTextTests.test_meaning",
+   "tests.test_tools_omp.BlockTextTests.test_the_text_is_kept_byte_for_byte",
+   "tests.test_tools_omp.BuildTests.test_block_text_and_escapes_of_the_user_survive",
+   "tests.test_tools_omp.QuotedTextTests.test_every_escape_of_yaml",
+   "tests.test_tools_omp.RoutesTests.test_a_project_file_can_undo_the_limits",
+   "tests.test_tools_omp.RoutesTests.test_before_install_roles_and_overrides_are_listed",
+   "tests.test_tools_omp.RoutesTests.test_without_a_role_omp_chooses_by_itself",
+   "tests.test_tools_omp.RoutesTests.test_without_the_limits_omp_could_use_another_provider"
+  ]
+ },
+ "b98c9304daf2": {
+  "task": "dde15e4",
+  "from": "r1-tags",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_server_trouble.TestProxyInTheWay.test_proxy_that_is_gone",
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use",
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_no_proxy_alone_is_never_advised_without_a_proxy_variable",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "77f5641286b6": {
+  "task": "f62d9da",
+  "from": "r1-tags",
+  "right": false,
+  "examples_wrong": [
+   "4"
+  ],
+  "broke": [
+   "tests.test_anthropic_view.TranslationTests.test_message_holding_only_reminders_is_not_a_user_turn",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_reminder_blocks",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_lasts_through_the_tool_loop_and_ends_with_the_next_question",
+   "tests.test_anthropic_view.TranslationTests.test_reminder_that_quotes_its_own_tag_stays"
+  ],
+  "missing": [
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_text_written_by_claude_code"
+  ]
+ },
+ "28ace77f30e6": {
+  "task": "f62d9da",
+  "from": "r2-files",
+  "right": true,
+  "examples_wrong": [
+   "4"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "98eb4e0af5b9": {
+  "task": "dca8497",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_server_trouble.TestClient.test_the_shared_client_is_an_ordinary_one_otherwise",
+   "tests.test_server_trouble.TestClient.test_the_shared_client_outlives_a_proxy_it_cannot_use",
+   "tests.test_server_trouble.TestWindowsProxy.test_a_server_that_goes_around_an_unusable_proxy_works"
+  ]
+ },
+ "2877c811c3ab": {
+  "task": "844c31d",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestRestore.test_edit_before_a_failed_install_is_still_noticed",
+   "tests.test_install.TestRestore.test_edit_kept_by_a_later_install_is_kept_and_named",
+   "tests.test_install.TestRestore.test_every_edit_a_later_install_overwrote_is_named",
+   "tests.test_install.TestRestore.test_file_the_user_made_where_an_install_left_none_is_kept_and_named"
+  ]
+ },
+ "0bacd86560c8": {
+  "task": "ffe0938",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_config.ProblemTest.test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model",
+   "tests.test_config.ProblemTest.test_a_name_with_a_dot_needs_quotes"
+  ]
+ },
+ "81e16db80055": {
+  "task": "1b41951",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_records.TestRecords.test_translation_trouble_outlives_the_recent_list",
+   "tests.test_translate_store.TestAge.test_translations_nobody_used_for_30_days_are_deleted"
+  ]
+ },
+ "ff845e1e387d": {
+  "task": "dab9989",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "4",
+   "5"
+  ],
+  "broke": [
+   "tests.test_install.TestHermesFiles.test_settings_that_did_not_take_are_named_and_undone"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "b299d05105c2": {
+  "task": "1d3e5c6",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3"
+  ],
+  "broke": [
+   "tests.test_state.TestLoad.test_removed_model_in_state_falls_back_to_default_preset"
+  ],
+  "missing": [
+   "tests.test_state.TestRestartAgrees.test_chosen_preset_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_saving_another_switch_keeps_the_ones_not_in_use",
+   "tests.test_state.TestRestartAgrees.test_switched_limit_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_switched_translation_survives_config_passing_through_it",
+   "tests.test_state.TestRestartAgrees.test_switches_return_with_a_model_that_was_missing_for_a_while"
+  ]
+ },
+ "aed418a2a4ca": {
+  "task": "fec5447",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_server_anthropic_convert.TestAuto.test_overload_reported_with_status_200"
+  ]
+ },
+ "56418662d9cc": {
+  "task": "fdfce06",
+  "from": "r2-files",
+  "right": true,
+  "examples_wrong": [
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "b19eb88b11c3": {
+  "task": "dd92d1d",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "4",
+   "6",
+   "7"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_tools_omp.BlockTextTests.test_another_indentation_around_it",
+   "tests.test_tools_omp.BlockTextTests.test_meaning",
+   "tests.test_tools_omp.BlockTextTests.test_the_text_is_kept_byte_for_byte",
+   "tests.test_tools_omp.QuotedTextTests.test_every_escape_of_yaml",
+   "tests.test_tools_omp.RoutesTests.test_a_project_file_can_undo_the_limits",
+   "tests.test_tools_omp.RoutesTests.test_before_install_roles_and_overrides_are_listed",
+   "tests.test_tools_omp.RoutesTests.test_without_the_limits_omp_could_use_another_provider"
+  ]
+ },
+ "4c4b215235a3": {
+  "task": "621d078",
+  "from": "r2-files",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_copy_of_env_from_an_older_install_goes_with_the_next_one",
+   "tests.test_install.TestHermesFiles.test_env_that_a_later_install_changed_goes_back_to_what_it_was_then",
+   "tests.test_install.TestHermesFiles.test_env_that_hermes_left_alone_is_never_copied",
+   "tests.test_install.TestHermesFiles.test_restore_after_an_older_install",
+   "tests.test_install.TestRestore.test_restore_removes_the_backups_of_the_installs"
+  ]
+ },
+ "8728d3390901": {
+  "task": "1b41951",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_records.TestRecords.test_translation_trouble_outlives_the_recent_list",
+   "tests.test_translate_store.TestAge.test_translations_nobody_used_for_30_days_are_deleted"
+  ]
+ },
+ "8b1cf6d6c3b7": {
+  "task": "844c31d",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestRestore.test_edit_before_a_failed_install_is_still_noticed",
+   "tests.test_install.TestRestore.test_edit_kept_by_a_later_install_is_kept_and_named",
+   "tests.test_install.TestRestore.test_every_edit_a_later_install_overwrote_is_named",
+   "tests.test_install.TestRestore.test_file_the_user_made_where_an_install_left_none_is_kept_and_named"
+  ]
+ },
+ "0f5d9d1ab05c": {
+  "task": "ffe0938",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "3",
+   "4"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_config.ProblemTest.test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model"
+  ]
+ },
+ "ec31942aa470": {
+  "task": "dab9989",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3",
+   "4"
+  ],
+  "broke": [
+   "tests.test_install.TestHermesFiles.test_settings_that_did_not_take_are_named_and_undone"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "c4a06a44bfc5": {
+  "task": "f62d9da",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "6"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_anthropic_view.TranslationTests.test_message_holding_only_text_of_claude_code_is_not_a_user_turn",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_a_rejected_tool",
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_text_written_by_claude_code"
+  ]
+ },
+ "e68b67359a4a": {
+  "task": "dca8497",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": [
+   "tests.test_server_trouble.TestClient.test_the_shared_client_outlives_a_proxy_it_cannot_use"
+  ]
+ },
+ "f8df75a0ab0f": {
+  "task": "fdfce06",
+  "from": "r2-search",
+  "right": true,
+  "examples_wrong": [
+   "2"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "46ec7ca242cc": {
+  "task": "fec5447",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [
+   "4"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_server_anthropic_convert.TestAuto.test_overload_reported_with_status_200",
+   "tests.test_server_anthropic_convert.TestAuto.test_probe_has_the_time_of_a_first_output"
+  ]
+ },
+ "9ef74e84ab43": {
+  "task": "621d078",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "broke": [
+   "tests.test_install.TestGuards.test_folder_in_the_place_of_a_file_stops_before_writing",
+   "tests.test_install.TestGuards.test_nothing_under_dot_claude_is_ever_written",
+   "tests.test_install.TestGuards.test_same_file_in_other_spelling_has_one_original",
+   "tests.test_install.TestGuards.test_unreadable_record_stops_the_install",
+   "tests.test_install.TestHermesFiles.test_a_failed_read_back_is_tried_once_more",
+   "tests.test_install.TestHermesFiles.test_a_read_back_that_fails_is_not_called_a_wrong_value",
+   "tests.test_install.TestHermesFiles.test_a_section_that_was_never_written_is_a_wrong_value",
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_install.TestHermesFiles.test_ctrl_c_undoes_the_run",
+   "tests.test_install.TestHermesFiles.test_failure_in_the_middle_undoes_this_run_only",
+   "tests.test_install.TestHermesFiles.test_no_message_or_record_shows_a_key",
+   "tests.test_install.TestHermesFiles.test_settings_that_did_not_take_are_named_and_undone",
+   "tests.test_install.TestHermesFiles.test_undo_that_fails_names_the_file_and_keeps_its_original",
+   "tests.test_install.TestOpencodeService.test_other_tools_and_a_missing_opencode_cause_no_trouble",
+   "tests.test_install.TestOpencodeService.test_restarted_after_install_and_restore_only_when_running",
+   "tests.test_install.TestPlan.test_covers_every_tool_in_order",
+   "tests.test_install.TestPlan.test_dry_run_writes_nothing_and_shows_names_only",
+   "tests.test_install.TestPlan.test_install_goes_on_without_hermes",
+   "tests.test_install.TestPlan.test_says_which_files_are_new_changed_or_equal",
+   "tests.test_install.TestPlan.test_tells_when_llmmanager_made_the_file",
+   "tests.test_install.TestPlan.test_whole_install_and_restore",
+   "tests.test_install.TestRecord.test_index_is_plain_json_with_hashes_only",
+   "tests.test_install.TestRestore.test_a_file_first_touched_by_a_later_install_goes_back_too",
+   "tests.test_install.TestRestore.test_damaged_original_stops_before_anything_is_touched",
+   "tests.test_install.TestRestore.test_edit_before_a_failed_install_is_still_noticed",
+   "tests.test_install.TestRestore.test_edit_kept_by_a_later_install_is_kept_and_named",
+   "tests.test_install.TestRestore.test_every_edit_a_later_install_overwrote_is_named",
+   "tests.test_install.TestRestore.test_folder_the_user_filled_meanwhile_stays",
+   "tests.test_install.TestRestore.test_original_put_back_before_a_later_install_is_no_edit",
+   "tests.test_install.TestRestore.test_record_is_cleared_so_the_next_install_stores_new_originals",
+   "tests.test_install.TestRestore.test_record_stays_until_everything_went_back",
+   "tests.test_install.TestRestore.test_two_installs_then_restore_gives_the_first_bytes_back",
+   "tests.test_install.TestRestore.test_unedited_files_are_not_reported_as_edited",
+   "tests.test_install.TestRestore.test_version_the_user_edited_after_install_is_kept_and_named"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_copy_of_env_from_an_older_install_goes_with_the_next_one",
+   "tests.test_install.TestHermesFiles.test_env_that_a_later_install_changed_goes_back_to_what_it_was_then",
+   "tests.test_install.TestHermesFiles.test_env_that_hermes_left_alone_is_never_copied",
+   "tests.test_install.TestHermesFiles.test_restore_after_an_older_install",
+   "tests.test_install.TestRestore.test_restore_removes_the_backups_of_the_installs"
+  ]
+ },
+ "e036c5aea89d": {
+  "task": "dde15e4",
+  "from": "r2-search",
+  "right": false,
+  "examples_wrong": [
+   "1",
+   "2"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_advice_for_one_server_keeps_the_other_one_working",
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice",
+   "tests.test_server_trouble.TestWindowsProxy.test_no_proxy_alone_is_never_advised_without_a_proxy_variable",
+   "tests.test_server_trouble.TestWindowsProxy.test_only_missing_variables_are_advised"
+  ]
+ },
+ "7732b2b480d5": {
+  "task": "dab9989",
+  "from": "r3-blocks",
+  "right": true,
+  "examples_wrong": [
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "61a98a11444d": {
+  "task": "dab9989",
+  "from": "r3-blocks",
+  "right": true,
+  "examples_wrong": [
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "116520c50888": {
+  "task": "dca8497",
+  "from": "r3-blocks",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": []
+ },
+ "3a849f36eedf": {
+  "task": "dde15e4",
+  "from": "r3-blocks",
+  "right": false,
+  "examples_wrong": [
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": [
+   "tests.test_server_trouble.TestWindowsProxy.test_model_list_command_gives_the_same_advice"
+  ]
+ },
+ "84dec60053e6": {
+  "task": "dab9989",
+  "from": "r3-tags",
+  "right": true,
+  "examples_wrong": [
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "b8262bcfc137": {
+  "task": "dab9989",
+  "from": "r3-tags",
+  "right": true,
+  "examples_wrong": [
+   "2",
+   "3"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "0bb7a01051bc": {
+  "task": "dca8497",
+  "from": "r3-tags",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use"
+  ],
+  "missing": []
+ },
+ "bd662000a549": {
+  "task": "dde15e4",
+  "from": "r3-tags",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [
+   "tests.test_server_trouble.TestUnusableSettings.test_missing_certificate_file",
+   "tests.test_server_trouble.TestUnusableSettings.test_proxy_address_httpx_cannot_use",
+   "tests.test_server_trouble.TestUnusableSettings.test_unreadable_entry_in_no_proxy"
+  ],
+  "missing": []
+ },
+ "2ea6741a20c9": {
+  "task": "dca8497",
+  "from": "r3-tags",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "a87fadd813e1": {
+  "task": "fdfce06",
+  "from": "r3-tags",
+  "right": true,
+  "examples_wrong": [
+   "2"
+  ],
+  "broke": [],
+  "missing": []
+ },
+ "6833b53fc635": {
+  "task": "f62d9da",
+  "from": "r3-tags",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "f16d8a1705de": {
+  "task": "f62d9da",
+  "from": "write",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_anthropic_view.TranslationTests.test_opt_out_after_text_written_by_claude_code"
+  ]
+ },
+ "a07c9637dccd": {
+  "task": "ffe0938",
+  "from": "write",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_config.ProblemTest.test_a_name_with_a_dot_needs_quotes"
+  ]
+ },
+ "0e998b4880f4": {
+  "task": "1d3e5c6",
+  "from": "write",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "b712187425ed": {
+  "task": "844c31d",
+  "from": "write",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_install.TestRestore.test_edit_kept_by_a_later_install_is_kept_and_named"
+  ]
+ },
+ "6b0e0ac5480a": {
+  "task": "dca8497",
+  "from": "write",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_server_trouble.TestClient.test_the_shared_client_is_an_ordinary_one_otherwise",
+   "tests.test_server_trouble.TestClient.test_the_shared_client_outlives_a_proxy_it_cannot_use",
+   "tests.test_server_trouble.TestWindowsProxy.test_a_server_that_goes_around_an_unusable_proxy_works"
+  ]
+ },
+ "0cd3997a3375": {
+  "task": "fdfce06",
+  "from": "write",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "49332cfef5a7": {
+  "task": "dab9989",
+  "from": "write",
+  "right": false,
+  "examples_wrong": [
+   "5",
+   "6"
+  ],
+  "broke": [
+   "tests.test_tools_claude.TestRunning.test_llm_cmd"
+  ],
+  "missing": [
+   "tests.test_install.TestHermesFiles.test_a_wrong_value_and_a_failed_read_back_are_both_named",
+   "tests.test_tools_claude.TestRunning.test_the_console_keeps_its_code_page"
+  ]
+ },
+ "269ead228703": {
+  "task": "1b41951",
+  "from": "write",
+  "right": true,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": []
+ },
+ "57f243eccd75": {
+  "task": "fec5447",
+  "from": "write",
+  "right": false,
+  "examples_wrong": [],
+  "broke": [],
+  "missing": [
+   "tests.test_server_anthropic_convert.TestAuto.test_overload_reported_with_status_200"
+  ]
+ }
+}

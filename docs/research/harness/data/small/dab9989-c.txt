@@ -1,0 +1,49 @@
+REQUEST: ["fix: tell a failed Hermes read-back apart\n\nA `hermes config get` that fails is named as such; a value that did not take keeps its own message. Both undo the install. Trying a failed one again is not part of this."]
+FILES: ["llmswitch/tools/hermes.py"]
+NEW: []
+HIDDEN: ["test_a_wrong_value_and_a_failed_read_back_are_both_named"]
+DROPPED: ["test_a_read_back_that_fails_is_not_called_a_wrong_value: exact words for five reasons"]
+=== PREPARE
+from pathlib import Path
+
+from llmswitch.contracts import HermesSetting, ProcResult
+from llmswitch.errors import InstallError
+from llmswitch.install.apply import KIND_HERMES, Change
+from llmswitch.tools import hermes
+
+SLOW = ProcResult([], None, "", "", 30.0, timed_out=True)
+BROKEN = ProcResult([], 3, "", "line 3: api_key: sk-secret", 0.1)
+NOISE = ProcResult([], 0, "Loading...\n", "", 0.1)
+NOT_SET = ProcResult([], 1, "", "Config key not set: delegation", 0.1)
+
+def write(*answers):
+    """Set delegation.model to "lead"; `answers` are what `hermes config get delegation --json` gives, one after the
+    other. Returns how often it was asked and the message of the error, "" without one."""
+    left, asked = list(answers), []
+
+    def run(command, **options):
+        if list(command)[1:3] != ["config", "get"]:
+            return ProcResult(list(command), 0, "", "", 0.0)
+        asked.append(command)
+        return left.pop(0)
+
+    change = Change(tool="hermes", path=Path("config.yaml"), kind=KIND_HERMES, keys=["delegation.model"],
+                    settings=[HermesSetting("delegation.model", "lead")])
+    try:
+        hermes.write_settings(change, run)
+    except InstallError as error:
+        return len(asked), str(error)
+    return len(asked), ""
+=== EXAMPLE 1
+WHAT: When it fails, the message says that the value could not be read, and why
+EXPR: write(SLOW)
+WANT: (1, 'Hermes에 저장한 값을 다시 읽지 못해 맞는지 확인하지 못했습니다. 값이 틀렸다는 뜻은 아닙니다. 다음 명령이 답하는지 확인한 뒤 llm install을 다시 실행하세요.\n  hermes config get delegation --json  (제한 시간 안에 답이 없음)')
+=== EXAMPLE 2
+WHAT: The same with an error number (never the text of the error, it can hold a key), and with an answer that is no JSON
+EXPR: [write(BROKEN)[1].partition("  hermes ")[2], write(NOISE)[1].partition("  hermes ")[2]]
+WANT: ['config get delegation --json  (오류 번호 3)', 'config get delegation --json  (알아볼 수 없는 답)']
+=== EXAMPLE 3
+WHAT: A setting that is not there is a value that did not take: the message of before
+EXPR: write(NOT_SET)
+WANT: (1, 'Hermes에 저장했지만 값이 반영되지 않은 설정이 있습니다: delegation.model')
+=== END ===

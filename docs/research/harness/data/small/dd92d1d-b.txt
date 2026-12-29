@@ -1,0 +1,28 @@
+REQUEST: ["fix: read all YAML escapes and block text\n\nBlock text written with | or > keeps its lines when omp's files are rewritten."]
+FILES: ["llmswitch/tools/miniyaml.py"]
+NEW: []
+HIDDEN: ["test_every_escape_of_yaml", "test_meaning", "test_the_text_is_kept_byte_for_byte", "test_another_indentation_around_it", "test_block_text_and_escapes_of_the_user_survive"]
+DROPPED: ["test_what_was_read_is_written_so_that_it_means_the_same: how rare characters are written is not said"]
+=== PREPARE
+from llmswitch.tools import miniyaml
+
+def again(text):
+    """What a rewritten settings file looks like."""
+    return miniyaml.dumps(miniyaml.loads(text))
+=== EXAMPLE 1
+WHAT: Escapes in quotes that YAML has and JSON has not
+EXPR: miniyaml.loads(r'a: "\x41\e\_\U0001F600"')
+WANT: {'a': 'A\x1b\xa0😀'}
+=== EXAMPLE 2
+WHAT: Block text with | keeps its lines, with > they are joined
+EXPR: miniyaml.loads("a: |\n  x\n    y\n\nb: >-\n  one\n  two\n\n  three\nc: 1\n")
+WANT: {'a': 'x\n  y\n', 'b': 'one two\nthree', 'c': 1}
+=== EXAMPLE 3
+WHAT: Block text is written back line by line as it was, also below a list
+EXPR: again('hook: |\n  # not a comment\n  say "hi"  \n\nnotes:\n  - >-\n    folded\n    here\n')
+WANT: 'hook: |\n  # not a comment\n  say "hi"  \n\nnotes:\n  - >-\n    folded\n    here\n'
+=== EXAMPLE 4
+WHAT: Only the indentation around it becomes the usual two spaces, and so does a number in its header
+EXPR: again("a:\n b: |1\n    x\n   y\n")
+WANT: 'a:\n  b: |2\n      x\n     y\n'
+=== END ===

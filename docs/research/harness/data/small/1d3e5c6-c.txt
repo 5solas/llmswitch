@@ -1,0 +1,52 @@
+REQUEST: ["fix: keep switched values the same live and after a restart\n\nThis is about the chosen preset, the switched roles and the switched limits of parallel requests. The switched translation is not asked for here; it may stay as it is."]
+FILES: ["llmswitch/state.py"]
+NEW: []
+HIDDEN: ["test_chosen_preset_survives_config_passing_through_it", "test_saving_another_switch_keeps_the_ones_not_in_use", "test_switched_limit_survives_config_passing_through_it", "test_switches_return_with_a_model_that_was_missing_for_a_while"]
+DROPPED: []
+=== PREPARE
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+from llmswitch.config import Config, ModelSpec, Provider
+from llmswitch.state import State
+
+SERVER = Provider(name="fake", base_url="http://127.0.0.1:9/v1")
+
+def config(models=("big", "small"), limit=24, default="day"):
+    """`limit` is the parallel value of "big" in config.toml. Preset "day" gives every role to small, "night" to big."""
+    specs = {name: ModelSpec(name=name, provider=SERVER, model_id=name) for name in models}
+    if "big" in specs:
+        specs["big"] = replace(specs["big"], parallel=limit)
+    roles = ("lead", "build", "quick", "review")
+    presets = {"day": dict.fromkeys(roles, "small")} | ({"night": dict.fromkeys(roles, "big")} if "big" in specs else {})
+    return Config(path=Path("config.toml"), models=specs, presets=presets, default_preset=default, fallback=list(models))
+
+def run(change, *configs):
+    """Switch something with config() in use, then follow every edit of config.toml.
+
+    Returns the values in use while running, and those that a restart at the end loads."""
+    path = Path(tempfile.mkdtemp()) / "state.json"
+    state = State.load(path, config())
+    change(state)
+    for cfg in configs:
+        state.reconcile(cfg)
+    last = configs[-1] if configs else config()
+    return [(s.preset, s.roles["lead"], s.parallel.get("big")) for s in (state, State.load(path, last))]
+=== EXAMPLE 1
+WHAT: A switched limit stays when config.toml has the same value for a while and then another one
+EXPR: run(lambda s: s.set_parallel("big", 48), config(limit=48), config(limit=30))
+WANT: [('day', 'small', 48), ('day', 'small', 48)]
+=== EXAMPLE 2
+WHAT: A chosen preset stays when it is the default of config.toml for a while
+EXPR: run(lambda s: s.use_preset("night"), config(default="night"), config())
+WANT: [('night', 'big', 24), ('night', 'big', 24)]
+=== EXAMPLE 3
+WHAT: A switched role comes back with a model that was missing in config.toml for a while
+EXPR: run(lambda s: s.set_role("lead", "big"), config(models=("small",)), config())
+WANT: [('day', 'big', 24), ('day', 'big', 24)]
+=== EXAMPLE 4
+WHAT: Switching back to the value of config.toml follows config.toml again
+EXPR: run(lambda s: (s.set_parallel("big", 48), s.set_parallel("big", 24)), config(limit=30))
+WANT: [('day', 'small', 30), ('day', 'small', 30)]
+=== END ===

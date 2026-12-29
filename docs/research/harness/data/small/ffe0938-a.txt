@@ -1,0 +1,39 @@
+REQUEST: ["fix: explain model and preset names that contain a dot\n\nTOML reads [models.qwen3.5] as a table \"5\" inside \"qwen3\", so the user was\ntold to delete the block and to add a model_id that was already there.\nReport the one thing to fix, the missing quotes, and read the block under\nthe name that was meant."]
+FILES: ["llmswitch/tomltable.py"]
+NEW: []
+HIDDEN: ["test_a_name_with_a_dot_needs_quotes", "test_mistakes_inside_a_dotted_block_are_reported_too", "test_a_forgotten_quote_on_a_sub_table_does_not_hide_the_model"]
+DROPPED: []
+=== PREPARE
+import tempfile
+from pathlib import Path
+from llmswitch.config import load_config
+from llmswitch.errors import ConfigError
+
+EXAMPLE = Path("config.example.toml").read_text(encoding="utf-8")
+
+def problems(more):
+    """What is wrong with config.example.toml after `more` is added at its end, one line per problem."""
+    path = Path(tempfile.mkdtemp()) / "config.toml"
+    path.write_text(EXAMPLE + "\n" + more, encoding="utf-8")
+    try:
+        load_config(path)
+    except ConfigError as error:
+        return error.problems
+    return []
+=== EXAMPLE 1
+WHAT: A model whose name contains a dot, without quotes: one problem, and it says how to write the name
+EXPR: problems('[models.qwen3.5]\nmodel_id = "a/b"\ncontext = 262144\n')
+WANT: ['models.qwen3.5: 점(.)이 든 이름은 따옴표로 감싸야 합니다. 이 이름이 나오는 대괄호 줄마다 [models."qwen3.5"]처럼 고치세요.']
+=== EXAMPLE 2
+WHAT: The same with the name in quotes is right
+EXPR: problems('[models."qwen3.5"]\nmodel_id = "a/b"\ncontext = 262144\n')
+WANT: []
+=== EXAMPLE 3
+WHAT: A preset with a dot in its name
+EXPR: problems('[presets.fast.v2]\nlead = "gemma"\nbuild = "gemma"\nquick = "gemma"\nreview = "gemma"\n')
+WANT: ['presets.fast.v2: 점(.)이 든 이름은 따옴표로 감싸야 합니다. 이 이름이 나오는 대괄호 줄마다 [presets."fast.v2"]처럼 고치세요.']
+=== EXAMPLE 4
+WHAT: A misspelled setting inside a model is still reported as before, not as a name with a dot
+EXPR: [line.partition(": ")[0] for line in problems('[models.gemma.samplng]\ntop_p = 0.9\n')]
+WANT: ['models.gemma.samplng']
+=== END ===

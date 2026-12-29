@@ -1,0 +1,55 @@
+REQUEST: ["fix: try a failed Hermes read-back once more\n\nA `hermes config get` that fails while llm install reads the saved values back is tried once more. When it fails again, the install is undone with the message of before; a message of its own is not part of this."]
+FILES: ["llmswitch/tools/hermes.py"]
+NEW: []
+HIDDEN: ["test_a_failed_read_back_is_tried_once_more"]
+DROPPED: []
+=== PREPARE
+import json
+from pathlib import Path
+
+from llmswitch.contracts import HermesSetting, ProcResult
+from llmswitch.errors import InstallError
+from llmswitch.install.apply import KIND_HERMES, Change
+from llmswitch.tools import hermes
+
+SLOW = ProcResult([], None, "", "", 30.0, timed_out=True)
+BROKEN = ProcResult([], 3, "", "line 3: api_key: sk-secret", 0.1)
+NOISE = ProcResult([], 0, "Loading...\n", "", 0.1)
+NOT_SET = ProcResult([], 1, "", "Config key not set: delegation", 0.1)
+GOOD = ProcResult([], 0, json.dumps({"model": "lead"}) + "\n", "", 0.1)
+
+def write(*answers):
+    """Set delegation.model to "lead"; `answers` are what `hermes config get delegation --json` gives, one after the
+    other. Returns how often it was asked and the message of the error, "" without one."""
+    left, asked = list(answers), []
+
+    def run(command, **options):
+        if list(command)[1:3] != ["config", "get"]:
+            return ProcResult(list(command), 0, "", "", 0.0)
+        asked.append(command)
+        return left.pop(0)
+
+    change = Change(tool="hermes", path=Path("config.yaml"), kind=KIND_HERMES, keys=["delegation.model"],
+                    settings=[HermesSetting("delegation.model", "lead")])
+    try:
+        hermes.write_settings(change, run)
+    except InstallError as error:
+        return len(asked), str(error)
+    return len(asked), ""
+=== EXAMPLE 1
+WHAT: A read-back that fails once is tried again
+EXPR: write(SLOW, GOOD)
+WANT: (2, '')
+=== EXAMPLE 2
+WHAT: The same with an error number, and with an answer that is no JSON
+EXPR: [write(BROKEN, GOOD), write(NOISE, GOOD)]
+WANT: [(2, ''), (2, '')]
+=== EXAMPLE 3
+WHAT: When it fails twice, the message is the one of before
+EXPR: write(SLOW, SLOW)
+WANT: (2, 'Hermes에 저장했지만 값이 반영되지 않은 설정이 있습니다: delegation.model')
+=== EXAMPLE 4
+WHAT: A setting that is not there is a value that did not take: asked once, with the message of before
+EXPR: write(NOT_SET)
+WANT: (1, 'Hermes에 저장했지만 값이 반영되지 않은 설정이 있습니다: delegation.model')
+=== END ===

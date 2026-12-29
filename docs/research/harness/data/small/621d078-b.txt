@@ -1,0 +1,55 @@
+REQUEST: ["fix: leave Hermes' .env alone on restore when no install changed it\n\nhermes config set may touch .env, so it was copied on every install although nothing of ours belongs there. These copies go with the next restore when the installs had not really changed .env. What llm install copies, and what a restore does with the copies of all other files, stays as it is for now."]
+FILES: ["llmswitch/install/apply.py", "llmswitch/install/originals.py"]
+NEW: []
+HIDDEN: ["test_restore_after_an_older_install"]
+DROPPED: []
+=== PREPARE
+import os
+import tempfile
+from pathlib import Path
+
+from llmswitch.config import HOME_ENV, data_dir
+from llmswitch.install import apply as installer
+from llmswitch.install.backup import create_backup
+from llmswitch.install.originals import Originals
+from tests.fakes.fake_hermes import FakeCommands
+
+HOME = Path(tempfile.mkdtemp()).resolve()
+os.environ[HOME_ENV] = str(HOME)
+HERMES = FakeCommands(HOME / "hermes")
+HERMES.folder.mkdir()
+HERMES.config.write_bytes(b"model: mine\n")
+ENV = HERMES.folder / ".env"
+ENV.write_bytes(b"KEY=secret\n")
+
+def untouched_install():
+    """What llm install leaves behind when Hermes does not touch .env: it copied .env although nothing changed it."""
+    paths = {HERMES.config: "hermes", ENV: "hermes"}
+    before = {path: path.read_bytes() for path in paths}
+    originals = Originals.load()
+    backup = create_backup(list(paths), data_dir() / "backups", label="install")
+    originals.remember(before, paths)
+    HERMES.config.write_bytes(b"model: lead\n")
+    originals.mark_installed(before, {path: path.read_bytes() for path in paths}, backup)
+
+def restore():
+    """llm restore. Returns what config.yaml and .env of Hermes hold then."""
+    installer.restore(run=HERMES, say=lambda text: None)
+    return HERMES.config.read_bytes(), ENV.read_bytes()
+
+def copies(name):
+    """What the copies of the file `name` below the folder "backups" hold (they have the same name or end in .bin)."""
+    found = [path for path in (data_dir() / "backups").rglob("*") if path.is_file()]
+    texts = [path.read_bytes() for path in found if path.name == name or path.suffix == ".bin"]
+    return sorted(text for text in texts if (b"KEY" in text) == (name == ".env"))
+=== EXAMPLE 1
+WHAT: The install had not changed .env, so a restore leaves it as the user has it now
+SETUP: untouched_install(); ENV.write_bytes(b"NEW_KEY=1\n")
+EXPR: restore()
+WANT: (b'model: mine\n', b'NEW_KEY=1\n')
+=== EXAMPLE 2
+WHAT: The copies of .env that the install made are deleted by the restore
+SETUP: untouched_install(); ENV.write_bytes(b"NEW_KEY=1\n")
+EXPR: [copies(".env"), restore() and copies(".env")]
+WANT: [[b'KEY=secret\n', b'KEY=secret\n'], []]
+=== END ===

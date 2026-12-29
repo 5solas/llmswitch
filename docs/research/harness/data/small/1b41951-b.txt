@@ -1,0 +1,29 @@
+REQUEST: ["fix: count translation warnings of a whole hour\n\nThe translation warnings on the page counted the newest 500 requests only, which 24 agents fill within minutes; Records counts them like by_role now."]
+FILES: ["llmswitch/control.py", "llmswitch/records.py"]
+NEW: ["Records.translation_trouble(since_s)"]
+HIDDEN: ["test_translation_trouble_outlives_the_recent_list"]
+DROPPED: []
+=== PREPARE
+import tempfile
+import time
+from pathlib import Path
+
+from llmswitch.records import Record, Records
+
+def trouble(*records, more=0):
+    """What Records counts for the last hour after these requests and `more` ordinary ones."""
+    kept = Records(Path(tempfile.mkdtemp()) / "requests.jsonl")
+    for record in [*records, *[Record(ts=time.time(), input="translated")] * more]:
+        kept.add(record)
+    found = kept.translation_trouble(3600)
+    kept.close()
+    return found
+=== EXAMPLE 1
+WHAT: The warnings are counted per kind, however many requests came after them
+EXPR: trouble(Record(ts=time.time(), input="failed"), Record(ts=time.time(), input="hangul-left"), Record(ts=time.time(), input="cached", answer="failed"), more=600)
+WANT: {'failed': 1, 'left': 1, 'answer': 1}
+=== EXAMPLE 2
+WHAT: A request that failed counts only as failed, also with Korean left in it; older ones than an hour do not count
+EXPR: trouble(Record(ts=time.time(), input="failed", hangul_left=True), Record(ts=time.time() - 4000, input="failed"))
+WANT: {'failed': 1, 'left': 0, 'answer': 0}
+=== END ===

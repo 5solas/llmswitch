@@ -1,0 +1,88 @@
+FILES: ["llmswitch/tools/claude.py", "llmswitch/tools/hermes.py"]
+NEW: []
+HIDDEN: ["test_a_failed_read_back_is_tried_once_more", "test_a_wrong_value_and_a_failed_read_back_are_both_named", "test_the_console_keeps_its_code_page"]
+DROPPED: ["test_a_read_back_that_fails_is_not_called_a_wrong_value: exact words for five reasons", "test_python_below_a_korean_or_percent_folder_still_starts: name of a variable inside llm.cmd"]
+=== PREPARE
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from llmswitch.config import HOME_ENV, load_config
+from llmswitch.contracts import HermesSetting, ProcResult
+from llmswitch.errors import InstallError
+from llmswitch.install.apply import KIND_HERMES, Change
+from llmswitch.tools import claude, hermes
+
+SLOW = ProcResult([], None, "", "", 30.0, timed_out=True)
+BROKEN = ProcResult([], 3, "", "line 3: api_key: sk-secret", 0.1)
+NOISE = ProcResult([], 0, "Loading...\n", "", 0.1)
+NOT_SET = ProcResult([], 1, "", "Config key not set: delegation", 0.1)
+GOOD = ProcResult([], 0, json.dumps({"model": "lead"}) + "\n", "", 0.1)
+
+def write(*answers):
+    """Set delegation.model to "lead"; `answers` are what `hermes config get delegation --json` gives, one after the
+    other. Returns how often it was asked and the message of the error, "" without one."""
+    left, asked = list(answers), []
+
+    def run(command, **options):
+        if list(command)[1:3] != ["config", "get"]:
+            return ProcResult(list(command), 0, "", "", 0.0)
+        asked.append(command)
+        return left.pop(0)
+
+    change = Change(tool="hermes", path=Path("config.yaml"), kind=KIND_HERMES, keys=["delegation.model"],
+                    settings=[HermesSetting("delegation.model", "lead")])
+    try:
+        hermes.write_settings(change, run)
+    except InstallError as error:
+        return len(asked), str(error)
+    return len(asked), ""
+
+def page_after_llm(page, folder):
+    """The code page of a console window that had `page`, after llm.cmd ran in it with Python below `folder`."""
+    import _winapi
+
+    home = Path(tempfile.mkdtemp()).resolve()
+    link = home / folder
+    _winapi.CreateJunction(sys.prefix, str(link))
+    try:
+        with (
+            mock.patch.dict(os.environ, {HOME_ENV: str(home)}),
+            mock.patch.object(sys, "executable", str(link / Path(sys.executable).relative_to(sys.prefix))),
+        ):
+            (text,) = (c.content for c in claude.build(load_config(Path("config.example.toml").resolve()), home) if c.path.name == "llm.cmd")
+        (home / "llm.cmd").write_bytes(text)
+        (home / "window.cmd").write_text("@chcp %s >nul\n@call \"%s\" --version >nul 2>nul\n@chcp\n" % (page, home / "llm.cmd"))
+        done = subprocess.run([str(home / "window.cmd")], cwd=home, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        return "".join(chr(c) for c in done.stdout if 48 <= c <= 57)
+    finally:
+        os.unlink(link)
+=== EXAMPLE 1
+WHAT: A read-back that fails once is tried again
+EXPR: write(SLOW, GOOD)
+WANT: (2, '')
+=== EXAMPLE 2
+WHAT: When it fails twice, the message says that the value could not be read, and why
+EXPR: write(SLOW, SLOW)
+WANT: (2, 'Hermes에 저장한 값을 다시 읽지 못해 맞는지 확인하지 못했습니다(두 번 시도). 값이 틀렸다는 뜻은 아닙니다. 다음 명령이 답하는지 확인한 뒤 llm install을 다시 실행하세요.\n  hermes config get delegation --json  (제한 시간 안에 답이 없음)')
+=== EXAMPLE 3
+WHAT: The same with an error number (never the text of the error, it can hold a key), and with an answer that is no JSON
+EXPR: [write(BROKEN, BROKEN)[1].partition("  hermes ")[2], write(NOISE, NOISE)[1].partition("  hermes ")[2]]
+WANT: ['config get delegation --json  (오류 번호 3)', 'config get delegation --json  (알아볼 수 없는 답)']
+=== EXAMPLE 4
+WHAT: A setting that is not there is a value that did not take: asked once, with the message of before
+EXPR: write(NOT_SET)
+WANT: (1, 'Hermes에 저장했지만 값이 반영되지 않은 설정이 있습니다: delegation.model')
+=== EXAMPLE 5
+WHAT: llm.cmd leaves the code page of the user's window as it was, also with Python below a folder with a Korean name
+EXPR: page_after_llm("949", "홍길동")
+WANT: '949'
+=== EXAMPLE 6
+WHAT: The same with Python below an ordinary folder
+EXPR: page_after_llm("437", "python")
+WANT: '437'
+=== END ===

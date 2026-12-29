@@ -1,0 +1,79 @@
+diff --git a/llmswitch/install/apply.py b/llmswitch/install/apply.py
+index a86790f..934aca0 100644
+--- a/llmswitch/install/apply.py
++++ b/llmswitch/install/apply.py
+@@ -14,7 +14,7 @@ from llmswitch.errors import InstallError
+ from llmswitch.install import files, proc
+ from llmswitch.install.backup import create_backup
+ from llmswitch.install.manifest import sha256_bytes
+-from llmswitch.install.originals import Originals, backups_dir
++from llmswitch.install.originals import Originals, backups_dir, keep, remove_install_backups
+ 
+ KIND_FILE = "file"
+ KIND_HERMES = "hermes"
+@@ -134,6 +134,9 @@ def restore(*, run: RunCommand = proc.run, say: Callable[[str], None] = print) -
+         say("다음 파일은 llm install을 다시 실행하기 전에도 바뀌어 있었습니다. 그때의 내용도 보관되어 있습니다.")
+         for line in overwritten:
+             say(line)
++        for folder in {Path(folder) for entry in entries for folder in entry.edited}:
++            if folder.is_dir():
++                keep(folder)
+ 
+     failed = _put_all(targets)
+     if failed:
+@@ -148,6 +151,9 @@ def restore(*, run: RunCommand = proc.run, say: Callable[[str], None] = print) -
+         raise InstallError(
+             "파일은 모두 되돌렸지만 설치 기록을 지우지 못했습니다. llm restore를 다시 실행하세요.\n  %s" % exc
+         ) from exc
++    left = remove_install_backups()
++    if left:
++        say("다음 백업 폴더는 지우지 못했습니다. 안에 키가 있을 수 있으니 직접 지우세요.\n%s" % _listed(left))
+     tools = {entry.tool for entry in entries}
+     if "opencode" in tools:
+         _restart_opencode(run, say)
+diff --git a/llmswitch/install/originals.py b/llmswitch/install/originals.py
+index 208ea1a..b5bacfc 100644
+--- a/llmswitch/install/originals.py
++++ b/llmswitch/install/originals.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import json
+ import os
++import re
+ import shutil
+ from collections.abc import Iterable, Mapping
+ from dataclasses import asdict, dataclass, field, replace
+@@ -15,6 +16,8 @@ from llmswitch.install import files
+ from llmswitch.install.manifest import sha256_bytes
+ 
+ INDEX = "index.json"
++_INSTALL_BACKUP = re.compile(r"\d{8}-\d{6}-install(-\d+)?")
++_KEPT = "kept"
+ 
+ 
+ @dataclass(frozen=True)
+@@ -38,6 +41,24 @@ def originals_dir() -> Path:
+     return backups_dir() / "originals"
+ 
+ 
++def install_backups() -> list[Path]:
++    """The folders with what each install replaced."""
++    return [path for path in backups_dir().glob("*-install*") if _INSTALL_BACKUP.fullmatch(path.name)]
++
++
++def keep(folder: Path) -> None:
++    """Mark a backup that the user was told about, because it holds an edit that is nowhere else."""
++    (folder / _KEPT).touch()
++
++
++def remove_install_backups() -> list[Path]:
++    """Delete what the installs copied, which may hold keys, except for the marked ones. Returns what is left."""
++    folders = [folder for folder in install_backups() if not (folder / _KEPT).exists()]
++    for folder in folders:
++        shutil.rmtree(folder, ignore_errors=True)
++    return [folder for folder in folders if folder.exists()]
++
++
+ def key(path: Path) -> str:
+     """Identifies a resolved path; on Windows its spelling in upper or lower case does not matter."""
+     return os.path.normcase(str(path))

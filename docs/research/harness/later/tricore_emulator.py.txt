@@ -1,0 +1,30 @@
+import struct, sys
+from unicorn import *
+from unicorn.tricore_const import *
+data = open(sys.argv[1], 'rb').read()
+phoff, shoff = struct.unpack_from('<II', data, 28); phes, phn, shes, shn, shstr = struct.unpack_from('<HHHHH', data, 42)
+uc = Uc(UC_ARCH_TRICORE, UC_MODE_LITTLE_ENDIAN)
+if len(sys.argv) > 2: uc.ctl_set_cpu_model(int(sys.argv[2]))
+uc.mem_map(0x80000000, 4 << 20); uc.mem_map(0x6FFF0000, 0x110000)
+for i in range(phn):
+    t, off, va, pa, fs, ms = struct.unpack_from('<IIIIII', data, phoff + i * phes)
+    if t == 1 and fs: uc.mem_write(va, data[off:off + fs])
+sym = {}
+secs = [struct.unpack_from('<IIIIIIIIII', data, shoff + i * shes) for i in range(shn)]
+for s in secs:
+    if s[1] == 2:
+        st = secs[s[6]]
+        for k in range(s[5] // 16):
+            n, v, z, info, o, x = struct.unpack_from('<IIIBBH', data, s[4] + 16 * k)
+            e = data.index(b'\0', st[4] + n); sym[data[st[4] + n:e].decode()] = v
+csa = 0x70080000; n = 256
+link = lambda a: ((a & 0xF0000000) >> 12) | ((a & 0x3FFFC0) >> 6)
+for i in range(n): uc.mem_write(csa + 64 * i, struct.pack('<I', link(csa + 64 * (i + 1)) if i < n - 1 else 0))
+stop = 0x803FFF00
+uc.reg_write(UC_TRICORE_REG_FCX, link(csa)); uc.reg_write(UC_TRICORE_REG_LCX, link(csa + 64 * (n - 3)))
+uc.reg_write(UC_TRICORE_REG_PSW, 0xB80); uc.reg_write(UC_TRICORE_REG_A10, 0x70070000); uc.reg_write(UC_TRICORE_REG_A11, stop)
+uc.mem_write(stop, b'\x00\x00\x00\x00')
+try: uc.emu_start(sym['main'], stop, 5 * UC_SECOND_SCALE)
+except UcError as e: print('EMU', e, hex(uc.reg_read(UC_TRICORE_REG_PC)))
+print(uc.mem_read(sym['out'], struct.unpack('<I', uc.mem_read(sym['used'], 4))[0]).decode(), end='')
+print('return', uc.reg_read(UC_TRICORE_REG_D2), 'pc at stop', uc.reg_read(UC_TRICORE_REG_PC) == stop)

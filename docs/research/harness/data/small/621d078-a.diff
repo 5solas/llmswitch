@@ -1,0 +1,174 @@
+diff --git a/llmswitch/install/apply.py b/llmswitch/install/apply.py
+index a86790f..59d4eaf 100644
+--- a/llmswitch/install/apply.py
++++ b/llmswitch/install/apply.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import contextlib
+ import importlib
+ import os
+ from collections.abc import Callable, Iterable, Sequence
+@@ -14,7 +15,7 @@ from llmswitch.errors import InstallError
+ from llmswitch.install import files, proc
+ from llmswitch.install.backup import create_backup
+ from llmswitch.install.manifest import sha256_bytes
+-from llmswitch.install.originals import Originals, backups_dir
++from llmswitch.install.originals import Originals, add_version, backups_dir, key
+ 
+ KIND_FILE = "file"
+ KIND_HERMES = "hermes"
+@@ -83,15 +84,27 @@ def apply(changes: Sequence[Change], *, run: RunCommand = proc.run, say: Callabl
+     except OSError as exc:
+         raise InstallError("바꿀 파일을 읽지 못해 멈췄습니다. 아무것도 바꾸지 않았습니다.\n  %s" % exc) from exc
+     originals = Originals.load()
+-    backup = _backup(tools, "install")
++    env_files = {path for path, tool in tools.items() if _is_env(path, tool)}
++    _drop_untouched(originals, env_files)
++    # Never copied before Hermes has really changed it: it holds keys, and no setting of ours belongs there.
++    spared = {path for path in env_files if key(path) not in originals.entries}
++    copied = [path for path in tools if path not in spared]
++    backup = _backup(copied, "install")
+     added: list[Path] = []
+     try:
+-        added = originals.remember(before, tools)
++        added = originals.remember({path: before[path] for path in copied}, tools)
+         for change in changes:
+             _write(change, run, say)
+-        originals.mark_installed(before, {path: files.read(path) for path in tools}, backup)
++        after = {path: files.read(path) for path in tools}
++        changed = [path for path in spared if after[path] != before[path]]
++        for path in changed:
++            data = before[path]
++            if data is not None:
++                add_version(backup, path, data)
++        added += originals.remember({path: before[path] for path in changed}, tools)
++        originals.mark_installed(before, {path: after[path] for path in (*copied, *changed)}, backup)
+     except BaseException as exc:  # Ctrl+C too: never leave a tool with half of its settings
+-        outcome = _undo(before, folders, originals, added, backup)
++        outcome = _undo(before, tools, folders, originals, added, backup)
+         if isinstance(exc, (InstallError, OSError)):
+             raise InstallError("설치하지 못했습니다. %s\n%s" % (exc, outcome)) from exc
+         say(outcome)
+@@ -171,6 +184,17 @@ def _targets(change: Change) -> list[Path]:
+     return [change.path]
+ 
+ 
++def _is_env(path: Path, tool: str) -> bool:
++    return tool == "hermes" and path.name == ".env"
++
++
++def _drop_untouched(originals: Originals, paths: Iterable[Path]) -> None:
++    try:
++        originals.drop_untouched(paths)
++    except OSError as exc:
++        raise InstallError("보관된 파일을 정리하지 못해 멈췄습니다. 설정은 바꾸지 않았습니다.\n  %s" % exc) from exc
++
++
+ def _effect(change: Change) -> str:
+     try:
+         current = files.read(change.path)
+@@ -231,7 +255,12 @@ def _put_all(targets: Iterable[tuple[Path, bytes | None]]) -> list[Path]:
+ 
+ 
+ def _undo(
+-    before: dict[Path, bytes | None], folders: list[Path], originals: Originals, added: list[Path], backup: Path
++    before: dict[Path, bytes | None],
++    tools: dict[Path, str],
++    folders: list[Path],
++    originals: Originals,
++    added: list[Path],
++    backup: Path,
+ ) -> str:
+     """Put back what this run changed and say in Korean how that went."""
+     changed = []
+@@ -245,6 +274,8 @@ def _undo(
+     failed = _put_all(changed)
+     files.remove_empty(folders)
+     if failed:
++        with contextlib.suppress(OSError):  # .env, which was not copied when it seemed to stay as it was
++            originals.remember({path: before[path] for path in failed}, tools)
+         return (
+             "이번에 바꾼 파일 중 다음은 되돌리지 못했습니다. 이 파일을 쓰는 프로그램을 닫고 llm restore를 실행하면 "
+             "첫 설치 전으로 돌아갑니다.\n%s\n이번 설치 직전의 파일은 %s 폴더에 있습니다." % (_listed(failed), backup)
+diff --git a/llmswitch/install/originals.py b/llmswitch/install/originals.py
+index 208ea1a..7b2b865 100644
+--- a/llmswitch/install/originals.py
++++ b/llmswitch/install/originals.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import json
+ import os
++import re
+ import shutil
+ from collections.abc import Iterable, Mapping
+ from dataclasses import asdict, dataclass, field, replace
+@@ -12,9 +13,11 @@ from pathlib import Path
+ from llmswitch.config import data_dir
+ from llmswitch.errors import InstallError
+ from llmswitch.install import files
++from llmswitch.install.backup import _root_anchored_relpath
+ from llmswitch.install.manifest import sha256_bytes
+ 
+ INDEX = "index.json"
++_INSTALL_BACKUP = re.compile(r"\d{8}-\d{6}-install(-\d+)?")
+ 
+ 
+ @dataclass(frozen=True)
+@@ -38,6 +41,21 @@ def originals_dir() -> Path:
+     return backups_dir() / "originals"
+ 
+ 
++def install_backups() -> list[Path]:
++    """The folders with what each install replaced."""
++    return [path for path in backups_dir().glob("*-install*") if _INSTALL_BACKUP.fullmatch(path.name)]
++
++
++def copy_in(backup: Path, path: Path) -> Path:
++    """Where a backup holds its copy of the resolved ``path``."""
++    return backup / _root_anchored_relpath(path)
++
++
++def add_version(backup: Path, path: Path, data: bytes) -> None:
++    """Keep ``data``, what ``path`` held before, next to the files that ``create_backup`` copied."""
++    files.write_atomic(copy_in(backup, path), data)
++
++
+ def key(path: Path) -> str:
+     """Identifies a resolved path; on Windows its spelling in upper or lower case does not matter."""
+     return os.path.normcase(str(path))
+@@ -104,7 +122,7 @@ class Originals:
+         self._save()
+ 
+     def forget(self, paths: Iterable[Path]) -> None:
+-        """Drop files that a failed install added to the record and has put back."""
++        """Drop files from the record, with their copies: an install that failed has put them back."""
+         dropped = [self.entries.pop(key(path)) for path in paths]
+         if not self.entries:
+             self.clear()
+@@ -114,6 +132,24 @@ class Originals:
+                 if entry.stored:
+                     (originals_dir() / entry.stored).unlink(missing_ok=True)
+ 
++    def drop_untouched(self, paths: Iterable[Path]) -> None:
++        """Delete the copies of files that no install has changed. Older versions copied Hermes' .env every time."""
++        dropped = []
++        for path in paths:
++            entry = self.entries.get(key(path))
++            if entry is None:
++                continue
++            current = files.read(path)
++            unchanged = ("" if current is None else sha256_bytes(current)) == entry.sha256
++            finished = any(other.installed for other in self.entries.values() if other.tool == entry.tool)
++            if unchanged or (finished and entry.installed == entry.sha256):
++                dropped.append(path)
++                for folder in install_backups():
++                    copy = copy_in(folder, path)
++                    if str(folder) not in entry.edited and copy.is_file():
++                        copy.unlink()
++        self.forget(dropped)
++
+     def content(self, entry: Original) -> bytes | None:
+         """The original bytes, or None when the file did not exist."""
+         if not entry.stored:

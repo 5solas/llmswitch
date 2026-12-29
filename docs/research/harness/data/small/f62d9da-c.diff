@@ -1,0 +1,84 @@
+diff --git a/llmswitch/anthropic/view.py b/llmswitch/anthropic/view.py
+index cbc79be..d93a700 100644
+--- a/llmswitch/anthropic/view.py
++++ b/llmswitch/anthropic/view.py
+@@ -11,6 +11,7 @@ from collections.abc import Mapping
+ from typing import Any
+ 
+ from llmswitch.translate.defaults import DEFAULT_TRANSLATION
++from llmswitch.translate.hangul import hangul_share
+ from llmswitch.translate.messages import inject_instruction, plan_segments, strip_opt_out
+ 
+ _REMINDER_OPEN = "<system-reminder>"
+@@ -18,6 +19,12 @@ _REMINDER_CLOSE = "</system-reminder>"
+ _REMINDER_TAG_RE = re.compile("%s|%s" % (_REMINDER_OPEN, _REMINDER_CLOSE))
+ # Stands in for a reminder block so that it is neither translated nor taken for the first words of the user.
+ _REMINDER_PART = {"type": "system_reminder"}
++_INTERRUPT_NOTES = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
++_COMMAND_ARGS = "command-args"
++# What Claude Code writes into the user's message for a slash command or a "!" shell command.
++_COMMAND_OPEN_RE = re.compile(
++    r"\s*<(local-command-(?:caveat|stdout|stderr)|command-(?:name|message|args)|bash-(?:input|stdout|stderr))>"
++)
+ _THINKING_TYPES = ("thinking", "redacted_thinking")
+ # The API rejects an empty message, and dropping it would put two user messages in a row.
+ _NO_CONTENT = {"type": "text", "text": "(no content)"}
+@@ -40,6 +47,31 @@ def _is_reminder(text: Any) -> bool:
+     return True
+ 
+ 
++def _is_command_record(text: str) -> bool:
++    """Whether ``text`` holds command tags only, without Korean arguments: those can be the question itself."""
++    text = text.strip()
++    pos = 0
++    while pos < len(text):
++        opened = _COMMAND_OPEN_RE.match(text, pos)
++        if opened is None:
++            return False
++        closer = "</%s>" % opened.group(1)
++        close_at = text.find(closer, opened.end())
++        if close_at < 0:
++            return False
++        if opened.group(1) == _COMMAND_ARGS and hangul_share(text[opened.end() : close_at], "ko-en")[0] > 0:
++            return False
++        pos = close_at + len(closer)
++    return pos > 0
++
++
++def _is_client_text(text: Any) -> bool:
++    """Whether Claude Code, not the user, wrote all of ``text``."""
++    if not isinstance(text, str):
++        return False
++    return _is_reminder(text) or text.strip() in _INTERRUPT_NOTES or _is_command_record(text)
++
++
+ def _is_block(block: Any, *types: str) -> bool:
+     return isinstance(block, Mapping) and block.get("type") in types
+ 
+@@ -55,14 +87,14 @@ def _view_message(message: Any) -> Any:
+         return message
+     content = message.get("content")
+     if not isinstance(content, list):
+-        return {**message, "role": "system"} if _is_reminder(content) else message
++        return {**message, "role": "system"} if _is_client_text(content) else message
+ 
+     parts = [_REMINDER_PART if _is_block(b, "text") and _is_reminder(b.get("text")) else b for b in content]
+     view = {**message, "content": parts}
+     if any(_is_block(part, "tool_result") for part in parts):
+         if not _written_by_user(view):
+             view["role"] = "tool"
+-    elif parts and all(part is _REMINDER_PART for part in parts):
++    elif content and all(_is_block(b, "text") and _is_client_text(b.get("text")) for b in content):
+         view["role"] = "system"
+     return view
+ 
+@@ -71,7 +103,8 @@ def to_view(body: dict[str, Any]) -> dict[str, Any]:
+     """Return ``{"messages": [...]}`` in OpenAI shape; message and block indexes equal those of ``body``.
+ 
+     - A user message that only carries tool results becomes ``tool``, so a tool loop stays in the user's turn.
+-    - ``<system-reminder>`` blocks become parts of an unknown type; a message of nothing else becomes ``system``.
++    - ``<system-reminder>`` blocks become parts of an unknown type; a message of nothing but text that Claude Code
++      wrote (reminders, interrupt notes, command records) becomes ``system``.
+     - ``system`` messages at the end are left out, so the question before them is the last message.
+     """
+     messages = body.get("messages")

@@ -1,0 +1,48 @@
+REQUEST: ["fix: report open omp limits\n\nA missing role, enabledModels or disabledProviders lets omp pick another provider, so it now counts as not through the relay."]
+FILES: ["llmswitch/tools/omp.py"]
+NEW: []
+HIDDEN: ["test_a_project_file_can_undo_the_limits", "test_before_install_roles_and_overrides_are_listed", "test_without_a_role_omp_chooses_by_itself", "test_without_the_limits_omp_could_use_another_provider"]
+DROPPED: []
+=== PREPARE
+import os
+import tempfile
+from pathlib import Path
+
+from llmswitch.config import load_config
+from llmswitch.tools import miniyaml, omp
+
+CFG = load_config(Path("config.example.toml").resolve())
+
+def open_ways(change=None, project=""):
+    """After an install of omp's settings: the names that omp.routes reports as not through the relay.
+
+    `change` edits the installed settings (a dict), `project` is the text of a .omp/config.yml in the current project."""
+    home = Path(tempfile.mkdtemp()).resolve()
+    work = home / "work" / "project"
+    work.mkdir(parents=True)
+    os.chdir(work)
+    for item in omp.build(CFG, home):
+        item.path.parent.mkdir(parents=True, exist_ok=True)
+        item.path.write_bytes(item.content)
+    file = home / ".omp" / "agent" / "config.yml"
+    data = miniyaml.loads(file.read_text("utf-8"))
+    if change:
+        change(data)
+    file.write_text(miniyaml.dumps(data), "utf-8")
+    if project:
+        (work / ".omp").mkdir()
+        (work / ".omp" / "config.yml").write_text(project, "utf-8")
+    return [name.replace(str(home), "~").replace("\\", "/") for name, ok in omp.routes(CFG, home) if not ok]
+=== EXAMPLE 1
+WHAT: After the install nothing is open; a role that is gone is, because omp then picks a model by itself
+EXPR: [open_ways(), open_ways(lambda data: data["modelRoles"].pop("slow"))]
+WANT: [[], ['modelRoles.slow']]
+=== EXAMPLE 2
+WHAT: Without the limits omp could use another provider; an empty enabledModels means all models
+EXPR: [open_ways(lambda data: data.pop("enabledModels")), open_ways(lambda data: data.update(enabledModels=[])), open_ways(lambda data: data["disabledProviders"].remove("openai"))]
+WANT: [['enabledModels'], ['enabledModels'], ['disabledProviders']]
+=== EXAMPLE 3
+WHAT: A list in a project file replaces the user's, so it can open a way too; it is reported with its file
+EXPR: open_ways(project="disabledProviders: [groq]\n")
+WANT: ['disabledProviders (~/work/project/.omp/config.yml)']
+=== END ===

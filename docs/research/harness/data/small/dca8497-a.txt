@@ -1,0 +1,63 @@
+REQUEST: ["fix: keep working around a proxy address httpx cannot use\n\nnetwork.shared_client builds a client even with ALL_PROXY=socks5://..., fails the requests that need that proxy with UnusableSetting, and still reaches the servers that go around it. The relay can use it for its one client; changing the relay is not part of this."]
+FILES: ["llmswitch/network.py"]
+NEW: ["shared_client(**options)"]
+HIDDEN: ["test_the_shared_client_outlives_a_proxy_it_cannot_use", "test_the_shared_client_is_an_ordinary_one_otherwise", "test_a_server_that_goes_around_an_unusable_proxy_works"]
+DROPPED: []
+=== PREPARE
+import asyncio
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx
+
+from llmswitch import network
+from llmswitch.config import Provider
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+HERE = "http://127.0.0.1:%d/" % server.server_address[1]
+SOCKS = "socks5://user:secret@127.0.0.1:9"
+
+def get(url, make=lambda: network.shared_client(timeout=5), **variables):
+    """The status of a GET with these as the only *_PROXY variables, or the type and text of the error."""
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            del os.environ[name]
+    os.environ.update(variables)
+
+    async def ask():
+        async with make() as client:
+            try:
+                return (await client.get(url)).status_code
+            except httpx.TransportError as error:
+                return type(error).__name__, str(error)
+
+    return asyncio.run(ask())
+=== EXAMPLE 1
+WHAT: With a proxy address httpx cannot use, a server on this computer is still reached
+EXPR: get(HERE, ALL_PROXY=SOCKS)
+WANT: 200
+=== EXAMPLE 2
+WHAT: A server that needs that proxy fails like a failed connection; the variable is named, its value is not
+EXPR: get("http://llm.corp.example/", ALL_PROXY=SOCKS)
+WANT: ('UnusableSetting', 'ALL_PROXY cannot be used')
+=== EXAMPLE 3
+WHAT: A server named in NO_PROXY goes around the unusable proxy, so it is really tried (nothing listens on this address)
+EXPR: get("http://127.0.0.2:9/", ALL_PROXY=SOCKS, NO_PROXY="127.0.0.2")[0]
+WANT: 'ConnectError'
+=== EXAMPLE 4
+WHAT: open_client behaves the same way for one provider
+EXPR: get("http://llm.corp.example/", lambda: network.open_client(Provider(name="x", base_url="http://llm.corp.example/v1")), ALL_PROXY=SOCKS)
+WANT: ('UnusableSetting', 'ALL_PROXY cannot be used')
+=== END ===

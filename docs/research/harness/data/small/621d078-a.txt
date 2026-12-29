@@ -1,0 +1,74 @@
+REQUEST: ["fix: stop copying Hermes' .env on install\n\nhermes config set may touch .env, so it was copied on every install although nothing of ours belongs there. It is now copied only when it really changed, from the bytes read before. Copies that older versions made go with the next install. llm restore itself is not part of this change."]
+FILES: ["llmswitch/install/apply.py", "llmswitch/install/originals.py"]
+NEW: []
+HIDDEN: ["test_env_that_hermes_left_alone_is_never_copied", "test_env_that_a_later_install_changed_goes_back_to_what_it_was_then", "test_copy_of_env_from_an_older_install_goes_with_the_next_one"]
+DROPPED: []
+=== PREPARE
+import os
+import tempfile
+from pathlib import Path
+
+from llmswitch.config import HOME_ENV, data_dir
+from llmswitch.contracts import HermesSetting
+from llmswitch.install import apply as installer
+from llmswitch.install.apply import KIND_HERMES, Change
+from llmswitch.install.backup import create_backup
+from llmswitch.install.originals import Originals
+from tests.fakes.fake_hermes import FakeCommands
+
+HOME = Path(tempfile.mkdtemp()).resolve()
+os.environ[HOME_ENV] = str(HOME)
+HERMES = FakeCommands(HOME / "hermes")
+HERMES.folder.mkdir()
+HERMES.config.write_bytes(b"model: mine\n")
+ENV = HERMES.folder / ".env"
+ENV.write_bytes(b"KEY=secret\n")
+
+def install(writes_env=None):
+    """llm install for Hermes. `writes_env` is what `hermes config set` leaves in .env; None: it does not touch .env."""
+    HERMES.writes_env = writes_env
+    settings = [HermesSetting("model.default", "lead")]
+    change = Change(tool="hermes", path=HERMES.config, kind=KIND_HERMES, keys=["model.default"], settings=settings)
+    installer.apply([change], run=HERMES, say=lambda text: None)
+
+def older_install():
+    """What an older version of llm install left behind: it copied .env although it did not change it."""
+    paths = {HERMES.config: "hermes", ENV: "hermes"}
+    before = {path: path.read_bytes() for path in paths}
+    originals = Originals.load()
+    backup = create_backup(list(paths), data_dir() / "backups", label="install")
+    originals.remember(before, paths)
+    HERMES.config.write_bytes(b"model: lead\n")
+    originals.mark_installed(before, {path: path.read_bytes() for path in paths}, backup)
+
+def restore():
+    """llm restore. Returns what config.yaml and .env of Hermes hold then."""
+    installer.restore(run=HERMES, say=lambda text: None)
+    return HERMES.config.read_bytes(), ENV.read_bytes()
+
+def copies(name):
+    """What the copies of the file `name` below the folder "backups" hold (they have the same name or end in .bin)."""
+    found = [path for path in (data_dir() / "backups").rglob("*") if path.is_file()]
+    texts = [path.read_bytes() for path in found if path.name == name or path.suffix == ".bin"]
+    return sorted(text for text in texts if (b"KEY" in text) == (name == ".env"))
+=== EXAMPLE 1
+WHAT: Hermes left .env alone, so two installs make no copy of it anywhere
+SETUP: install(); install()
+EXPR: copies(".env")
+WANT: []
+=== EXAMPLE 2
+WHAT: What the user writes into .env after such an install stays there when the settings are restored
+SETUP: install(); ENV.write_bytes(b"NEW_KEY=1\n")
+EXPR: restore()
+WANT: (b'model: mine\n', b'NEW_KEY=1\n')
+=== EXAMPLE 3
+WHAT: A later install in which Hermes does change .env: it goes back to what it held just before that install
+SETUP: install(); ENV.write_bytes(b"NEW_KEY=1\n"); install(writes_env=b"KEY=written by hermes\n")
+EXPR: restore()
+WANT: (b'model: mine\n', b'NEW_KEY=1\n')
+=== EXAMPLE 4
+WHAT: The copies of .env that an older version made are deleted by the next install
+SETUP: older_install()
+EXPR: [copies(".env"), install(), copies(".env")]
+WANT: [[b'KEY=secret\n', b'KEY=secret\n'], None, []]
+=== END ===

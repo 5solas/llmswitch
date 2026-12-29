@@ -1,0 +1,49 @@
+FILES: ["llmswitch/install/apply.py", "llmswitch/install/originals.py"]
+NEW: []
+HIDDEN: ["test_edit_before_a_failed_install_is_still_noticed", "test_edit_kept_by_a_later_install_is_kept_and_named", "test_every_edit_a_later_install_overwrote_is_named", "test_file_the_user_made_where_an_install_left_none_is_kept_and_named"]
+DROPPED: []
+=== PREPARE
+import os
+import tempfile
+from pathlib import Path
+
+from llmswitch.config import HOME_ENV, data_dir
+from llmswitch.install import apply as installer
+from llmswitch.install.apply import KIND_FILE, Change
+
+HOME = Path(tempfile.mkdtemp()).resolve()
+os.environ[HOME_ENV] = str(HOME)
+FILE = HOME / "a.json"
+
+def install(content):
+    installer.apply([Change(tool="omp", path=FILE, kind=KIND_FILE, keys=["a"], content=content)], say=lambda text: None)
+
+def restore(*contents):
+    """Restore, then say what the file holds and, for each of `contents`, in how many backup folders it lies that
+    the user was told about by their full path."""
+    said = []
+    installer.restore(say=said.append)
+    text, root = "\n".join(said), data_dir() / "backups"
+    folders = [(path.read_bytes(), root / path.relative_to(root).parts[0]) for path in root.rglob(FILE.name)]
+    return FILE.read_bytes(), [sum(kept == content and str(folder) in text for kept, folder in folders) for content in contents]
+=== EXAMPLE 1
+WHAT: An edit between two installs is named when the settings are restored, although a later install wrote over it
+SETUP: FILE.write_bytes(b"orig"); install(b"1"); FILE.write_bytes(b"my edit"); install(b"2")
+EXPR: restore(b"my edit")
+WANT: (b'orig', [1])
+=== EXAMPLE 2
+WHAT: Every such edit is named, also when a third install had no new edit before it
+SETUP: FILE.write_bytes(b"orig"); install(b"1"); FILE.write_bytes(b"first"); install(b"2"); FILE.write_bytes(b"second"); install(b"3"); install(b"4")
+EXPR: restore(b"first", b"second")
+WANT: (b'orig', [1, 1])
+=== EXAMPLE 3
+WHAT: When the last install was built on the edit, the state just before the restore is kept and named too
+SETUP: FILE.write_bytes(b"orig"); install(b"1"); FILE.write_bytes(b"1 + my edit"); install(b"2 + my edit")
+EXPR: restore(b"1 + my edit", b"2 + my edit")
+WANT: (b'orig', [1, 1])
+=== EXAMPLE 4
+WHAT: The original put back by hand before the second install is no edit: nothing is named
+SETUP: FILE.write_bytes(b"orig"); install(b"1"); FILE.write_bytes(b"orig"); install(b"2")
+EXPR: restore(b"orig", b"1", b"2")
+WANT: (b'orig', [0, 0, 0])
+=== END ===

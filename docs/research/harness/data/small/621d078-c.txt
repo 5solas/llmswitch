@@ -1,0 +1,42 @@
+REQUEST: ["fix: remove install backups on restore\n\nA finished restore also removes what the installs copied, which can hold keys, except for folders with the user's own edits that he was told about. What llm install copies stays as it is for now."]
+FILES: ["llmswitch/install/apply.py", "llmswitch/install/originals.py"]
+NEW: []
+HIDDEN: ["test_restore_removes_the_backups_of_the_installs"]
+DROPPED: []
+=== PREPARE
+import os
+import tempfile
+from pathlib import Path
+
+from llmswitch.config import HOME_ENV, data_dir
+from llmswitch.install import apply as installer
+from llmswitch.install.apply import KIND_FILE, Change
+
+HOME = Path(tempfile.mkdtemp()).resolve()
+os.environ[HOME_ENV] = str(HOME)
+FILE = HOME / "a.json"
+
+def write(content):
+    """llm install for a tool that has only the file a.json."""
+    installer.apply([Change(tool="omp", path=FILE, kind=KIND_FILE, keys=["a"], content=content)], say=lambda text: None)
+
+def restore():
+    """llm restore. Returns what a.json holds then."""
+    installer.restore(say=lambda text: None)
+    return FILE.read_bytes()
+
+def copies():
+    """What the copies of a.json below the folder "backups" hold (they have the same name or end in .bin)."""
+    found = [path for path in (data_dir() / "backups").rglob("*") if path.is_file()]
+    return sorted(path.read_bytes() for path in found if path.name == "a.json" or path.suffix == ".bin")
+=== EXAMPLE 1
+WHAT: A finished restore deletes the backup folders that the installs made
+SETUP: FILE.write_bytes(b"orig"); write(b"1"); write(b"2")
+EXPR: [restore(), os.listdir(data_dir() / "backups")]
+WANT: [b'orig', []]
+=== EXAMPLE 2
+WHAT: The folder with an edit of the user that a later install replaced is the exception: restore names it and keeps it, next to the state just before the restore, which it kept and named already. The restore after the next install leaves both alone
+SETUP: FILE.write_bytes(b"orig"); write(b"1"); FILE.write_bytes(b"my edit"); write(b"2")
+EXPR: [restore() and copies(), write(b"1"), restore() and copies()]
+WANT: [[b'2', b'my edit'], None, [b'2', b'my edit']]
+=== END ===

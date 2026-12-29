@@ -1,0 +1,84 @@
+"""Rules chapter 3 for Rust: number and result file as arguments, one JSON line, a new process per number."""
+from common import *
+from concurrent.futures import ThreadPoolExecutor
+import re
+RUNTIME = r'''
+mod llmjob_look {
+    #![allow(warnings, clippy::all)]
+    %(use)s
+    %(prepare)s
+    fn kind(said: &str) -> &'static str {
+        for (part, kind) in [("with overflow", "overflow"), ("by zero", "divide by zero"), ("divisor of zero", "divide by zero"),
+            ("out of bounds", "out of bounds"), ("out of range", "out of bounds"), ("char boundary", "out of bounds"), ("::unwrap()`", "unwrap"),
+            ("already borrowed", "borrow"), ("already mutably borrowed", "borrow"), ("not yet implemented", "todo"), ("not implemented", "todo")] {
+            if said.contains(part) { return kind }
+        }
+        "panic"
+    }
+    fn json(text: &str) -> String {
+        text.chars().map(|c| if c < ' ' || c == '"' || c == '\\' { format!("\\u{:04x}", c as u32) } else { c.to_string() }).collect()
+    }
+    pub fn main() {
+        let args: Vec<String> = std::env::args().collect();
+        macro_rules! show { ($number:literal, $expr:literal, $value:expr) => { if args[1] == $number {
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| format!("{:?}", $value)));
+            let (key, text, said) = match got {
+                Ok(text) => ("value", text, String::new()),
+                Err(thrown) => {
+                    let said = thrown.downcast_ref::<String>().cloned().or(thrown.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                    ("error", kind(&said).to_string(), said)
+                }
+            };
+            std::fs::write(&args[2], format!("{{\"expr\": \"{}\", \"{key}\": \"{}\", \"said\": \"{}\"}}\n", json($expr), json(&text), json(&said))).unwrap();
+        } } }
+%(shows)s
+    }
+}
+fn main() { llmjob_look::main() }
+'''
+def program(prepare, examples, root_text=None):
+    """root_text: main.rs of a crate without a library; its functions are then called from inside."""
+    shows = "\n".join('        show!("%s", r##"%s"##, %s);' % (n, e, e) for n, e in examples)
+    text = RUNTIME % {"use": "use super::*;" if root_text else "", "prepare": prepare, "shows": shows}
+    if root_text:
+        text = re.sub(r"(?m)^([ \t]*)((?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+)main(\s*\()", r"\1#[allow(dead_code)] \2llmjob_old_main\3", root_text, count=1) + text
+    return text
+def lookable(copy, package, prepare, examples, env, cargo):
+    """Put the programs into the copy. examples: (number, setup, expression). Returns the names of the programs."""
+    c, o, _ = run([cargo, "metadata", "--no-deps", "--offline", "--format-version", "1"], copy, env)
+    pack = next(p for p in json.loads(o[o.index("{"):].splitlines()[0])["packages"] if p["name"] == package)
+    toml = Path(pack["manifest_path"]); here = toml.parent
+    lib = [t for t in pack["targets"] if set(t["kind"]) & {"lib", "rlib"}]
+    bins = {t["name"]: t["src_path"] for t in pack["targets"] if "bin" in t["kind"]}  # src/bin/*.rs are programs of their own
+    main_rs = None if lib else Path(bins.get(pack.get("default_run") or package) or next(iter(bins.values())))
+    root = main_rs.read_text("utf-8") if main_rs else None
+    names = {"llmjob_look": [(n, e) for n, s, e in examples if not s]} | {"llmjob_look_%s" % n: [(n, e)] for n, s, e in examples if s}
+    for name, own in names.items():
+        file = (main_rs.parent if main_rs else here / ".look") / (name + ".rs"); file.parent.mkdir(exist_ok=True)
+        setup = "\n    ".join(s for n, s, e in examples if s and (n, e) in own)
+        file.write_text(program(prepare + "\n    " + setup, own, root), "utf-8")
+        with toml.open("a", encoding="utf-8") as out: out.write('\n[[bin]]\nname = "%s"\npath = "%s"\n' % (name, file.relative_to(here).as_posix()))
+    return names
+def values(copy, package, prepare, examples, env, cargo):
+    names = lookable(copy, package, prepare, examples, env, cargo)
+    now = time.time()
+    for f in copy.rglob("*"):
+        if f.suffix in (".rs", ".toml") and "target" not in f.relative_to(copy).parts: os.utime(f, (now, now))
+    open_to_low(copy)
+    c, o, s = low([cargo, "build", "-p", package, "--keep-going", "--message-format=json", *[a for n in names for a in ("--bin", n)]], copy, env)
+    exe, errors = {}, {}
+    for m in (json.loads(l) for l in o.splitlines() if l.startswith("{")):
+        if m["reason"] == "compiler-artifact" and m.get("executable"): exe[m["target"]["name"]] = m["executable"]
+        if m["reason"] == "compiler-message" and m["message"]["level"] == "error" and m["message"].get("code"): errors.setdefault(m["target"]["name"], []).append(m["message"]["code"]["code"] + " " + m["message"]["message"])
+    if not exe: print(o[-1500:])
+    def one(job):
+        name, (n, e) = job
+        if name not in exe: return n, "(none) " + str(errors.get(name))[:120]
+        res = copy / ("result-%s.json" % n)
+        code, out = run_low([exe[name], str(n), str(res)], copy, env, 20)
+        if res.exists():
+            got = json.loads(res.read_bytes()); assert got["expr"] == e, got
+            return n, got["value"] if "value" in got else "ERROR " + got["error"]
+        return n, "STOPPED" if code is None or code >= 0xC0000000 else "ERROR exit(%d)" % code
+    with ThreadPoolExecutor(6) as pool: got = dict(pool.map(one, [(name, ex) for name, own in names.items() for ex in own]))
+    return got, s

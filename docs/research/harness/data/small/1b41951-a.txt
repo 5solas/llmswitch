@@ -1,0 +1,34 @@
+REQUEST: ["fix: delete unused translations after 30 days\n\nThe translation cache kept every question for ever. Translations nobody used for 30 days go now, and deleted text is overwritten in the file."]
+FILES: ["llmswitch/translate/cache.py"]
+NEW: []
+HIDDEN: ["test_translations_nobody_used_for_30_days_are_deleted"]
+DROPPED: []
+=== PREPARE
+import time
+from unittest import mock
+
+from llmswitch.translate.cache import TranslationCache
+
+NOW, DAY = 1_800_000_000.0, 86400.0
+
+async def cached(ages, *asked):
+    """Store one translation for each age in days, then ask at the given days from now. The rows left after each."""
+    left = []
+    with TranslationCache(None) as cache:
+        for age in ages:
+            with mock.patch("time.time", return_value=NOW - age * DAY):
+                await cache.put("age-%d" % age, "ko-en", "질문", "question")
+        for day, keys in asked:
+            with mock.patch("time.time", return_value=NOW + day * DAY):
+                await cache.get_many(keys)
+                left.append(cache.stats()["rows"])
+    return left
+=== EXAMPLE 1
+WHAT: A translation that nobody used for 30 days is deleted when a translation is looked for
+EXPR: cached([31, 29], (0, ["age-29"]))
+WANT: [1]
+=== EXAMPLE 2
+WHAT: Looking for a translation is a use, so it lives 30 days longer
+EXPR: cached([29, 20], (0, ["age-29"]), (15, []), (15, ["other"]), (29, ["age-29"]), (60, ["other"]))
+WANT: [2, 2, 1, 1, 0]
+=== END ===

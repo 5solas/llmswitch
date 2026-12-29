@@ -1,0 +1,129 @@
+diff --git a/llmswitch/control.py b/llmswitch/control.py
+index 1a351ff..1045bfe 100644
+--- a/llmswitch/control.py
++++ b/llmswitch/control.py
+@@ -22,7 +22,6 @@ from llmswitch.config import ROLES, TOOLS, Config, ModelSpec
+ from llmswitch.errors import ConfigError
+ from llmswitch.install import drift
+ from llmswitch.install.drift import Drift
+-from llmswitch.records import KEEP_RECENT
+ from llmswitch.relay import Relay
+ from llmswitch.serveradvice import chat_trouble
+ 
+@@ -91,7 +90,6 @@ class _Control:
+         relay.reload_if_changed()
+         found = await self._drift(relay.cfg)
+         cfg, state, now = relay.cfg, relay.state, time.monotonic()  # not before the wait: another request may reload
+-        recent = relay.records.recent(KEEP_RECENT)
+         seen = relay.records.last_used()
+         running = relay.limiter.snapshot()
+         models = []
+@@ -132,13 +130,17 @@ class _Control:
+                 "models": models,
+                 "roles_last_hour": relay.records.by_role(HOUR_S),
+                 "suggested_preset": suggested_preset(cfg.presets, state.roles, slow, cooling),
+-                "warnings": [*relay.config_problems, *_translation_warnings(recent), *found.warnings],
++                "warnings": [
++                    *relay.config_problems,
++                    *_translation_warnings(relay.records.translation_trouble(HOUR_S)),
++                    *found.warnings,
++                ],
+                 "routes": found.routes,
+                 "seen": [
+                     {"tool": tool, "role": role, "last_ts": seen.get((tool, role))}
+                     for tool, role in dict.fromkeys([*PATHS, *seen])
+                 ],
+-                "recent": recent[:SHOWN_RECENT],
++                "recent": relay.records.recent(SHOWN_RECENT),
+             }
+         )
+ 
+@@ -240,25 +242,21 @@ def _value[T: (str, bool)](values: dict[str, Any], name: str, kind: type[T]) ->
+     return value
+ 
+ 
+-def _translation_warnings(recent: list[dict[str, Any]]) -> list[str]:
+-    """What went wrong with translations in the last hour."""
+-    start = time.time() - HOUR_S
+-    recent = [record for record in recent if record["ts"] >= start]
+-    failed = sum(record["input"] == "failed" for record in recent)
+-    left = sum(
+-        record["input"] != "failed" and (record["hangul_left"] or record["input"] == "hangul-left") for record in recent
+-    )
+-    answers = sum(record["answer"] == "failed" for record in recent)
++def _translation_warnings(trouble: dict[str, int]) -> list[str]:
++    """What went wrong with translations in the last hour, see ``Records.translation_trouble``."""
+     texts = (
+         (
+-            failed,
++            trouble["failed"],
+             "최근 1시간에 영어로 바꾸지 못해 한국어 그대로 보낸 요청이 %d건 있습니다. llm check로 원인을 확인하세요.",
+         ),
+         (
+-            left,
++            trouble["left"],
+             "최근 1시간에 영어로 바꾼 뒤에도 한국어가 남은 요청이 %d건 있습니다. llm translate --check로 번역을 확인하세요.",
+         ),
+-        (answers, "최근 1시간에 답변을 한국어로 바꾸지 못한 요청이 %d건 있습니다. llm check로 원인을 확인하세요."),
++        (
++            trouble["answer"],
++            "최근 1시간에 답변을 한국어로 바꾸지 못한 요청이 %d건 있습니다. llm check로 원인을 확인하세요.",
++        ),
+     )
+     return [text % count for count, text in texts if count]
+ 
+diff --git a/llmswitch/records.py b/llmswitch/records.py
+index 9f35aa5..a4f0135 100644
+--- a/llmswitch/records.py
++++ b/llmswitch/records.py
+@@ -59,6 +59,7 @@ class Records:
+         self._folder = folder
+         self._recent: deque[Record] = deque(maxlen=KEEP_RECENT)
+         self._uses: deque[tuple[float, str]] = deque(maxlen=KEEP_USES)
++        self._trouble: deque[tuple[float, str]] = deque(maxlen=KEEP_USES)  # see translation_trouble
+         self._last_used: dict[tuple[str, str], float] = {}
+         self._writer = ThreadPoolExecutor(1, "records")  # one thread keeps the order
+         self._cleaned = ""
+@@ -67,6 +68,7 @@ class Records:
+     def add(self, rec: Record) -> None:
+         """Keep a finished request. Returns at once; a thread writes the file."""
+         self._recent.appendleft(rec)
++        self._trouble.extend((rec.ts, kind) for kind in _trouble(rec))
+         if rec.role is not None:
+             self._uses.append((rec.ts, rec.role))
+             path = (rec.tool, rec.role)
+@@ -87,6 +89,16 @@ class Records:
+         counts = Counter(role for ts, role in self._uses if ts >= start)
+         return {role: counts[role] for role in ROLES}
+ 
++    def translation_trouble(self, since_s: float) -> dict[str, int]:
++        """Requests of the last ``since_s`` seconds whose translation went wrong.
++
++        ``failed``: the question stayed Korean; ``left``: the translation has Korean in it; ``answer``: the answer
++        could not be turned into Korean.
++        """
++        start = time.time() - since_s
++        counts = Counter(kind for ts, kind in self._trouble if ts >= start)
++        return {kind: counts[kind] for kind in ("failed", "left", "answer")}
++
+     def close(self) -> None:
+         """Wait until everything is written."""
+         self._writer.shutdown()
+@@ -112,6 +124,17 @@ class Records:
+                 path.unlink()
+ 
+ 
++def _trouble(rec: Record) -> list[str]:
++    found = []
++    if rec.input == "failed":
++        found.append("failed")
++    elif rec.hangul_left or rec.input == "hangul-left":
++        found.append("left")
++    if rec.answer == "failed":
++        found.append("answer")
++    return found
++
++
+ class Pairs:
+     """The newest translated questions next to their English text. Memory only."""
+ 

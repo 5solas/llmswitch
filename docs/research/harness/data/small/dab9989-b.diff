@@ -1,0 +1,37 @@
+diff --git a/llmswitch/tools/hermes.py b/llmswitch/tools/hermes.py
+index c608538..10f06d1 100644
+--- a/llmswitch/tools/hermes.py
++++ b/llmswitch/tools/hermes.py
+@@ -197,11 +197,9 @@ def _not_taken(settings: list[HermesSetting], run: RunCommand, env: dict[str, st
+     """The keys whose value, as Hermes itself reads it, is not the one we set."""
+     sections: dict[str, Any] = {}
+     for name in dict.fromkeys(setting.key.split(".")[0] for setting in settings):
+-        result = run([COMMAND, "config", "get", name, "--json"], timeout=30, env=env)
+-        try:
+-            sections[name] = json.loads(result.stdout.strip().split("\n")[-1]) if result.ok else None
+-        except ValueError:
+-            sections[name] = None
++        sections[name], answered = _section(name, run, env)
++        if not answered:  # often only a slow start
++            sections[name], _ = _section(name, run, env)
+     wrong = []
+     for setting in settings:
+         node: Any = sections
+@@ -212,6 +210,17 @@ def _not_taken(settings: list[HermesSetting], run: RunCommand, env: dict[str, st
+     return wrong
+ 
+ 
++def _section(name: str, run: RunCommand, env: dict[str, str] | None) -> tuple[Any, bool]:
++    """One top-level section, None when it is not set, and whether the command gave an answer at all."""
++    result = run([COMMAND, "config", "get", name, "--json"], timeout=30, env=env)
++    if not result.ok:
++        return None, not result.error and not result.timed_out and "not set" in result.stderr + result.stdout
++    try:
++        return json.loads(result.stdout.strip().split("\n")[-1]), True
++    except ValueError:
++        return None, False
++
++
+ def _leads_to_relay(values: dict[str, str], main_ok: bool) -> bool:
+     """Whether a block with these values reaches the relay; without its own route it follows the main model."""
+     if any(values.get(key) for key in _ADDRESS_KEYS):

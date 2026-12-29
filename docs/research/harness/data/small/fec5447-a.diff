@@ -1,0 +1,172 @@
+diff --git a/llmswitch/anthropic/support.py b/llmswitch/anthropic/support.py
+index ae6222b..b66052b 100644
+--- a/llmswitch/anthropic/support.py
++++ b/llmswitch/anthropic/support.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import asyncio
+ from collections.abc import Iterable
++from dataclasses import dataclass
+ 
+ import httpx
+ 
+@@ -14,6 +15,14 @@ PROBE_S = 30.0
+ _PROBE = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 16, "stream": False}
+ 
+ 
++@dataclass(frozen=True)
++class Probe:
++    """What /chat/completions did with a small question. ``response`` is None when no answer came."""
++
++    works: bool = False
++    response: httpx.Response | None = None
++
++
+ class MessagesSupport:
+     """Use from one event loop only.
+ 
+@@ -24,52 +33,60 @@ class MessagesSupport:
+     def __init__(self, client: httpx.AsyncClient) -> None:
+         self._client = client
+         self._chat_only: set[Provider] = set()
+-        self._probes: dict[Provider, tuple[str, asyncio.Task[bool]]] = {}  # with the id of the model that is asked
++        self._probes: dict[Provider, tuple[str, asyncio.Task[Probe]]] = {}  # with the id of the model that is asked
+ 
+     def expected(self, provider: Provider) -> bool:
+         """Whether a request should go to /messages, as far as is known."""
+         return provider.anthropic == "native" or (provider.anthropic == "auto" and provider not in self._chat_only)
+ 
+-    async def is_missing(self, spec: ModelSpec, key: str) -> bool:
+-        """After a 404 or 405 from /messages: whether that address is missing, and not the model.
++    async def probe(self, spec: ModelSpec, key: str) -> Probe:
++        """After a 404 or 405 from /messages: if /chat/completions works, that address is missing, and not the model.
+ 
+         Requests that ask this at the same time share one call to the server.
+         """
+         provider = spec.provider
+         if provider.anthropic != "auto":
+-            return False
++            return Probe()
+         while provider not in self._chat_only:
+-            model_id, probe = self._probes.get(provider) or self._start(spec, key)
++            model_id, task = self._probes.get(provider) or self._start(spec, key)
+             # Shielded, because the tool that came first may hang up while others wait too.
+-            if not await asyncio.shield(probe) and model_id == spec.model_id:
+-                return False
+-        return True
++            probe = await asyncio.shield(task)
++            if model_id == spec.model_id:
++                return probe
++        return Probe(works=True)
+ 
+     def keep(self, providers: Iterable[Provider]) -> None:
+         """Forget every provider that is not among these, also one whose settings changed."""
+         self._chat_only.intersection_update(providers)
+ 
+     def stop(self) -> None:
+-        for _, probe in self._probes.values():
+-            probe.cancel()
++        for _, task in self._probes.values():
++            task.cancel()
+ 
+-    def _start(self, spec: ModelSpec, key: str) -> tuple[str, asyncio.Task[bool]]:
+-        entry = (spec.model_id, asyncio.create_task(self._probe(spec, key)))
++    def _start(self, spec: ModelSpec, key: str) -> tuple[str, asyncio.Task[Probe]]:
++        entry = (spec.model_id, asyncio.create_task(self._ask(spec, key)))
+         self._probes[spec.provider] = entry
+         return entry
+ 
+-    async def _probe(self, spec: ModelSpec, key: str) -> bool:
++    async def _ask(self, spec: ModelSpec, key: str) -> Probe:
+         headers = {"authorization": "Bearer " + key} if key else {}
+         url = spec.provider.base_url + "/chat/completions"
+         request = self._client.build_request("POST", url, json={"model": spec.model_id, **_PROBE}, headers=headers)
+         try:
+             async with asyncio.timeout(PROBE_S):
+                 response = await network.send(self._client, request)
+-            works = response.is_success and bool(response.json().get("choices"))
+-        except httpx.HTTPError, OSError, ValueError, AttributeError:  # a TimeoutError is an OSError
+-            works = False
++        except httpx.HTTPError, OSError:  # a TimeoutError is an OSError
++            return Probe()
+         finally:
+             del self._probes[spec.provider]
++        works = response.is_success and _has_choices(response)
+         if works:
+             self._chat_only.add(spec.provider)
+-        return works
++        return Probe(works, response)
++
++
++def _has_choices(response: httpx.Response) -> bool:
++    try:
++        return bool(response.json().get("choices"))
++    except ValueError, AttributeError:
++        return False
+diff --git a/llmswitch/exchange.py b/llmswitch/exchange.py
+index 0b87e7d..7223401 100644
+--- a/llmswitch/exchange.py
++++ b/llmswitch/exchange.py
+@@ -293,7 +293,10 @@ class Exchange:
+                 reply = await self._whole(spec, key, wire, request, deadline)
+             if reply is None or wire is not ANTHROPIC:
+                 return reply, english
+-            if reply.status in (404, 405) and await support.is_missing(spec, key):
++            if reply.status in (404, 405):
++                reply = await self._without_messages(spec, key, reply)
++                if reply is not None:
++                    return reply, english
+                 wire = CONVERTING
+                 continue
+             other = ANTHROPIC.without_refused_thinking(body, reply.body) if reply.status == 400 else None
+@@ -301,6 +304,21 @@ class Exchange:
+                 return reply, english
+             body = other
+ 
++    async def _without_messages(self, spec: ModelSpec, key: str, refusal: Reply) -> Reply | None:
++        """After a 404 or 405 from /messages: None when only that address is missing, else what to tell the tool.
++
++        ``refusal`` is passed on unless the server answered with an error that may be gone with the next request.
++        A tool tries again after such an error, but takes a 404 for a model that does not exist.
++        """
++        probe = await self._relay.messages_support.probe(spec, key)
++        if probe.works:
++            return None
++        if probe.response is None:
++            return refusal
++        problem, _ = self._read_whole(spec, key, CONVERTING, probe.response)
++        passing = problem is not None and (problem.status == 429 or problem.status >= 500)
++        return problem if passing else refusal
++
+     async def _whole(
+         self, spec: ModelSpec, key: str, wire: Dialect, request: UpstreamRequest, deadline: float
+     ) -> Reply:
+@@ -313,16 +331,23 @@ class Exchange:
+             return self._too_late(deadline)
+         except _BROKEN as exc:
+             return self._unreachable(spec, exc)
+-        if not response.is_success:
+-            return self._error_reply(spec, key, response)
+-        status, body = wire.answer(response.content, self._rec.requested)
+-        if status:
+-            return self._server_error(spec, key, status, body, _JSON)
++        problem, body = self._read_whole(spec, key, wire, response)
++        if problem is not None:
++            return problem
+         self._relay.health.record(spec.name, True, None, time.monotonic())
+         self._rec.first_ms = self._ms()
+         self._rec.out_tokens = self._dialect.output_tokens(body)
+         return Reply(response.status_code, body, _passed_on(response))
+ 
++    def _read_whole(
++        self, spec: ModelSpec, key: str, wire: Dialect, response: httpx.Response
++    ) -> tuple[Reply | None, bytes]:
++        """What is wrong with an answer that was not streamed, and the answer in the tool's format."""
++        if not response.is_success:
++            return self._error_reply(spec, key, response), b""
++        status, body = wire.answer(response.content, self._rec.requested)
++        return (self._server_error(spec, key, status, body, _JSON) if status else None), body
++
+     async def _stream(
+         self,
+         cfg: Config,

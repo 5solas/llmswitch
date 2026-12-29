@@ -1,0 +1,175 @@
+diff --git a/llmswitch/anthropic/support.py b/llmswitch/anthropic/support.py
+index ae6222b..e66bcac 100644
+--- a/llmswitch/anthropic/support.py
++++ b/llmswitch/anthropic/support.py
+@@ -4,16 +4,24 @@ from __future__ import annotations
+ 
+ import asyncio
+ from collections.abc import Iterable
++from dataclasses import dataclass
+ 
+ import httpx
+ 
+ from llmswitch import network
+ from llmswitch.config import ModelSpec, Provider
+ 
+-PROBE_S = 30.0
+ _PROBE = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 16, "stream": False}
+ 
+ 
++@dataclass(frozen=True)
++class Probe:
++    """What /chat/completions did with a small question. ``failure`` is None when an answer came."""
++
++    works: bool = False
++    failure: Exception | None = None  # a TimeoutError, or why there was no connection
++
++
+ class MessagesSupport:
+     """Use from one event loop only.
+ 
+@@ -24,52 +32,60 @@ class MessagesSupport:
+     def __init__(self, client: httpx.AsyncClient) -> None:
+         self._client = client
+         self._chat_only: set[Provider] = set()
+-        self._probes: dict[Provider, tuple[str, asyncio.Task[bool]]] = {}  # with the id of the model that is asked
++        self._probes: dict[Provider, tuple[str, asyncio.Task[Probe]]] = {}  # with the id of the model that is asked
+ 
+     def expected(self, provider: Provider) -> bool:
+         """Whether a request should go to /messages, as far as is known."""
+         return provider.anthropic == "native" or (provider.anthropic == "auto" and provider not in self._chat_only)
+ 
+-    async def is_missing(self, spec: ModelSpec, key: str) -> bool:
+-        """After a 404 or 405 from /messages: whether that address is missing, and not the model.
++    async def probe(self, spec: ModelSpec, key: str, limit_s: float) -> Probe:
++        """After a 404 or 405 from /messages: if /chat/completions works, that address is missing, and not the model.
+ 
+-        Requests that ask this at the same time share one call to the server.
++        Requests that ask this at the same time share one call to the server, which gets ``limit_s`` seconds.
+         """
+         provider = spec.provider
+         if provider.anthropic != "auto":
+-            return False
++            return Probe()
+         while provider not in self._chat_only:
+-            model_id, probe = self._probes.get(provider) or self._start(spec, key)
++            model_id, task = self._probes.get(provider) or self._start(spec, key, limit_s)
+             # Shielded, because the tool that came first may hang up while others wait too.
+-            if not await asyncio.shield(probe) and model_id == spec.model_id:
+-                return False
+-        return True
++            probe = await asyncio.shield(task)
++            if model_id == spec.model_id:
++                return probe
++        return Probe(works=True)
+ 
+     def keep(self, providers: Iterable[Provider]) -> None:
+         """Forget every provider that is not among these, also one whose settings changed."""
+         self._chat_only.intersection_update(providers)
+ 
+     def stop(self) -> None:
+-        for _, probe in self._probes.values():
+-            probe.cancel()
++        for _, task in self._probes.values():
++            task.cancel()
+ 
+-    def _start(self, spec: ModelSpec, key: str) -> tuple[str, asyncio.Task[bool]]:
+-        entry = (spec.model_id, asyncio.create_task(self._probe(spec, key)))
++    def _start(self, spec: ModelSpec, key: str, limit_s: float) -> tuple[str, asyncio.Task[Probe]]:
++        entry = (spec.model_id, asyncio.create_task(self._ask(spec, key, limit_s)))
+         self._probes[spec.provider] = entry
+         return entry
+ 
+-    async def _probe(self, spec: ModelSpec, key: str) -> bool:
++    async def _ask(self, spec: ModelSpec, key: str, limit_s: float) -> Probe:
+         headers = {"authorization": "Bearer " + key} if key else {}
+         url = spec.provider.base_url + "/chat/completions"
+         request = self._client.build_request("POST", url, json={"model": spec.model_id, **_PROBE}, headers=headers)
+         try:
+-            async with asyncio.timeout(PROBE_S):
++            async with asyncio.timeout(limit_s):
+                 response = await network.send(self._client, request)
+-            works = response.is_success and bool(response.json().get("choices"))
+-        except httpx.HTTPError, OSError, ValueError, AttributeError:  # a TimeoutError is an OSError
+-            works = False
++        except (httpx.HTTPError, OSError) as exc:  # a TimeoutError is an OSError
++            return Probe(failure=exc)
+         finally:
+             del self._probes[spec.provider]
++        works = response.is_success and _has_choices(response)
+         if works:
+             self._chat_only.add(spec.provider)
+-        return works
++        return Probe(works)
++
++
++def _has_choices(response: httpx.Response) -> bool:
++    try:
++        return bool(response.json().get("choices"))
++    except ValueError, AttributeError:
++        return False
+diff --git a/llmswitch/exchange.py b/llmswitch/exchange.py
+index 0b87e7d..6311d31 100644
+--- a/llmswitch/exchange.py
++++ b/llmswitch/exchange.py
+@@ -293,7 +293,10 @@ class Exchange:
+                 reply = await self._whole(spec, key, wire, request, deadline)
+             if reply is None or wire is not ANTHROPIC:
+                 return reply, english
+-            if reply.status in (404, 405) and await support.is_missing(spec, key):
++            if reply.status in (404, 405):
++                reply = await self._without_messages(cfg, spec, key, reply, deadline)
++                if reply is not None:
++                    return reply, english
+                 wire = CONVERTING
+                 continue
+             other = ANTHROPIC.without_refused_thinking(body, reply.body) if reply.status == 400 else None
+@@ -301,6 +304,27 @@ class Exchange:
+                 return reply, english
+             body = other
+ 
++    async def _without_messages(
++        self, cfg: Config, spec: ModelSpec, key: str, refusal: Reply, deadline: float
++    ) -> Reply | None:
++        """After a 404 or 405 from /messages: None when only that address is missing, else what to tell the tool.
++
++        ``refusal`` is passed on unless the server gave no answer at all, which may be gone with the next request.
++        A tool tries again after such a failure, but takes a 404 for a model that does not exist.
++        """
++        try:
++            async with asyncio.timeout(deadline - time.monotonic()):
++                probe = await self._relay.messages_support.probe(spec, key, cfg.first_output_timeout_s)
++        except TimeoutError:
++            return self._too_late(deadline)
++        if probe.works:
++            return None
++        if isinstance(probe.failure, TimeoutError):
++            return self._too_slow(cfg, spec)
++        if probe.failure is not None:
++            return self._unreachable(spec, probe.failure)
++        return refusal
++
+     async def _whole(
+         self, spec: ModelSpec, key: str, wire: Dialect, request: UpstreamRequest, deadline: float
+     ) -> Reply:
+@@ -356,8 +380,7 @@ class Exchange:
+             except TimeoutError:
+                 if until == deadline:  # the model did not get its full time
+                     return self._too_late(deadline), None
+-                message = "%s 모델이 %g초 안에 답을 시작하지 않았습니다." % (spec.name, cfg.first_output_timeout_s)
+-                return self._own_reply(503, message, failed=True), None
++                return self._too_slow(cfg, spec), None
+             except _BROKEN as exc:
+                 return self._unreachable(spec, exc), None
+             if problem is not None:
+@@ -480,6 +503,10 @@ class Exchange:
+             503, "%g초 안에 답을 시작한 모델이 없습니다. 잠시 뒤 다시 시도하세요." % round(seconds, 1)
+         )
+ 
++    def _too_slow(self, cfg: Config, spec: ModelSpec) -> Reply:
++        message = "%s 모델이 %g초 안에 답을 시작하지 않았습니다." % (spec.name, cfg.first_output_timeout_s)
++        return self._own_reply(503, message, failed=True)
++
+     def _no_answer(self, spec: ModelSpec) -> Reply:
+         return self._own_reply(502, "%s 모델의 서버가 답 없이 연결을 끝냈습니다." % spec.name, failed=True)
+ 

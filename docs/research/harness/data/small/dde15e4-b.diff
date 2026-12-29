@@ -1,0 +1,126 @@
+diff --git a/llmswitch/network.py b/llmswitch/network.py
+index 382c723..d503d1b 100644
+--- a/llmswitch/network.py
++++ b/llmswitch/network.py
+@@ -7,8 +7,9 @@ from __future__ import annotations
+ 
+ import ipaddress
+ import os
++import urllib.request
+ from urllib.parse import urlsplit
+-from urllib.request import getproxies
++from urllib.request import getproxies, getproxies_environment
+ 
+ import httpx
+ 
+@@ -52,17 +53,33 @@ def open_client(provider: Provider) -> httpx.AsyncClient:
+ 
+ def proxy_setting(url: str) -> str:
+     """The environment variable whose proxy calls to ``url`` go through, or "" when they go straight there."""
+-    parts = urlsplit(url)
+     proxies = getproxies()
+-    scheme = next((scheme for scheme in (parts.scheme, "all") if proxies.get(scheme)), "")
+-    if not scheme or _is_local(url):
+-        return ""
++    scheme = next((scheme for scheme in (urlsplit(url).scheme, "all") if proxies.get(scheme)), "")
++    return "" if not scheme or _goes_around(url, proxies) else _variable(scheme)
++
++
++def unsaved_proxies(url: str) -> list[str]:
++    """The variables to save before calls to ``url`` can use the proxy of the Windows settings; [] if it has none.
++
++    Also [] when a variable already decides about ``url``. All missing ones are named, not only the one for ``url``,
++    because Python programs stop looking at the Windows settings as soon as one variable exists, even NO_PROXY.
++    """
++    proxies = getproxies_environment()
++    scheme = urlsplit(url).scheme
++    windows = getattr(urllib.request, "getproxies_registry", dict)()  # exists only on Windows
++    if not windows.get(scheme) or proxies.get(scheme) or proxies.get("all") or _goes_around(url, proxies):
++        return []
++    return ["%s_PROXY" % name.upper() for name in ("http", "https") if windows.get(name) and not proxies.get(name)]
++
++
++def _goes_around(url: str, proxies: dict[str, str]) -> bool:
++    """Whether ``url`` is on this computer or an exception in NO_PROXY."""
++    if _is_local(url):
++        return True
++    parts = urlsplit(url)
+     hosts = ["." + (parts.hostname or ""), "." + parts.netloc]  # an entry may name the port too
+-    for entry in proxies.get("no", "").lower().split(","):
+-        name = entry.strip().lstrip(".")
+-        if name == "*" or (name and any(host.endswith("." + name) for host in hosts)):
+-            return ""
+-    return _variable(scheme)
++    names = [entry.strip().lstrip(".") for entry in proxies.get("no", "").lower().split(",")]
++    return any(name == "*" or (name and any(host.endswith("." + name) for host in hosts)) for name in names)
+ 
+ 
+ def _is_local(url: str) -> bool:
+diff --git a/llmswitch/serveradvice.py b/llmswitch/serveradvice.py
+index 82fe132..b959b77 100644
+--- a/llmswitch/serveradvice.py
++++ b/llmswitch/serveradvice.py
+@@ -23,7 +23,7 @@ from llmswitch.advice import (
+     set_no_proxy,
+ )
+ from llmswitch.config import Config, ModelSpec, Provider
+-from llmswitch.network import WINDOWS_PROXY
++from llmswitch.network import WINDOWS_PROXY, unsaved_proxies
+ from llmswitch.probe import Chat, ModelList
+ 
+ NO_CREDIT = (
+@@ -32,11 +32,25 @@ NO_CREDIT = (
+ )
+ _WAY = ("connect", "timeout", "format")  # a proxy can cause these, also with a page of its own
+ _WAY_STATUS = (403, 502, 503, 504)
++_PROXY_COMMAND = '  setx %s "http://프록시주소:포트"'
+ 
+ 
+ def server_trouble(cfg: Config, provider: Provider, found: ModelList, no_proxy: Iterable[str] = ()) -> Result:
+     """Why the server of ``provider`` cannot be used. ``found`` has a problem; ``no_proxy`` is what NO_PROXY holds."""
+     entries = list(no_proxy)
++    trouble = _trouble(cfg, provider, found, entries)
++    refused = found.problem in (*_WAY, "setting", "proxy") or found.status in _WAY_STATUS
++    if found.problem not in ("connect", "timeout") and not (found.setting == WINDOWS_PROXY and refused):
++        return trouble
++    missing = unsaved_proxies(provider.base_url)
++    if not missing:
++        return trouble
++    detail = " Windows 설정에는 프록시가 있지만, 중계기는 환경 변수에 저장된 프록시만 씁니다."
++    inside = "회사 안에 있는 서버라면 " + _without_proxy(cfg, provider, ModelList("connect")).fix
++    return replace(trouble, detail=trouble.detail + detail, fix=paragraphs(_use_windows_proxy(missing, entries), inside))
++
++
++def _trouble(cfg: Config, provider: Provider, found: ModelList, entries: list[str]) -> Result:
+     host = urlsplit(provider.base_url).hostname or ""
+     if found.problem == "setting":
+         return _unusable_setting(provider, found.setting, host, entries)
+@@ -101,6 +115,19 @@ def _go_around(host: str, entries: list[str]) -> str:
+     return paragraphs(lead + set_no_proxy([*entries, host]), NEW_TERMINAL, RESTART_RELAY)
+ 
+ 
++def _use_windows_proxy(missing: list[str], around: list[str]) -> str:
++    return paragraphs(
++        "회사 밖에 있는 서버라면 프록시를 환경 변수에 저장해야 합니다. Windows 설정 > 네트워크 및 인터넷 > 프록시에 있는 "
++        "주소와 포트를 아래 명령에 넣어 실행하세요. 모르면 회사 네트워크 담당자에게 물어보세요:",
++        *(_PROXY_COMMAND % name for name in missing),
++        "프록시를 거치면 안 되는 주소도 함께 저장해야 합니다. " + set_no_proxy(around),
++        "이 값들은 이 PC의 다른 프로그램에도 적용됩니다. 프록시를 거치면 안 되는 회사 서버가 더 있으면 그 주소를 "
++        "NO_PROXY 값 끝에 쉼표로 이어 적으세요.",
++        NEW_TERMINAL,
++        RESTART_RELAY,
++    )
++
++
+ def _refused_by_proxy(provider: Provider, found: ModelList, host: str, entries: list[str]) -> Result:
+     reason = "로그인을 요구하며" if found.status == 407 else "서버로 가는 길을"
+     detail = "%s: 서버까지 가지 못했습니다. 중간의 프록시가 %s 막았습니다.%s"
+@@ -145,7 +172,7 @@ def _unusable_setting(provider: Provider, setting: str, host: str, entries: list
+         detail %= setting
+         fix = paragraphs(
+             "회사 네트워크 담당자에게 http://로 시작하는 프록시 주소를 물어보고, 그 주소로 바꿔 실행하세요:\n"
+-            '  setx %s "http://프록시주소:포트"' % setting,
++            + _PROXY_COMMAND % setting,
+             NEW_TERMINAL,
+             "프록시가 필요 없는 PC이고 " + forget(setting),
+         )
